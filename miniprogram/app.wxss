@@ -1,0 +1,15 @@
+/**app.wxss**/
+/* 全局深色背景，杜绝页面边缘/flex 间隙露出白色默认底 */
+page {
+  background: #0b1026;
+}
+
+.container {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 200rpx 0;
+  box-sizing: border-box;
+} 

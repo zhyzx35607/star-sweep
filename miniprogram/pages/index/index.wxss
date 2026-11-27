@@ -1,0 +1,840 @@
+/* ============================================================
+   2026-09-17 自绘 tabBar 容器骨架：单页常驻三视图 + 底部导航条
+   ============================================================ */
+page {
+  background: #0b1026;
+}
+
+.shell {
+  /* fixed 覆盖整个视口：从 (0,0) 铺满，脱离 page 文档流，杜绝页面左右留白/白线 */
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #0b1026;
+  color: #e8ecff;
+  box-sizing: border-box;
+}
+
+/* 内容滚动区：flex 撑满，独立纵向滚动；底部留白避开 fixed 的 tabbar */
+.shell-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden; /* 裁掉任何横向溢出，避免内容整体右移/露左边白底 */
+  padding-bottom: calc(112rpx + env(safe-area-inset-bottom)); /* 给 fixed tabbar 腾出不被遮挡的空间 */
+  box-sizing: border-box;
+}
+
+/* 三个 tab 视图：默认隐藏，命中 .active 才显示；DOM 常驻不重建 */
+.tab-view {
+  display: none;
+}
+.tab-view.active {
+  display: block;
+}
+
+/* 底部占位（已由 shell-scroll padding 承担，此元素不再使用） */
+.tab-bottom-space {
+  display: none;
+}
+
+/* === 自绘底部导航栏（fixed 钉死视口底部，永不随内容滚动）=== */
+.custom-tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(112rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  display: flex;
+  align-items: stretch;
+  background: rgba(11, 16, 38, 0.98);
+  border-top: 1rpx solid rgba(94, 242, 224, 0.25);
+  z-index: 100;
+}
+.tab-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.tab-icon,
+.tab-item-icon {
+  width: 46rpx;
+  height: 46rpx;
+  display: block;
+}
+.tab-label {
+  font-size: 22rpx;
+  margin-top: 6rpx;
+  color: #9aa5ff;
+}
+.tab-item.active .tab-label {
+  color: #5ef2e0;
+  font-weight: bold;
+}
+
+/* === 病毒图鉴（2026-09-17 网格卡片）=== */
+.encyclopedia {
+  padding: 100rpx 24rpx 0;
+  box-sizing: border-box;
+  text-align: left;
+  /* 撑满可视区（视口高 - 底部 tabbar），flex 纵向布局；让服务器区不足时翻页条仍能吸底，
+     保证图鉴页无论一页几张卡，翻页条都钉在屏幕底部同一位置（含第 6 页只有 1 张卡的情况） */
+  min-height: calc(100vh - 112rpx - env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+}
+.ency-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 8rpx 20rpx;
+  box-sizing: border-box;
+}
+.ency-title {
+  font-size: 44rpx;
+  font-weight: bold;
+  color: #5ef2e0;
+  letter-spacing: 4rpx;
+}
+.ency-progress {
+  font-size: 24rpx;
+  color: #9aa5ff;
+}
+.ency-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20rpx;
+}
+.ency-card {
+  width: calc((100% - 20rpx) / 2); /* 2 列网格，卡片更大更易读 */
+  height: 560rpx;                 /* 固定统一高度：卡片大小与文本长短无关 */
+  border-radius: 16rpx;
+  overflow: hidden;
+  background: #141a38;
+  border: 2rpx solid rgba(154, 165, 255, 0.18);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+/* 未解锁：全卡黑底、半透明，锁感 */
+.ency-card:not(.on) {
+  background: #0d122b;
+}
+/* 本期新解锁：青色高亮描边 */
+.ency-card.on.cur {
+  border-color: #5ef2e0;
+}
+/* 上半：图片区（未解锁 = 黑底白问号；解锁 = 主题色占位） */
+.ency-img {
+  height: 300rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0b1026;
+  border: 2rpx solid transparent;
+  border-bottom: 2rpx solid rgba(255, 255, 255, 0.06);
+  box-sizing: border-box;
+  position: relative;
+}
+.ency-card.on .ency-img {
+  background: rgba(255, 255, 255, 0.04);
+}
+.ency-virus-img {
+  width: 150rpx;
+  height: 170rpx; /* 略高以容纳靠下特征（尾巴/吸盘等），不裁剪 */
+  display: block;
+}
+.enc-unknown {
+  font-size: 120rpx;
+  font-weight: bold;
+  color: #ffffff;
+  line-height: 1;
+}
+.enc-threat {
+  position: absolute;
+  top: 10rpx;
+  right: 12rpx;
+  font-size: 22rpx;
+  padding: 3rpx 12rpx;
+  border-radius: 8rpx;
+  line-height: 1.4;
+  font-weight: bold;
+}
+.enc-threat.t0 { background: rgba(255, 90, 90, 0.28); color: #ff8b8b; }
+.enc-threat.t1 { background: rgba(255, 140, 60, 0.24); color: #ffb070; }
+.enc-threat.t2 { background: rgba(255, 200, 90, 0.22); color: #ffd97e; }
+.enc-threat.t3 { background: rgba(120, 200, 90, 0.22); color: #a7e58a; }
+/* 下半：名字 + 解释 */
+.enc-info {
+  padding: 16rpx 18rpx 22rpx;
+  box-sizing: border-box;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.enc-name {
+  font-size: 40rpx;
+  font-weight: bold;
+  color: #e8ecff;
+  margin-bottom: 10rpx;
+}
+.enc-name.locked {
+  color: #5f6a9e;
+  letter-spacing: 6rpx;
+}
+.enc-tagline {
+  font-size: 26rpx;
+  color: #9aa5ff;
+  line-height: 1.5;
+  margin-bottom: 8rpx;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+}
+.enc-desc {
+  font-size: 24rpx;
+  color: #c3cbff;
+  line-height: 1.55;
+  margin-bottom: 10rpx;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.enc-lock {
+  font-size: 28rpx;
+  color: #9aa5ff;
+  margin-top: auto;
+}
+.enc-level {
+  font-size: 22rpx;
+  color: #5f6a9e;
+  margin-top: auto;
+}
+/* 翻页条：margin-top:auto 吸底 —— 每页统一钉在底部，不随当页卡片数量高低浮动 */
+.ency-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: auto;
+  padding: 28rpx 8rpx 40rpx;
+  box-sizing: border-box;
+}
+.pager-btn {
+  min-width: 160rpx;
+  text-align: center;
+  font-size: 28rpx;
+  padding: 16rpx 20rpx;
+  border-radius: 14rpx;
+  background: #161c3c;
+  border: 2rpx solid rgba(154, 165, 255, 0.4);
+  color: #d4d9ff;
+  box-sizing: border-box;
+}
+.pager-btn.off {
+  opacity: 0.35;
+  border-color: rgba(154, 165, 255, 0.15);
+}
+.pager-info {
+  font-size: 28rpx;
+  color: #9aa5ff;
+}
+/* 图鉴点击卡片提示 */
+.ency-grid:active .ency-card.on {
+  border-color: #b39ddb;
+}
+
+/* ============ 病毒详情弹窗（2026-09-18）============ */
+/* 注意：skyline 下弹窗内嵌原生 canvas 时，遮罩的 backdrop-filter 与 opacity 过渡
+   会创建独立合成层，可能导致 canvas 不可见。故遮罩改用纯半透明底、不做透明度过渡。 */
+.ency-modal-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 8, 22, 0.72);
+  box-sizing: border-box;
+  padding: 40rpx;
+}
+.ency-modal {
+  width: 84%;
+  max-height: 92vh;
+  /* skyline 下滚动容器内的原生 canvas 可能不渲染，故此处不做内部滚动；
+     内容高度已按常见机型收敛（视频区 420rpx），超屏时靠外层 mask 居中容纳 */
+  overflow: visible;
+  background: #141a38;
+  border: 2rpx solid rgba(154, 165, 255, 0.35);
+  border-radius: 28rpx;
+  padding: 30rpx 30rpx 26rpx;
+  box-sizing: border-box;
+  box-shadow: 0 20rpx 60rpx rgba(0, 0, 0, 0.55);
+}
+.m-head {
+  display: flex;
+  align-items: center;
+  margin-bottom: 20rpx;
+}
+.m-img {
+  width: 150rpx;
+  height: 150rpx;
+  min-width: 150rpx;
+  border-radius: 20rpx;
+  border: 3rpx solid;
+  background: #0b1026;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 24rpx;
+  box-sizing: border-box;
+}
+.m-virus-img {
+  width: 130rpx;
+  height: 130rpx;
+}
+.m-title {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12rpx;
+  min-width: 0;
+}
+.m-name {
+  font-size: 46rpx;
+  font-weight: bold;
+  line-height: 1.2;
+}
+.enc-threat.big {
+  font-size: 26rpx;
+  padding: 6rpx 18rpx;
+  border-radius: 12rpx;
+}
+.m-tagline {
+  font-size: 32rpx;
+  color: #aab3ff;
+  margin: 4rpx 0 18rpx;
+  line-height: 1.5;
+}
+/* 分隔线：简短描述下方 / 详细描述上方各一条，中间夹演示视频区 */
+.m-divider {
+  height: 0;
+  border-top: 2rpx solid rgba(154, 165, 255, 0.22);
+  margin: 0;
+}
+/* 演示动画区：撑满弹窗内容宽的长方形，内嵌 canvas 实时渲染病毒演示。
+   canvas 用绝对定位铺满：避开 100% 高度在部分渲染引擎下算 0 的问题 */
+.m-video {
+  position: relative;
+  width: 100%;
+  height: 420rpx;
+  margin: 14rpx 0;
+  border-radius: 16rpx;
+  overflow: hidden;
+  background: #0b1026;
+  border: 2rpx solid rgba(154, 165, 255, 0.25);
+  box-sizing: border-box;
+}
+.m-demo-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.m-desc {
+  font-size: 30rpx;
+  color: #dfe4ff;
+  line-height: 1.75;
+  margin-bottom: 22rpx;
+  white-space: normal;
+}
+.m-meta {
+  font-size: 26rpx;
+  color: #8b93c9;
+  border-top: 2rpx solid rgba(154, 165, 255, 0.15);
+  padding-top: 18rpx;
+}
+.m-close {
+  margin-top: 24rpx;
+  text-align: center;
+  font-size: 30rpx;
+  padding: 20rpx;
+  border-radius: 16rpx;
+  background: #242b55;
+  color: #d4d9ff;
+}
+.profile {
+  padding: 100rpx 32rpx 40rpx; /* 顶部留出状态栏高度，左右与首页对齐，避免内容被压到角落 */
+}
+.profile-title {
+  font-size: 44rpx;
+  font-weight: bold;
+  color: #5ef2e0;
+  letter-spacing: 4rpx;
+  margin-bottom: 24rpx;
+}
+
+/* 首页内容（位于 .tab-home 内，不再承担 100vh 与背景）*/
+.home {
+  color: #e8ecff;
+  padding: 100rpx 32rpx 40rpx;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.title {
+  font-size: 52rpx;
+  font-weight: bold;
+  color: #5ef2e0;
+  letter-spacing: 6rpx;
+}
+
+.coin-banner {
+  display: flex;
+  align-items: baseline;
+  background: rgba(255, 213, 74, 0.12);
+  border: 1rpx solid rgba(255, 213, 74, 0.4);
+  border-radius: 20rpx;
+  padding: 24rpx 28rpx;
+  margin-top: 28rpx;
+}
+
+.coin-icon {
+  font-size: 44rpx;
+}
+
+.coin-num {
+  font-size: 56rpx;
+  font-weight: bold;
+  color: #ffd54a;
+  margin: 0 16rpx;
+}
+
+.coin-label {
+  font-size: 24rpx;
+  color: #9aa5ff;
+}
+
+.level-info {
+  margin: 24rpx 0;
+  font-size: 28rpx;
+  color: #9aa5ff;
+}
+
+.panel {
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 20rpx;
+  padding: 24rpx;
+  margin-bottom: 24rpx;
+}
+
+.panel-title {
+  font-size: 30rpx;
+  font-weight: bold;
+  margin-bottom: 16rpx;
+  color: #8be04e;
+}
+
+.panel-title.no-mb {
+  margin-bottom: 0;
+}
+
+/* 2026-09-10：副武器面板标题行 + 一键收起/展开 */
+.wing-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16rpx;
+}
+
+/* 2026-09-16：标题弹性占据剩余空间并允许自行收缩换行，把受挤空间让给右侧折叠按钮， */
+/* 避免标题长（如大数字 Lv 等级）时把按钮挤出导致四字溢出框 */
+.wing-title-flex {
+  flex: 1;
+  min-width: 0;
+  margin-right: 12rpx;
+}
+
+.fold-btn {
+  background: rgba(94, 242, 224, 0.12);
+  color: #5ef2e0;
+  border: 1rpx solid rgba(94, 242, 224, 0.35);
+  border-radius: 24rpx;
+  margin: 0;
+  padding: 0 28rpx; /* 标题变短后加宽按钮内边距，四字舒展单行 */
+  font-size: 25rpx;
+  line-height: 2.1;
+  white-space: nowrap; /* 顶部按钮四字一行，避免 mini 宽度挤压换行 */
+  letter-spacing: 2rpx;
+  flex-shrink: 0; /* 标题长时按钮不被挤压，四字恒单行显示 */
+}
+
+.up-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12rpx 0;
+}
+
+/* 左侧标签固定宽度 + 右侧按钮 flex:1 撑满剩余空间 → 每行按钮宽度恒等， */
+/* 左右边缘都严格对齐（此前按钮宽度随「升级×N 🪙价格 / 已满级」文字长短变化，导致各行参差） */
+.up-info {
+  width: 230rpx;
+  flex-shrink: 0;
+  font-size: 28rpx;
+}
+
+.up-btn {
+  background: #5ef2e0;
+  color: #0b1026;
+  font-size: 26rpx;
+  border-radius: 30rpx;
+  flex: 1;
+  max-width: 360rpx;
+  margin: 0; /* 清除小程序 button 默认外边距，避免右边缘偏移 */
+  text-align: center;
+  box-sizing: border-box;
+}
+
+/* 副武器面板标题旁的「展开全部／收起全部」按钮：不受升级按钮弹性宽度约束 */
+.up-btn.fold-btn {
+  flex: none;
+  max-width: none;
+}
+
+.up-btn[disabled] {
+  background: #445;
+  color: #889;
+}
+
+.batch-row {
+  display: flex;
+  gap: 12rpx;
+}
+
+.batch-btn {
+  background: #1c2340;
+  color: #aab;
+  font-size: 24rpx;
+  border-radius: 24rpx;
+  margin: 0;
+  padding: 0 22rpx;
+}
+
+.batch-btn.on {
+  background: #5ef2e0;
+  color: #0b1026;
+}
+
+.wingman {
+  border-top: 1rpx solid rgba(255, 255, 255, 0.1);
+  padding: 16rpx 0;
+}
+
+/* v11：副武器库单行卡片（整行全宽，信息完整；锁定时置灰，点卡出战） */
+.wing-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+  margin-top: 8rpx;
+}
+
+.wing-card {
+  width: 100%;
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1rpx solid rgba(255, 255, 255, 0.12);
+  border-radius: 16rpx;
+  padding: 16rpx;
+}
+
+.wing-card.on {
+  border-color: #5ef2e0;
+  background: rgba(94, 242, 224, 0.12);
+}
+
+.wing-card.locked {
+  opacity: 0.55;
+}
+
+.wing-card-name {
+  font-size: 28rpx;
+  font-weight: bold;
+  color: #e8ecff;
+}
+
+.wing-card-tag {
+  font-size: 22rpx;
+  color: #8be04e;
+  margin: 6rpx 0 8rpx;
+}
+
+.wing-card.locked .wing-card-tag {
+  color: #889;
+}
+
+/* 编队席位网格（P1..P10，5 列）；点座位进入选武模式 */
+.roster-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+}
+
+.roster-card {
+  width: calc(20% - 10rpx);
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1rpx solid rgba(255, 255, 255, 0.12);
+  border-radius: 14rpx;
+  padding: 12rpx 8rpx;
+  text-align: center;
+}
+
+.roster-card.on {
+  border-color: #ffd54a;
+  background: rgba(255, 213, 74, 0.15);
+}
+
+.roster-no {
+  font-size: 22rpx;
+  color: #5ef2e0;
+  font-weight: bold;
+}
+
+.roster-name {
+  font-size: 22rpx;
+  color: #e8ecff;
+  margin-top: 4rpx;
+}
+
+.roster-role {
+  font-size: 20rpx;
+  color: #9aa5ff;
+  margin-top: 2rpx;
+}
+
+.roster-persona {
+  font-size: 20rpx;
+  color: #ffd54a;
+  margin-top: 2rpx;
+}
+
+/* 选武面板：已解锁武器小卡（可重复选同一把） */
+.pick-panel {
+  margin-top: 18rpx;
+  border-top: 1rpx solid rgba(255, 255, 255, 0.12);
+  padding-top: 16rpx;
+}
+
+.pick-title {
+  font-size: 26rpx;
+  color: #ffd54a;
+  margin-bottom: 12rpx;
+}
+
+.pick-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+}
+
+.pick-card {
+  width: calc(33.33% - 8rpx);
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1rpx solid rgba(255, 255, 255, 0.12);
+  border-radius: 12rpx;
+  padding: 12rpx 8rpx;
+  text-align: center;
+}
+
+.pick-card.locked {
+  opacity: 0.45;
+}
+
+.pick-card.on {
+  border-color: #5ef2e0;
+  background: rgba(94, 242, 224, 0.15);
+}
+
+.pick-name {
+  font-size: 24rpx;
+  color: #e8ecff;
+}
+
+/* 2026-09-11：AI 性格选卡（8 个选项一行 4 个，标题与武器面板拉开） */
+.persona-title {
+  margin-top: 20rpx;
+}
+
+.persona-grid .pick-card {
+  width: calc(25% - 9rpx);
+}
+
+.pick-lock {
+  font-size: 20rpx;
+  color: #889;
+  margin-top: 4rpx;
+}
+
+.slot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14rpx 0;
+  border-top: 1rpx solid rgba(255, 255, 255, 0.1);
+}
+
+.slot-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.slot-name {
+  font-size: 28rpx;
+  color: #e8ecff;
+}
+
+.slot-desc {
+  font-size: 24rpx;
+  color: #9aa5ff;
+  margin-top: 4rpx;
+}
+
+.slot-actions {
+  display: flex;
+}
+
+.slot-btn {
+  background: rgba(255, 255, 255, 0.12);
+  color: #e8ecff;
+  font-size: 24rpx;
+  border-radius: 24rpx;
+  margin-left: 12rpx;
+}
+
+.slot-btn.danger {
+  background: rgba(255, 107, 107, 0.25);
+  color: #ff6b6b;
+}
+
+/* 重置升级按钮：文字缩短为「重置」，并压缩高度，避免整行过高。 */
+/* 小程序 button 的文字直接渲染在盒内，硬设 height 会把文字挤出边框； */
+/* 这里不设 height（height:auto），用 font-size + 上下 padding 自然收高， */
+/* 并用 flex-shrink:0 防止被左侧长文案挤压变形。 */
+.reset-up-btn {
+  height: auto;
+  min-height: 0;
+  line-height: 1.4;
+  padding: 6rpx 20rpx;
+  font-size: 22rpx;
+  border-radius: 22rpx;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.wm-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.wm-name {
+  font-size: 30rpx;
+  font-weight: bold;
+}
+
+.wm-lock {
+  font-size: 24rpx;
+  color: #889;
+}
+
+.wm-badge {
+  font-size: 24rpx;
+  color: #0b1026;
+  background: #5ef2e0;
+  border-radius: 20rpx;
+  padding: 4rpx 18rpx;
+}
+
+.wm-badge.partner {
+  background: #ffd54a;
+}
+
+.wm-desc {
+  font-size: 24rpx;
+  color: #9aa5ff;
+  margin: 6rpx 0 10rpx;
+}
+
+.wm-toggle {
+  margin-top: 12rpx;
+  padding: 14rpx 0;
+  text-align: center;
+  font-size: 26rpx;
+  color: #5ef2e0;
+  background: rgba(94, 242, 224, 0.08);
+  border: 1rpx solid rgba(94, 242, 224, 0.3);
+  border-radius: 24rpx;
+}
+
+/* 2026-09-16：副武器展开列表末尾的「收起全部」条（展开后置底，点一次即收起） */
+.wing-collapse-bar {
+  padding: 16rpx 16rpx;
+  text-align: center;
+  font-size: 26rpx;
+  color: #5ef2e0;
+  background: rgba(94, 242, 224, 0.08);
+  border: 1rpx dashed rgba(94, 242, 224, 0.4);
+  border-radius: 16rpx;
+  margin-top: 6rpx;
+}
+
+.cheat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 26rpx;
+  color: #9aa5ff;
+  margin-bottom: 32rpx;
+}
+
+/* 左侧说明文字：占据剩余空间并允许内部换行收缩，避免长文案把右侧按钮挤出容器 */
+.cheat-row > text {
+  flex: 1;
+  min-width: 0;
+  margin-right: 16rpx;
+  line-height: 1.5;
+}
+
+.start-btn {
+  background: linear-gradient(90deg, #5ef2e0, #4dd0e1);
+  color: #0b1026;
+  font-size: 36rpx;
+  font-weight: bold;
+  border-radius: 50rpx;
+  padding: 8rpx 0;
+}

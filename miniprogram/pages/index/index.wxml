@@ -1,0 +1,244 @@
+<!-- ============================================================
+  深空清道夫 · 主容器页（2026-09-17 重构）
+  三 tab（首页 / 图鉴 / 我的）在同一页面内经 display 常驻切换：
+  不卸载 DOM、不重建页面、不触发全量 refresh → 彻底消除原生
+  tabBar 切换卡顿。底部为自绘 custom-tabbar。
+  ============================================================ -->
+<view class="shell">
+
+  <!-- ============ 内容滚动区（三个 tab 视图，display 切换，DOM 常驻）============ -->
+  <view class="shell-scroll">
+
+    <!-- ===== Tab 0：首页 ===== -->
+    <view class="tab-view tab-home {{activeTab === 0 ? 'active' : ''}}">
+      <view class="home">
+        <view class="header">
+          <view class="title">深空清道夫</view>
+        </view>
+
+        <view class="coin-banner">
+          <text class="coin-icon">🪙</text>
+          <text class="coin-num">{{coinText}}</text>
+          <text class="coin-label">可用金币</text>
+        </view>
+
+        <view class="level-info">当前进度：{{levelText}} · 存档 {{currentSlot}}</view>
+
+        <button class="start-btn" bindtap="onStart">开始战斗 · 第 {{level}} 关</button>
+
+        <view class="panel">
+          <view class="panel-title">主武器（伤害 {{damage}} · 射速 {{interval}}ms · {{bullets}} 发弹道）</view>
+          <view class="up-row">
+            <view class="up-info">批量升级</view>
+            <view class="batch-row">
+              <button wx:for="{{batchOptions}}" wx:key="*this" class="batch-btn {{item === batch ? 'on' : ''}}" size="mini" data-batch="{{item}}" bindtap="onSetBatch">×{{item}}</button>
+            </view>
+          </view>
+          <view wx:if="{{softHint}}" class="wm-desc">已进入软增长段（Lv.100+）：升级永远可买，收益随等级递减，不再锁死</view>
+          <view class="up-row">
+            <view class="up-info">火力 Lv.{{power}}</view>
+            <button class="up-btn" size="mini" disabled="{{powerMax}}" data-kind="power" bindtap="onUpgrade">{{powerMax ? '已满级' : '升级×' + batch + ' 🪙' + powerCost}}</button>
+          </view>
+          <view class="up-row">
+            <view class="up-info">射速 Lv.{{rate}}</view>
+            <button class="up-btn" size="mini" disabled="{{rateMax}}" data-kind="rate" bindtap="onUpgrade">{{rateMax ? '已满级' : '升级×' + batch + ' 🪙' + rateCost}}</button>
+          </view>
+          <view class="up-row">
+            <view class="up-info">生命 {{life}} 条</view>
+            <button class="up-btn" size="mini" disabled="{{lifeMax}}" data-kind="life" bindtap="onUpgrade">{{lifeMax ? '已满级' : '升级 🪙' + lifeCost}}</button>
+          </view>
+        </view>
+
+        <view class="panel">
+          <view class="wing-panel-head">
+            <view class="panel-title no-mb wing-title-flex">副武器升级（全库共享）· 伤害 Lv.{{wingPower}} / 强度 Lv.{{wingRate}}</view>
+            <button wx:if="{{unlockedWingCount > 0}}" class="up-btn fold-btn" size="mini" bindtap="onToggleWings">{{wingsCollapsed ? '展开全部' : '收起全部'}}</button>
+          </view>
+          <view wx:if="{{unlockedWingCount === 0}}" class="wm-desc">尚未解锁副武器：通关至第 {{wingNextUnlockLevel}} 关解锁第一把（能量炮）。解锁前玩家机只使用主武器，多人编队也无副武器可选——先推关，解锁后即可配置。</view>
+          <view wx:else class="wm-desc">全库一条共享线：两条升级线（伤害线：输出；强度线：间隔/半径/持续/蓄力等机制参数）。升级一次 = 全部 18 把副武器同时 +1，价格为单把基准升级价 × 18。下方选择决定「哪把出战」。</view>
+          <view class="up-row">
+            <view class="up-info">伤害线 Lv.{{wingPower}}</view>
+            <button class="up-btn" size="mini" disabled="{{wingPowerMax}}" data-kind="wpower" bindtap="onUpgrade">{{wingPowerMax ? '已满级' : '升级×' + batch + ' 🪙' + wingPowerCost}}</button>
+          </view>
+          <view class="up-row">
+            <view class="up-info">强度线 Lv.{{wingRate}}</view>
+            <button class="up-btn" size="mini" disabled="{{wingRateMax}}" data-kind="wrate" bindtap="onUpgrade">{{wingRateMax ? '已满级' : '升级×' + batch + ' 🪙' + wingRateCost}}</button>
+          </view>
+          <view wx:if="{{wingsCollapsed && unlockedWingCount > 0}}" class="wm-desc">副武器列表已收起（共 {{wingmanCount}} 把），当前出战：{{wingName}}（点「展开全部」查看并切换）</view>
+          <view class="wing-grid" wx:if="{{!wingsCollapsed}}">
+            <view class="wing-card {{item.selected ? 'on' : ''}} {{item.unlocked ? '' : 'locked'}}" wx:for="{{wingmen}}" wx:key="id" data-id="{{item.id}}" bindtap="onSelectWingman">
+              <view class="wing-card-name">{{item.name}}</view>
+              <view class="wing-card-tag">{{item.unlocked ? (item.selected ? '出战中' : '点击出战') : '🔒 第' + item.unlockLevel + ' 关'}}</view>
+              <view class="wm-desc">{{item.role}}</view>
+              <view class="wm-desc">{{item.desc}}</view>
+              <view class="wm-desc">强项：{{item.strengths}} · 弱项：{{item.weakness}}</view>
+              <view class="wm-desc">下一阶段：{{item.nextMilestone}}</view>
+            </view>
+            <view class="wing-collapse-bar" bindtap="onToggleWings">收起全部（共 {{wingmanCount}} 把）</view>
+          </view>
+        </view>
+
+        <view class="cheat-row">
+          <text>重置金钱（重置火力/射速/生命/副武器等级，返还全部已花费金币）</text>
+          <button class="slot-btn danger reset-up-btn" size="mini" catchtap="onResetUpgrades">重置</button>
+        </view>
+
+        <view class="cheat-row">
+          <text>爽玩模式（测试用 · 独立大额金币 · 开启需确认）</text>
+          <switch checked="{{cheat}}" bindchange="onCheatChange" color="#5ef2e0" />
+        </view>
+
+        <view class="cheat-row">
+          <text>自动作战（自动瞄准 · 拾取 · 闪避，测试挂机用）</text>
+          <switch checked="{{autopilot}}" bindchange="onAutopilotChange" color="#ffd54a" />
+        </view>
+
+        <view class="cheat-row">
+          <text>多人协作（玩家机 + AI 搭档机并肩出战）</text>
+          <switch checked="{{coop}}" bindchange="onCoopChange" color="#69f0ae" />
+        </view>
+
+        <view class="cheat-row" wx:if="{{coop}}">
+          <text>编队规模（玩家 + AI 搭档，2~10 机）</text>
+          <button class="slot-btn" size="mini" catchtap="onSquadSizeCycle">{{squadSize}} 机</button>
+        </view>
+
+        <view class="panel" wx:if="{{coop}}">
+          <view class="panel-title">编队 AI 搭档配置（点座位为每台机选副武器）</view>
+          <view class="roster-grid">
+            <view class="roster-card {{editingSlot === item.index ? 'on' : ''}}" wx:for="{{roster}}" wx:key="index" data-index="{{item.index}}" catchtap="onSlotTap">
+              <view class="roster-no">P{{item.index + 1}}</view>
+              <view class="roster-name">{{item.name}}</view>
+              <view class="roster-role">{{item.role}}</view>
+              <view class="roster-persona" wx:if="{{item.index > 0}}">🧠 {{item.persona}}</view>
+              <view class="roster-lock" wx:if="{{!item.unlocked}}">🔒 第 {{item.unlockLevel}} 关解锁</view>
+            </view>
+          </view>
+          <view class="pick-panel" wx:if="{{editingSlot >= 0}}">
+            <view class="pick-title">为 P{{editingSlot + 1}} 选副武器（{{editingSlot === 0 ? '玩家机' : 'AI 搭档机'}} · 当前：{{editingWingName}}）</view>
+            <view class="pick-grid">
+              <view class="pick-card {{item.unlocked ? '' : 'locked'}} {{item.id === editingWingId ? 'on' : ''}}" wx:for="{{wingmen}}" wx:key="id" data-id="{{item.id}}" catchtap="onPickWing">
+                <view class="pick-name">{{item.name}}</view>
+                <view class="pick-lock" wx:if="{{!item.unlocked}}">🔒 第 {{item.unlockLevel}} 关</view>
+              </view>
+            </view>
+            <view class="pick-title persona-title" wx:if="{{editingSlot > 0}}">AI 性格（当前：{{editingPersonaName}}）</view>
+            <view class="pick-grid persona-grid" wx:if="{{editingSlot > 0}}">
+              <view class="pick-card {{item.value === editingPersonaValue ? 'on' : ''}}" wx:for="{{personaOptions}}" wx:key="value" data-value="{{item.value}}" catchtap="onPickPersona">
+                <view class="pick-name">{{item.name}}</view>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <view class="cheat-row">
+          <text>静音（关闭全部音效）</text>
+          <switch checked="{{muted}}" bindchange="onMutedChange" color="#b39ddb" />
+        </view>
+      </view>
+    </view>
+
+    <!-- ============ Tab 1 · 病毒图鉴（2026-09-17 网格卡片）============ -->
+    <view class="tab-view tab-ency {{activeTab === 1 ? 'active' : ''}}">
+      <view class="encyclopedia">
+        <view class="ency-head">
+          <view class="ency-title">病毒图鉴</view>
+          <view class="ency-progress">
+            <text wx:if="{{encyUnlockedCount < encyTotal}}">已收录 {{encyUnlockedCount}} / {{encyTotal}} · 下一只第 {{encyNextLevel}} 关</text>
+            <text wx:else>已集齐全部 {{encyTotal}} 种病毒</text>
+          </view>
+        </view>
+        <view class="ency-grid">
+          <view class="ency-card {{item.unlocked ? 'on' : ''}} {{item.cur ? 'cur' : ''}}" wx:for="{{encyPageItems}}" wx:key="type" data-type="{{item.type}}" bindtap="onEncyTap">
+            <view class="ency-img" style="{{item.unlocked ? 'border-color:' + item.color + ';' : ''}}">
+              <block wx:if="{{item.unlocked}}">
+                <image class="ency-virus-img" src="{{item.img}}" mode="aspectFit"></image>
+                <text class="enc-threat {{'t' + item.threat}}">T{{item.threat}}</text>
+              </block>
+              <block wx:else>
+                <text class="enc-unknown">?</text>
+              </block>
+            </view>
+            <view class="enc-info">
+              <view class="enc-name" wx:if="{{item.unlocked}}" style="color:{{item.color}};">{{item.name}}</view>
+              <view class="enc-name locked" wx:else>？？？</view>
+              <view class="enc-tagline" wx:if="{{item.unlocked}}">{{item.tagline}}</view>
+              <view class="enc-desc" wx:if="{{item.unlocked}}">{{item.desc}}</view>
+              <view class="enc-lock" wx:else>🔒 第 {{item.unlockL}} 关解锁</view>
+              <view class="enc-level" wx:if="{{item.unlocked}}">解锁于第 {{item.unlockL}} 关</view>
+            </view>
+          </view>
+        </view>
+        <!-- 翻页条：仅多页时显示（21 种 ÷ 4 = 6 页） -->
+        <view class="ency-pager" wx:if="{{encyPages > 1}}">
+          <view class="pager-btn {{encyPage === 0 ? 'off' : ''}}" data-dir="-1" bindtap="onEncyPage">上一页</view>
+          <view class="pager-info">{{encyPage + 1}} / {{encyPages}}</view>
+          <view class="pager-btn {{encyPage >= encyPages - 1 ? 'off' : ''}}" data-dir="1" bindtap="onEncyPage">下一页</view>
+        </view>
+      </view>
+
+      <!-- ============ 病毒详情弹窗（2026-09-18）============ -->
+      <view class="ency-modal-mask" catchtap="onEncyClose" wx:if="{{encyShow && encyModal}}">
+        <view class="ency-modal" catchtap="onEncyInner">
+          <view class="m-head">
+            <view class="m-img" style="border-color:{{encyModal.color}};">
+              <image class="m-virus-img" src="{{encyModal.img}}" mode="aspectFit"></image>
+            </view>
+            <view class="m-title">
+              <view class="m-name" style="color:{{encyModal.color}};">{{encyModal.name}}</view>
+            </view>
+          </view>
+          <view class="m-tagline">{{encyModal.tagline}}</view>
+          <!-- 演示视频区：上方分隔线 + 演示动画 canvas + 下方分隔线 -->
+          <view class="m-divider"></view>
+          <view class="m-video">
+            <canvas type="2d" id="encyDemoCanvas" class="m-demo-canvas"></canvas>
+          </view>
+          <view class="m-divider"></view>
+          <view class="m-desc">{{encyModal.desc}}</view>
+          <view class="m-meta">解锁于第 {{encyModal.unlockL}} 关</view>
+          <view class="m-close" bindtap="onEncyClose">✕ 关闭</view>
+        </view>
+      </view>
+    </view>
+
+    <!-- ============ Tab 2 · 我的（存档管理，从原 profile 迁入）============ -->
+    <view class="tab-view tab-profile {{activeTab === 2 ? 'active' : ''}}">
+      <view class="profile">
+        <view class="profile-title">我的</view>
+        <view class="panel">
+          <view class="panel-title">存档</view>
+          <view class="slot" wx:for="{{slots}}" wx:key="slot">
+            <view class="slot-info">
+              <text class="slot-name">存档 {{item.slot}}{{item.slot === currentSlot ? '（使用中）' : ''}}</text>
+              <text class="slot-desc">{{item.empty ? '空存档' : '第 ' + item.level + ' 关 · 🪙' + item.coinText}}</text>
+            </view>
+            <view class="slot-actions">
+              <button wx:if="{{item.slot !== currentSlot}}" class="slot-btn" size="mini" data-slot="{{item.slot}}" bindtap="onSelectSlot">使用</button>
+              <button wx:if="{{!item.empty}}" class="slot-btn danger" size="mini" data-slot="{{item.slot}}" catchtap="onResetSlot">重置</button>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <view class="tab-bottom-space"></view>
+  </view>
+
+  <!-- ============ 自绘底部导航栏 ============ -->
+  <view class="custom-tabbar">
+    <view class="tab-item {{activeTab === 0 ? 'active' : ''}}" data-tab="0" bindtap="onTabToggle">
+      <image class="tab-icon" src="{{activeTab === 0 ? '/assets/tabbar/home_active.png' : '/assets/tabbar/home.png'}}" mode="aspectFit" />
+      <text class="tab-label">首页</text>
+    </view>
+    <view class="tab-item {{activeTab === 1 ? 'active' : ''}}" data-tab="1" bindtap="onTabToggle">
+      <image class="tab-icon" src="{{activeTab === 1 ? '/assets/tabbar/book_active.png' : '/assets/tabbar/book.png'}}" mode="aspectFit" />
+      <text class="tab-label">图鉴</text>
+    </view>
+    <view class="tab-item {{activeTab === 2 ? 'active' : ''}}" data-tab="2" bindtap="onTabToggle">
+      <image class="tab-icon" src="{{activeTab === 2 ? '/assets/tabbar/me_active.png' : '/assets/tabbar/me.png'}}" mode="aspectFit" />
+      <text class="tab-label">我的</text>
+    </view>
+  </view>
+
+</view>

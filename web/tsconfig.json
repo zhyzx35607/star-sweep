@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "baseUrl": ".",
+    "paths": {
+      "@game/*": ["../miniprogram/game/*"]
+    },
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "typeRoots": ["../typings", "../node_modules/@types"]
+  },
+  "include": [
+    "../typings/index.d.ts",
+    "../miniprogram/game/**/*.ts",
+    "./src/**/*.ts"
+  ]
+}
