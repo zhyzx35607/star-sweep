@@ -13,6 +13,9 @@ version = "3.0.0"
 [[package]]
 name = "starsweep-combat"
 version = "3.0.0"
+dependencies = [
+ "starsweep-math",
+]
 
 [[package]]
 name = "starsweep-content"
@@ -21,6 +24,12 @@ version = "3.0.0"
 [[package]]
 name = "starsweep-core"
 version = "3.0.0"
+dependencies = [
+ "starsweep-combat",
+ "starsweep-content",
+ "starsweep-grid",
+ "starsweep-math",
+]
 
 [[package]]
 name = "starsweep-director"

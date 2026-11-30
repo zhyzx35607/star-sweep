@@ -1,0 +1,102 @@
+use crate::Vec2;
+
+pub const MAX_FX_EVENTS: usize = 256;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FxKind {
+    Fire,
+    Hit,
+    Critical,
+    Destruction,
+    Graze,
+    Overdrive,
+    ShieldBreak,
+    ShipHit,
+    Stagger,
+    Reaction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FxEvent {
+    pub kind: FxKind,
+    pub position: Vec2,
+    pub magnitude: f32,
+    pub variant: u8,
+}
+
+impl FxEvent {
+    const EMPTY: Self = Self {
+        kind: FxKind::Fire,
+        position: Vec2::ZERO,
+        magnitude: 0.0,
+        variant: 0,
+    };
+}
+
+pub(crate) struct FxBuffer {
+    events: [FxEvent; MAX_FX_EVENTS],
+    len: usize,
+    enabled: bool,
+}
+
+impl FxBuffer {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            events: [FxEvent::EMPTY; MAX_FX_EVENTS],
+            len: 0,
+            enabled,
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub(crate) fn push(&mut self, kind: FxKind, position: Vec2, magnitude: f32, variant: u8) {
+        if self.enabled && self.len < MAX_FX_EVENTS {
+            self.events[self.len] = FxEvent {
+                kind,
+                position,
+                magnitude,
+                variant,
+            };
+            self.len += 1;
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[FxEvent] {
+        &self.events[..self.len]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FxBuffer, FxKind, MAX_FX_EVENTS};
+    use crate::Vec2;
+
+    #[test]
+    fn event_buffer_bounds_a_burst_and_resets_each_tick() {
+        let mut buffer = FxBuffer::new(true);
+        for index in 0..MAX_FX_EVENTS + 17 {
+            buffer.push(FxKind::Hit, Vec2::ZERO, index as f32, 0);
+        }
+        let events = buffer.as_slice();
+        assert_eq!(events.len(), MAX_FX_EVENTS);
+        assert_eq!(
+            events[MAX_FX_EVENTS - 1].magnitude,
+            (MAX_FX_EVENTS - 1) as f32
+        );
+        buffer.clear();
+        assert!(buffer.as_slice().is_empty());
+        buffer.push(FxKind::Destruction, Vec2::new(33.0, 80.0), 2.0, 0);
+        assert_eq!(buffer.as_slice()[0].kind, FxKind::Destruction);
+    }
+
+    #[test]
+    fn headless_mode_has_no_presentation_events() {
+        let mut buffer = FxBuffer::new(false);
+        buffer.push(FxKind::Fire, Vec2::ZERO, 1.0, 0);
+        assert!(buffer.as_slice().is_empty());
+    }
+}

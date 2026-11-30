@@ -10,6 +10,9 @@ license = "MIT"
 
 [workspace.dependencies]
 starsweep-math = { path = "crates/starsweep-math" }
+starsweep-grid = { path = "crates/starsweep-grid" }
+starsweep-content = { path = "crates/starsweep-content" }
+starsweep-combat = { path = "crates/starsweep-combat" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
