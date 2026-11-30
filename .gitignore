@@ -1,5 +1,12 @@
 node_modules/
 dist-web/
+dist/
+target/
+pkg/
+web/src/wasm-pkg/
+playwright-report/
+test-results/
+.playwright/
 .sim/
 *.log
 .DS_Store

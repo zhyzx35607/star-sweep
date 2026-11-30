@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+starsweep-math = { path = "crates/starsweep-math" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+debug = 1
+
+[profile.test]
+debug = 1
+
+[workspace.metadata.starsweep]
+runtime-crates = [
+    "starsweep-math",
+    "starsweep-grid",
+    "starsweep-content",
+    "starsweep-combat",
+    "starsweep-director",
+    "starsweep-boss",
+    "starsweep-roguelike",
+    "starsweep-economy",
+    "starsweep-ai",
+    "starsweep-replay",
+    "starsweep-core",
+    "starsweep-wasm",
+]
+tooling-crates = ["starsweep-sim-cli"]
