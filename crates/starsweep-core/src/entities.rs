@@ -6,7 +6,7 @@ use starsweep_combat::{
     StatusSnapshot,
 };
 use starsweep_combat::{MainWeaponClock, MainWeaponStats, MAIN_SHOTS_PER_TICK_MAX};
-use starsweep_content::VirusId;
+use starsweep_content::{FormationId, VirusId};
 
 pub const MAX_SHIPS: usize = 10;
 pub const MAX_VIRUSES: usize = 512;
@@ -143,6 +143,10 @@ pub struct VirusView {
     pub ability_target: Vec2,
     pub ability_dash_velocity: Vec2,
     pub infected: bool,
+    pub formation: Option<FormationId>,
+    pub formation_group: u32,
+    pub formation_slot: u8,
+    pub formation_started_at: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -399,6 +403,10 @@ pub(crate) struct VirusPool {
     pub(crate) slow_ticks: Box<[u16]>,
     pub(crate) frozen_ticks: Box<[u16]>,
     pub(crate) infected: Box<[bool]>,
+    pub(crate) formation: Box<[Option<FormationId>]>,
+    pub(crate) formation_group: Box<[u32]>,
+    pub(crate) formation_slot: Box<[u8]>,
+    pub(crate) formation_started_at: Box<[u64]>,
 }
 
 impl VirusPool {
@@ -433,6 +441,10 @@ impl VirusPool {
             slow_ticks: vec![0; MAX_VIRUSES].into_boxed_slice(),
             frozen_ticks: vec![0; MAX_VIRUSES].into_boxed_slice(),
             infected: vec![false; MAX_VIRUSES].into_boxed_slice(),
+            formation: vec![None; MAX_VIRUSES].into_boxed_slice(),
+            formation_group: vec![0; MAX_VIRUSES].into_boxed_slice(),
+            formation_slot: vec![0; MAX_VIRUSES].into_boxed_slice(),
+            formation_started_at: vec![0; MAX_VIRUSES].into_boxed_slice(),
         }
     }
 
@@ -484,6 +496,10 @@ impl VirusPool {
         self.slow_ticks[index] = 0;
         self.frozen_ticks[index] = 0;
         self.infected[index] = false;
+        self.formation[index] = None;
+        self.formation_group[index] = 0;
+        self.formation_slot[index] = 0;
+        self.formation_started_at[index] = 0;
         Ok(id)
     }
 
@@ -539,6 +555,10 @@ impl VirusPool {
             ability_target: self.ability[index].target_position,
             ability_dash_velocity: self.ability[index].dash_velocity,
             infected: self.infected[index],
+            formation: self.formation[index],
+            formation_group: self.formation_group[index],
+            formation_slot: self.formation_slot[index],
+            formation_started_at: self.formation_started_at[index],
         })
     }
 
@@ -573,6 +593,15 @@ impl VirusPool {
             hash.word(self.expires_at[index].unwrap_or(u64::MAX));
             hash.bytes(&[u8::from(self.summon_gate[index])]);
             hash.word(self.summon_armed_at[index].unwrap_or(u64::MAX));
+            hash.word(self.formation[index].map_or(u64::MAX, |formation| {
+                starsweep_content::FORMATION_SPECS
+                    .iter()
+                    .position(|spec| spec.id == formation)
+                    .unwrap_or_default() as u64
+            }));
+            hash.word(u64::from(self.formation_group[index]));
+            hash.bytes(&[self.formation_slot[index]]);
+            hash.word(self.formation_started_at[index]);
             hash.real(self.over_shield[index]);
             hash.bytes(&self.slow_ticks[index].to_le_bytes());
             hash.bytes(&self.frozen_ticks[index].to_le_bytes());

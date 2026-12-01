@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 starsweep-combat.workspace = true
 starsweep-content.workspace = true
+starsweep-director = { path = "../starsweep-director" }
 starsweep-grid.workspace = true
 starsweep-math.workspace = true
 

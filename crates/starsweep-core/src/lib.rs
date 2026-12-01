@@ -21,6 +21,7 @@ pub use input::{FrameInput, MoveIntent, PilotInput};
 pub use ordnance::{EnemyOrbSpec, ProjectileSpec, MAX_ENEMY_ORBS, MAX_PROJECTILES};
 pub use sandbox::VirusSandbox;
 pub use slots::{EntityId, Slots};
+pub use starsweep_director::{DirectorEvent, DirectorState, RunMode, TickEvents};
 pub use virus_behavior::{AbilityKind as VirusAbilityKind, AbilityPhaseState as VirusAbilityPhase};
 pub use world::{SimWorld, TickResult};
 

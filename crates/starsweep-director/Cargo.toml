@@ -5,5 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+starsweep-content = { path = "../starsweep-content" }
+starsweep-math = { path = "../starsweep-math" }
+
 [lints]
 workspace = true

@@ -2,6 +2,10 @@ use starsweep_combat::{
     DamageKind, DamagePacket, Element, GrazeContact, GrazeRing, MainRateMilestone, ReactionKind,
     ShipCombat, StatusApplication,
 };
+use starsweep_director::{
+    DirectorEvent, DirectorFrame, DirectorState, RunMode, SpawnDirector, SpawnKind, SpawnRequest,
+    TickEvents,
+};
 use starsweep_grid::{SpatialHashGrid, CELL_SIZE, GRID_COLS, GRID_ROWS};
 use starsweep_math::GameRng;
 
@@ -18,7 +22,7 @@ use crate::{
     EnemyRank, EntityId, FrameInput, SpawnError, Vec2, VirusView, ARENA_H, ARENA_W, DT,
     MAX_ENEMY_ORBS,
 };
-use starsweep_content::VirusId;
+use starsweep_content::{virus_spec, FormationId, VirusId, VirusRole};
 
 fn virus_element(species: VirusId) -> Option<Element> {
     match species {
@@ -28,6 +32,18 @@ fn virus_element(species: VirusId) -> Option<Element> {
         VirusId::Magnet | VirusId::Summoner => Some(Element::Volt),
         VirusId::Ghost | VirusId::Shield => Some(Element::Radiant),
         _ => None,
+    }
+}
+
+fn director_threat_weight(role: VirusRole) -> u8 {
+    match role {
+        VirusRole::Baseline => 1,
+        VirusRole::Assault => 2,
+        VirusRole::Control
+        | VirusRole::Breeder
+        | VirusRole::Hazard
+        | VirusRole::Support
+        | VirusRole::Phase => 3,
     }
 }
 
@@ -118,6 +134,9 @@ pub struct SimWorld {
     resonance_ready_at: Box<[u64; RESONANCE_CELLS]>,
     spore_clouds: Box<[Option<SporeCloud>; MAX_SPORE_CLOUDS]>,
     active_spore_clouds: usize,
+    director: Option<SpawnDirector>,
+    run_mode: Option<RunMode>,
+    director_events: Option<TickEvents>,
 }
 
 impl SimWorld {
@@ -145,7 +164,55 @@ impl SimWorld {
             resonance_ready_at: Box::new([0; RESONANCE_CELLS]),
             spore_clouds: Box::new([None; MAX_SPORE_CLOUDS]),
             active_spore_clouds: 0,
+            director: None,
+            run_mode: None,
+            director_events: None,
         }
+    }
+
+    /// Creates a campaign/endless/director-backed world while keeping the same simulation core.
+    #[must_use]
+    pub fn with_run_mode(seed: u32, mode: RunMode) -> Option<Self> {
+        if !mode.is_valid() {
+            return None;
+        }
+        let level = match mode {
+            RunMode::Campaign { level } => u16::try_from(level).ok()?,
+            RunMode::Endless { tier, .. } => {
+                let level = 301_u32.checked_add(tier.saturating_sub(1).checked_mul(25)?)?;
+                u16::try_from(level).ok()?
+            }
+            RunMode::DailyChallenge { date_seed } => (date_seed % 300 + 1) as u16,
+            RunMode::BossRush { .. } => 300,
+        };
+        let run_seed = match mode {
+            RunMode::DailyChallenge { date_seed } => (u64::from(seed) ^ date_seed) as u32,
+            RunMode::BossRush { difficulty } => seed ^ u32::from(difficulty).rotate_left(19),
+            _ => seed,
+        };
+        let mut world = Self::new(run_seed);
+        let director_seed = match mode {
+            RunMode::DailyChallenge { date_seed } => date_seed,
+            _ => u64::from(run_seed),
+        };
+        world.director = Some(SpawnDirector::with_seed(level, director_seed));
+        world.run_mode = Some(mode);
+        Some(world)
+    }
+
+    #[must_use]
+    pub const fn run_mode(&self) -> Option<RunMode> {
+        self.run_mode
+    }
+
+    #[must_use]
+    pub fn director_state(&self) -> Option<DirectorState> {
+        self.director.as_ref().map(SpawnDirector::snapshot)
+    }
+
+    #[must_use]
+    pub fn director_events(&self) -> Option<&TickEvents> {
+        self.director_events.as_ref()
     }
 
     pub const fn tick(&self) -> u64 {
@@ -276,6 +343,8 @@ impl SimWorld {
         self.ships.move_all(&input);
         self.enemy_orbs.step();
         self.resolve_orb_interactions(&input);
+        self.step_director();
+        self.advance_formation_entries();
         self.step_virus_abilities();
         self.expire_spore_clouds();
         self.viruses.move_all();
@@ -291,6 +360,213 @@ impl SimWorld {
         self.result(true)
     }
 
+    fn step_director(&mut self) {
+        let Some(level) = self.director.as_ref().map(SpawnDirector::level) else {
+            return;
+        };
+        let frame = self.director_frame();
+        let events = self
+            .director
+            .as_mut()
+            .expect("director level was checked")
+            .advance(frame);
+
+        for index in 0..events.len() {
+            match events.get(index).expect("event index is bounded") {
+                DirectorEvent::BossWarning { boss, reason } => {
+                    let variant = match reason {
+                        starsweep_director::BossEntryReason::LeadingWaveCleared => 0,
+                        starsweep_director::BossEntryReason::Deadline => 1,
+                        starsweep_director::BossEntryReason::Immediate => 2,
+                    };
+                    let boss_index = starsweep_content::BOSS_SPECS
+                        .iter()
+                        .position(|spec| spec.id == boss)
+                        .unwrap_or_default();
+                    let x = 40.0 + (boss_index as f32 / 19.0) * (ARENA_W - 80.0);
+                    self.fx.push(
+                        FxKind::VirusWarning,
+                        Vec2::new(x, ARENA_H * 0.20),
+                        1.2,
+                        variant,
+                    );
+                }
+                DirectorEvent::DebutHint {
+                    virus,
+                    duration_ticks,
+                } => self.fx.push(
+                    FxKind::VirusWarning,
+                    Vec2::new(ARENA_W * 0.5, ARENA_H * 0.34),
+                    f32::from(duration_ticks) / 60.0,
+                    species_index(virus) as u8,
+                ),
+                DirectorEvent::Spawn { ticket, request } => {
+                    let spawned = self.spawn_directed_virus(level, ticket, request);
+                    let _ = self
+                        .director
+                        .as_mut()
+                        .expect("director remains attached during a tick")
+                        .report_spawn_result(ticket, spawned);
+                }
+                DirectorEvent::BeatChanged { .. }
+                | DirectorEvent::BossActStarted { .. }
+                | DirectorEvent::EmptyScreenFallback { .. }
+                | DirectorEvent::BossPressureWave { .. } => {}
+            }
+        }
+        self.director_events = Some(events);
+    }
+
+    fn director_frame(&self) -> DirectorFrame {
+        let mut alive_non_bosses = 0_u16;
+        let mut alive_bosses = 0_u8;
+        let mut live_non_boss_threat = 0_u16;
+        let mut leading_hp = 0.0_f64;
+        let mut leading_max_hp = 0.0_f64;
+        let mut boss_hp_permille = None;
+        for &slot in self.viruses.slots.indices() {
+            let index = usize::from(slot);
+            if self.viruses.rank[index] == EnemyRank::Boss {
+                alive_bosses = alive_bosses.saturating_add(1);
+                if boss_hp_permille.is_none() {
+                    let max_hp = self.viruses.max_hit_points[index].max(1.0);
+                    boss_hp_permille = Some(
+                        ((self.viruses.hit_points[index] / max_hp) * 1_000.0).clamp(0.0, 1_000.0)
+                            as u16,
+                    );
+                }
+            } else {
+                alive_non_bosses = alive_non_bosses.saturating_add(1);
+                let role = self.viruses.kind[index]
+                    .and_then(virus_spec)
+                    .map_or(VirusRole::Baseline, |spec| spec.role);
+                live_non_boss_threat =
+                    live_non_boss_threat.saturating_add(u16::from(director_threat_weight(role)));
+                leading_hp += self.viruses.hit_points[index].max(0.0);
+                leading_max_hp += self.viruses.max_hit_points[index].max(0.0);
+            }
+        }
+        let leading_wave_ehp_permille = if leading_max_hp > 0.0 {
+            ((leading_hp / leading_max_hp) * 1_000.0).clamp(0.0, 1_000.0) as u16
+        } else {
+            0
+        };
+        DirectorFrame {
+            alive_non_bosses,
+            alive_bosses,
+            live_non_boss_threat,
+            leading_wave_ehp_permille,
+            boss_hp_permille,
+            enemy_projectiles: self.enemy_orbs.slots.len().min(usize::from(u16::MAX)) as u16,
+            downed_allies: 0,
+        }
+    }
+
+    fn spawn_directed_virus(&mut self, level: u16, ticket: u32, request: SpawnRequest) -> bool {
+        use starsweep_director::formation_geometry;
+
+        const BOSS_FORMATIONS: [FormationId; 6] = [
+            FormationId::BossSoloGuardDiamond,
+            FormationId::BossTwinMirror,
+            FormationId::BossFinalePentagram,
+            FormationId::BossRiftArrival,
+            FormationId::BossMeteorCover,
+            FormationId::BossFinalProcession,
+        ];
+        let formation_id = request.formation.unwrap_or_else(|| {
+            if request.kind == SpawnKind::Boss {
+                BOSS_FORMATIONS[ticket as usize % BOSS_FORMATIONS.len()]
+            } else {
+                FormationId::ALL[ticket as usize % FormationId::ALL.len()]
+            }
+        });
+        let formation = formation_geometry(formation_id)
+            .map(|_| starsweep_director::FormationGroup::new(formation_id));
+        let position = formation.map_or(Vec2::new(ARENA_W * 0.5, ARENA_H * 0.25), |group| {
+            group.spawn_points()[usize::from(request.formation_slot.min(5))]
+        });
+        let mut spec = VirusSpec::normal(request.virus, position);
+        spec.rank = match request.kind {
+            SpawnKind::Elite => EnemyRank::Elite,
+            SpawnKind::Boss => EnemyRank::Boss,
+            SpawnKind::Regular | SpawnKind::Tutorial | SpawnKind::Debut => EnemyRank::Normal,
+        };
+        spec.radius = match request.kind {
+            SpawnKind::Boss => 42.0,
+            SpawnKind::Elite => 22.0,
+            SpawnKind::Regular | SpawnKind::Tutorial | SpawnKind::Debut => 16.0,
+        };
+        let base_hp = match request.kind {
+            SpawnKind::Boss => 4_000.0 + f64::from(level) * 25.0,
+            SpawnKind::Elite => 90.0,
+            SpawnKind::Regular | SpawnKind::Tutorial | SpawnKind::Debut => 30.0,
+        };
+        spec.hit_points = base_hp * f64::from(request.health_scale_permille) / 1_000.0;
+        if request.kind == SpawnKind::Boss {
+            spec.shield = 1_000.0 + f64::from(level) * 5.0;
+            spec.max_stagger = spec.hit_points * 0.35;
+            spec.armor = 0.15;
+        }
+        if matches!(request.kind, SpawnKind::Tutorial | SpawnKind::Debut) {
+            // Tutorial previews and first showcases never fan into additional units.
+            spec.split_level = 4;
+        }
+        let horizontal_slot = (ticket % 5) as f32 - 2.0;
+        spec.velocity = Vec2::new(horizontal_slot * 8.0, 20.0 + (level % 31) as f32);
+        let Ok(id) = self.spawn_virus(spec) else {
+            return false;
+        };
+        if let Some(formation) = request
+            .formation
+            .filter(|_| formation_geometry(formation_id).is_some())
+        {
+            let index = id.index();
+            let group_started_at = self
+                .viruses
+                .slots
+                .indices()
+                .iter()
+                .copied()
+                .map(usize::from)
+                .find(|other| {
+                    *other != index
+                        && self.viruses.formation[*other] == Some(formation)
+                        && self.viruses.formation_group[*other] == request.formation_group
+                })
+                .map_or(self.tick, |other| self.viruses.formation_started_at[other]);
+            self.viruses.formation[index] = Some(formation);
+            self.viruses.formation_group[index] = request.formation_group;
+            self.viruses.formation_slot[index] = request.formation_slot.min(5);
+            self.viruses.formation_started_at[index] = group_started_at;
+        }
+        true
+    }
+
+    fn advance_formation_entries(&mut self) {
+        for &slot in self.viruses.slots.indices() {
+            let index = usize::from(slot);
+            let Some(formation) = self.viruses.formation[index] else {
+                continue;
+            };
+            let elapsed = self
+                .tick
+                .saturating_sub(self.viruses.formation_started_at[index]);
+            if elapsed >= u64::from(starsweep_director::FORMATION_LOCK_TICKS) {
+                self.viruses.formation[index] = None;
+                self.viruses.velocity[index] = self.viruses.base_velocity[index];
+                continue;
+            }
+            let group = starsweep_director::FormationGroup::new(formation);
+            let progress = elapsed as f32 / f32::from(starsweep_director::FORMATION_LOCK_TICKS);
+            let target = group
+                .sample_member(usize::from(self.viruses.formation_slot[index]), progress)
+                .unwrap_or(self.viruses.current[index]);
+            self.viruses.previous[index] = self.viruses.current[index];
+            self.viruses.velocity[index] = (target - self.viruses.current[index]) / DT;
+            self.viruses.current[index] = target;
+        }
+    }
+
     pub fn state_hash(&self) -> u64 {
         let mut hash = StateHasher::new();
         hash.word(u64::from(self.seed));
@@ -298,6 +574,28 @@ impl SimWorld {
         hash.word(u64::from(self.game_rng.state()));
         hash.word(self.eliminations);
         hash.word(self.shots_fired);
+        match self.run_mode {
+            None => hash.bytes(&[0]),
+            Some(RunMode::Campaign { level }) => {
+                hash.bytes(&[1]);
+                hash.word(u64::from(level));
+            }
+            Some(RunMode::Endless { tier, ascension }) => {
+                hash.bytes(&[2, ascension]);
+                hash.word(u64::from(tier));
+            }
+            Some(RunMode::DailyChallenge { date_seed }) => {
+                hash.bytes(&[3]);
+                hash.word(date_seed);
+            }
+            Some(RunMode::BossRush { difficulty }) => hash.bytes(&[4, difficulty]),
+        }
+        if let Some(director) = &self.director {
+            hash.bytes(&[1]);
+            hash.word(director.state_fingerprint());
+        } else {
+            hash.bytes(&[0]);
+        }
         hash.word(self.active_spore_clouds as u64);
         for ready_at in self.resonance_ready_at.iter() {
             hash.word(*ready_at);
@@ -396,6 +694,15 @@ impl SimWorld {
                 continue;
             }
             let species = self.viruses.kind[index].expect("live virus has a species");
+            if self.viruses.formation[index].is_some()
+                && self
+                    .tick
+                    .saturating_sub(self.viruses.formation_started_at[index])
+                    < u64::from(starsweep_director::FORMATION_LOCK_TICKS)
+            {
+                ordinal += 1;
+                continue;
+            }
             if self.tick >= self.viruses.ability[index].enraged_until_tick {
                 self.viruses.damage_multiplier[index] = 1.0;
                 if self.viruses.ability[index].resonance_source.is_some() {
@@ -2259,9 +2566,166 @@ mod tests {
 
     use super::{profile_for, species_index, AbilityPhaseState, SimWorld, TickResult};
     use crate::{
-        EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput, ProjectileSpec, ShipSpec,
-        Vec2, VirusSpec,
+        DirectorEvent, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput, ProjectileSpec,
+        RunMode, ShipSpec, Vec2, VirusSpec,
     };
+
+    #[test]
+    fn directed_campaign_world_uses_the_same_fixed_tick_engine_for_p2c_debut_spawns() {
+        let mut world = SimWorld::with_run_mode(0x5157, RunMode::Campaign { level: 5 }).unwrap();
+        world.spawn_ship(ShipSpec::default()).unwrap();
+        assert_eq!(world.run_mode(), Some(RunMode::Campaign { level: 5 }));
+        assert_eq!(world.result(false).living_viruses, 0);
+
+        let result = world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert_eq!(result.tick, 1);
+        assert_eq!(result.living_viruses, 2);
+        let debut = world
+            .director_events()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                DirectorEvent::Spawn { request, .. }
+                    if request.kind == starsweep_director::SpawnKind::Debut =>
+                {
+                    Some(request)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(debut.virus, VirusId::Fast);
+        let fast = world
+            .viruses
+            .slots
+            .indices()
+            .iter()
+            .find_map(|slot| {
+                let index = usize::from(*slot);
+                (world.viruses.kind[index] == Some(VirusId::Fast)).then_some(index)
+            })
+            .unwrap();
+        assert_eq!(world.viruses.max_hit_points[fast], 10.5);
+        assert_eq!(world.viruses.split_level[fast], 4);
+        assert!(world.viruses.current[fast].y <= crate::ARENA_H * 0.45);
+    }
+
+    #[test]
+    fn ordinary_manual_world_stays_undirected_and_mode_bounds_are_validated() {
+        let mut world = SimWorld::new(3);
+        for _ in 0..100 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        assert!(world.director_state().is_none());
+        assert!(world.director_events().is_none());
+        assert!(SimWorld::with_run_mode(3, RunMode::Campaign { level: 0 }).is_none());
+        assert!(SimWorld::with_run_mode(
+            3,
+            RunMode::Endless {
+                tier: 0,
+                ascension: 0
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn campaign_mode_ticks_hash_identically_and_includes_director_latent_state() {
+        let mode = RunMode::Campaign { level: 24 };
+        let mut left = SimWorld::with_run_mode(19, mode).unwrap();
+        let mut right = SimWorld::with_run_mode(19, mode).unwrap();
+        for _ in 0..180 {
+            let input = FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            };
+            assert_eq!(left.step(input), right.step(input));
+            assert_eq!(left.state_hash(), right.state_hash());
+        }
+        let manual = SimWorld::new(19);
+        assert_ne!(manual.state_hash(), left.state_hash());
+        assert_eq!(left.director_state().unwrap().level, 24);
+    }
+
+    #[test]
+    fn finale_world_enforces_four_live_bosses_while_act_roster_remains_scheduled() {
+        let mut world = SimWorld::with_run_mode(21, RunMode::Campaign { level: 300 }).unwrap();
+        world.spawn_ship(ShipSpec::default()).unwrap();
+        let idle = FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..1_000 {
+            world.step(idle);
+        }
+        let bosses = world
+            .viruses
+            .slots
+            .indices()
+            .iter()
+            .filter(|slot| world.viruses.rank[usize::from(**slot)] == EnemyRank::Boss)
+            .count();
+        assert_eq!(bosses, usize::from(starsweep_director::GLOBAL_BOSS_CAP));
+        assert!(
+            world
+                .director_events()
+                .unwrap()
+                .state()
+                .effective_boss_count
+                <= u16::from(starsweep_director::GLOBAL_BOSS_CAP)
+        );
+    }
+
+    #[test]
+    fn directed_wave_spawns_a_shared_six_slot_spline_and_releases_after_72_ticks() {
+        let mut world = SimWorld::with_run_mode(22, RunMode::Campaign { level: 1 }).unwrap();
+        let idle = FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..62 {
+            world.step(idle);
+        }
+        let members: Vec<_> = world
+            .viruses
+            .slots
+            .indices()
+            .iter()
+            .copied()
+            .map(usize::from)
+            .filter(|index| {
+                world.viruses.formation[*index].is_some()
+                    && world.viruses.kind[*index] == Some(VirusId::Normal)
+            })
+            .collect();
+        assert_eq!(members.len(), 4);
+        let group = world.viruses.formation_group[members[0]];
+        let started_at = world.viruses.formation_started_at[members[0]];
+        assert!(members.iter().all(|index| {
+            world.viruses.formation_group[*index] == group
+                && world.viruses.formation_started_at[*index] == started_at
+        }));
+        let mut slots: Vec<_> = members
+            .iter()
+            .map(|index| world.viruses.formation_slot[*index])
+            .collect();
+        slots.sort_unstable();
+        assert_eq!(slots, [0, 1, 2, 3]);
+        for _ in 0..starsweep_director::FORMATION_LOCK_TICKS {
+            world.step(idle);
+        }
+        assert!(members
+            .iter()
+            .all(|index| world.viruses.formation[*index].is_none()));
+        assert!(members
+            .iter()
+            .all(|index| world.viruses.velocity[*index].y > 0.0));
+    }
 
     #[test]
     fn every_non_death_virus_state_machine_enters_a_telegraphed_run_state() {

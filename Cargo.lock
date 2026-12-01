@@ -27,6 +27,7 @@ version = "3.0.0"
 dependencies = [
  "starsweep-combat",
  "starsweep-content",
+ "starsweep-director",
  "starsweep-grid",
  "starsweep-math",
 ]
@@ -34,6 +35,10 @@ dependencies = [
 [[package]]
 name = "starsweep-director"
 version = "3.0.0"
+dependencies = [
+ "starsweep-content",
+ "starsweep-math",
+]
 
 [[package]]
 name = "starsweep-economy"
