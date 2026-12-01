@@ -1,5 +1,6 @@
 //! Fixed-tick simulation and the shared StarSweep runtime.
 
+mod boss_attacks;
 mod clock;
 mod collision;
 mod entities;
@@ -12,6 +13,7 @@ mod slots;
 mod virus_behavior;
 mod world;
 
+pub use boss_attacks::{BossAttackStage, BossAttackView};
 pub use clock::{now_ms, FixedStepAccumulator, DT, MAX_CATCHUP_TICKS, TICK_HZ};
 pub use entities::{
     EnemyRank, Ship, ShipSpec, SpawnError, VirusSpec, VirusView, MAX_SHIPS, MAX_VIRUSES,
@@ -23,6 +25,7 @@ pub use sandbox::VirusSandbox;
 pub use slots::{EntityId, Slots};
 pub use starsweep_director::{DirectorEvent, DirectorState, RunMode, TickEvents};
 pub use virus_behavior::{AbilityKind as VirusAbilityKind, AbilityPhaseState as VirusAbilityPhase};
+pub use world::boss_encounter::{BossHud, BossPartView};
 pub use world::{SimWorld, TickResult};
 
 pub use starsweep_math::{Vec2, ARENA_H, ARENA_W};

@@ -21,6 +21,15 @@ pub enum FxKind {
     VirusTeleport,
     Vulnerability,
     VirusDeath,
+    BossIntro,
+    BossTelegraph,
+    BossCast,
+    BossPhaseChanged,
+    BossPartBroken,
+    BossBreak,
+    BossFinisher,
+    BossSynergy,
+    BossOrbConverted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -387,7 +387,7 @@ pub(crate) struct VirusPool {
     pub(crate) armor: Box<[f64]>,
     stagger: Box<[f64]>,
     max_stagger: Box<[f64]>,
-    break_ticks: Box<[u16]>,
+    pub(crate) break_ticks: Box<[u16]>,
     pub(crate) statuses: Box<[ElementalStates]>,
     pub(crate) contact_damage: Box<[f64]>,
     pub(crate) damage_multiplier: Box<[f32]>,

@@ -1,3 +1,12 @@
+use starsweep_boss::patterns::PatternEmitter;
+use starsweep_boss::scheduler::{
+    BossInstance, CancellationReason, SkillCandidate, SkillClass, MAX_ACTIVE_BOSSES,
+    MAX_SKILL_CANDIDATES,
+};
+use starsweep_boss::{
+    BossAbility, BossCommand, BossEvent, BossFrame, BossPhase, BossRuntime, BossSummonRank,
+    PatternKind,
+};
 use starsweep_combat::{
     DamageKind, DamagePacket, Element, GrazeContact, GrazeRing, MainRateMilestone, ReactionKind,
     ShipCombat, StatusApplication,
@@ -22,7 +31,11 @@ use crate::{
     EnemyRank, EntityId, FrameInput, SpawnError, Vec2, VirusView, ARENA_H, ARENA_W, DT,
     MAX_ENEMY_ORBS,
 };
-use starsweep_content::{virus_spec, FormationId, VirusId, VirusRole};
+use starsweep_content::{boss_spec, virus_spec, BossId, FormationId, VirusId, VirusRole};
+
+#[path = "boss_encounter.rs"]
+pub(crate) mod boss_encounter;
+use boss_encounter::BossEncounters;
 
 fn virus_element(species: VirusId) -> Option<Element> {
     match species {
@@ -44,6 +57,31 @@ fn director_threat_weight(role: VirusRole) -> u8 {
         | VirusRole::Hazard
         | VirusRole::Support
         | VirusRole::Phase => 3,
+    }
+}
+
+fn boss_spec_for_virus(species: VirusId) -> Option<BossId> {
+    starsweep_content::BOSS_SPECS
+        .iter()
+        .find(|spec| spec.virus == species)
+        .map(|spec| spec.id)
+}
+
+fn boss_instance_owner(instance: BossInstance) -> EntityId {
+    EntityId {
+        index: instance.instance_id as u16,
+        generation: (instance.instance_id >> 16) as u16,
+    }
+}
+
+fn effect_variant(effect: starsweep_boss::PartEffect) -> u8 {
+    match effect {
+        starsweep_boss::PartEffect::ReduceSpeed { .. } => 0,
+        starsweep_boss::PartEffect::DisablePattern { .. } => 1,
+        starsweep_boss::PartEffect::DisableHealing => 2,
+        starsweep_boss::PartEffect::DisableSummons => 3,
+        starsweep_boss::PartEffect::OpenWeakPoint { .. } => 4,
+        starsweep_boss::PartEffect::ReduceHazardRadius { .. } => 5,
     }
 }
 
@@ -70,6 +108,12 @@ const SHIELD_ARC_DIRECTIONS: [Vec2; 16] = [
     Vec2::new(0.707_106_77, -0.707_106_77),
     Vec2::new(0.923_879_5, -0.382_683_43),
 ];
+
+#[derive(Clone, Copy, Debug)]
+enum ProjectileTarget {
+    Body(EntityId),
+    BossPart { boss: EntityId, part: u8 },
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,6 +181,7 @@ pub struct SimWorld {
     director: Option<SpawnDirector>,
     run_mode: Option<RunMode>,
     director_events: Option<TickEvents>,
+    bosses: BossEncounters,
 }
 
 impl SimWorld {
@@ -167,6 +212,7 @@ impl SimWorld {
             director: None,
             run_mode: None,
             director_events: None,
+            bosses: BossEncounters::new(),
         }
     }
 
@@ -231,12 +277,67 @@ impl SimWorld {
     }
 
     pub fn spawn_virus(&mut self, spec: VirusSpec) -> Result<EntityId, SpawnError> {
+        self.spawn_virus_with_script(spec, None)
+    }
+
+    fn spawn_boss(&mut self, boss: BossId, mut spec: VirusSpec) -> Result<EntityId, SpawnError> {
+        let Some(definition) = boss_spec(boss) else {
+            return Err(SpawnError::Invalid);
+        };
+        if definition.virus != spec.kind {
+            return Err(SpawnError::Invalid);
+        }
+        spec.rank = EnemyRank::Boss;
+        self.spawn_virus_with_script(spec, Some(boss))
+    }
+
+    fn spawn_virus_with_script(
+        &mut self,
+        spec: VirusSpec,
+        boss: Option<BossId>,
+    ) -> Result<EntityId, SpawnError> {
+        if boss.is_some_and(|_| spec.rank != EnemyRank::Boss) {
+            return Err(SpawnError::Invalid);
+        }
         let id = self.viruses.spawn(spec)?;
         if let Some(duration) = spec.lifespan_ticks {
             self.viruses.expires_at[id.index()] =
                 Some(self.tick.saturating_add(u64::from(duration)));
         }
+        if let Some(boss) = boss {
+            if !self.bosses.register(id, boss) {
+                self.viruses.slots.remove(id);
+                return Err(SpawnError::Capacity);
+            }
+        }
         Ok(id)
+    }
+
+    fn retire_scripted_boss(&mut self, id: EntityId) {
+        self.bosses.retire(id);
+    }
+
+    /// Boss HP reaching zero starts the authored finisher; the SoA row remains
+    /// alive until the cinematic clock reaches its deterministic terminal tick.
+    fn defer_boss_finisher(&mut self, id: EntityId, source_ship: u8) -> bool {
+        if !self.viruses.slots.contains(id)
+            || self.viruses.rank[id.index()] != EnemyRank::Boss
+            || !self.bosses.has_index(id.index())
+        {
+            return false;
+        }
+        let in_finisher = self.bosses.runtime(id.index()).is_some_and(|runtime| {
+            matches!(
+                runtime.phase(),
+                starsweep_boss::BossPhase::Finisher | starsweep_boss::BossPhase::Finished
+            )
+        });
+        if in_finisher {
+            return false;
+        }
+        self.viruses.hit_points[id.index()] = 0.0;
+        self.bosses.set_finisher_owner(id, source_ship);
+        true
     }
 
     fn spawn_virus_child(
@@ -260,6 +361,9 @@ impl SimWorld {
     fn remove_virus(&mut self, id: EntityId) -> bool {
         if !self.viruses.slots.contains(id) {
             return false;
+        }
+        if self.viruses.rank[id.index()] == EnemyRank::Boss {
+            self.retire_scripted_boss(id);
         }
         if self.viruses.kind[id.index()] == Some(VirusId::Normal) {
             for &slot in self.viruses.slots.indices() {
@@ -298,6 +402,24 @@ impl SimWorld {
 
     pub fn virus(&self, id: EntityId) -> Option<VirusView> {
         self.viruses.view(id)
+    }
+
+    /// Returns the live cinematic HUD snapshot for a registered Boss entity.
+    #[must_use]
+    pub fn boss_hud(&self, id: EntityId) -> Option<boss_encounter::BossHud> {
+        if !self.bosses.has_index(id.index()) || self.bosses.owner(id.index()) != Some(id) {
+            return None;
+        }
+        self.bosses.hud(
+            id.index(),
+            self.viruses.current[id.index()],
+            self.viruses.radius[id.index()],
+        )
+    }
+
+    /// Returns deterministic telegraph/active geometry for HUD and WebGL2 views.
+    pub fn boss_attacks(&self) -> impl Iterator<Item = crate::BossAttackView> + '_ {
+        self.bosses.attack_pool().views(self.tick)
     }
 
     pub fn fx_events(&self) -> &[FxEvent] {
@@ -342,6 +464,10 @@ impl SimWorld {
         self.activate_overdrives(&input);
         self.ships.move_all(&input);
         self.enemy_orbs.step();
+        self.enemy_orbs.step_boss(
+            self.nearest_ship_position(Vec2::new(ARENA_W * 0.5, ARENA_H * 0.5)),
+            self.tick,
+        );
         self.resolve_orb_interactions(&input);
         self.step_director();
         self.advance_formation_entries();
@@ -349,6 +475,7 @@ impl SimWorld {
         self.expire_spore_clouds();
         self.viruses.move_all();
         self.resolve_virus_boundaries();
+        self.step_boss_encounters();
         self.resolve_death_spells();
         self.emit_main_fire(&input);
         self.projectiles.step();
@@ -390,6 +517,12 @@ impl SimWorld {
                         1.2,
                         variant,
                     );
+                    self.fx.push(
+                        FxKind::BossIntro,
+                        Vec2::new(ARENA_W * 0.5, ARENA_H * 0.18),
+                        1.2,
+                        boss as u8,
+                    );
                 }
                 DirectorEvent::DebutHint {
                     virus,
@@ -408,13 +541,544 @@ impl SimWorld {
                         .expect("director remains attached during a tick")
                         .report_spawn_result(ticket, spawned);
                 }
+                DirectorEvent::BossActStarted { act, .. } => self.fx.push(
+                    FxKind::BossSynergy,
+                    Vec2::new(ARENA_W * 0.5, ARENA_H * 0.16),
+                    f32::from(act),
+                    255,
+                ),
                 DirectorEvent::BeatChanged { .. }
-                | DirectorEvent::BossActStarted { .. }
                 | DirectorEvent::EmptyScreenFallback { .. }
                 | DirectorEvent::BossPressureWave { .. } => {}
             }
         }
         self.director_events = Some(events);
+    }
+
+    fn step_boss_encounters(&mut self) {
+        let mut boss_ids = [None; MAX_ACTIVE_BOSSES];
+        let mut boss_count = 0;
+        for boss in self.bosses.active_bosses().iter().flatten().copied() {
+            let owner = boss_instance_owner(boss);
+            let index = owner.index();
+            if self.viruses.rank[index] != EnemyRank::Boss
+                || self.viruses.slots.id_at(index) != Some(owner)
+            {
+                continue;
+            }
+            boss_ids[boss_count] = Some(boss);
+            boss_count += 1;
+
+            let hp = self.viruses.hit_points[index].max(0.0);
+            let max_hp = self.viruses.max_hit_points[index].max(1.0);
+            let hp_permille = ((hp / max_hp) * 1_000.0).clamp(0.0, 1_000.0) as u16;
+            let target = self.nearest_ship_position(self.viruses.current[index]);
+            let mut events = self
+                .bosses
+                .runtime_mut(index)
+                .expect("registered Boss has a mutable runtime")
+                .tick(BossFrame {
+                    tick: self.tick,
+                    position: self.viruses.current[index],
+                    target,
+                    hp_permille,
+                    alive: hp > 0.0,
+                    allowed_patterns: u8::from(self.viruses.break_ticks[index] == 0) * 0b11,
+                    externally_staggered: self.viruses.break_ticks[index] > 0,
+                });
+            self.emit_boss_runtime_events(owner, &mut events);
+            if self.bosses.owner(index) != Some(owner) {
+                continue;
+            }
+            if let Some(velocity) = self.bosses.advance_dash(owner, self.tick.saturating_add(1)) {
+                self.viruses.velocity[index] = velocity;
+            }
+
+            let speed = self
+                .bosses
+                .runtime(index)
+                .expect("registered Boss has a runtime")
+                .speed_multiplier();
+            if !self
+                .bosses
+                .skill_scheduler()
+                .active_skill(SkillClass::CinematicHeavy)
+                .is_some_and(|running| {
+                    running.boss.instance_id
+                        == ((u32::from(owner.generation) << 16) | u32::from(owner.index))
+                })
+            {
+                self.viruses.velocity[index] = self.viruses.base_velocity[index] * speed;
+            }
+        }
+
+        let mut candidates = [None; MAX_SKILL_CANDIDATES];
+        let mut candidate_count = 0;
+        let mut projected_attack_slots = self.bosses.attack_pool().free_slots();
+        let mut common_lane_left = 0.0_f32;
+        let mut common_lane_right = ARENA_W;
+        for attack in self.bosses.attack_pool().views(self.tick) {
+            common_lane_left = common_lane_left.max(attack.lane.center_x - attack.lane.half_width);
+            common_lane_right =
+                common_lane_right.min(attack.lane.center_x + attack.lane.half_width);
+        }
+        self.enemy_orbs
+            .intersect_boss_lanes(&mut common_lane_left, &mut common_lane_right);
+        for boss in boss_ids[..boss_count].iter().flatten().copied() {
+            let index = (boss.instance_id & 0xffff) as usize;
+            let Some(runtime) = self.bosses.runtime(index) else {
+                continue;
+            };
+            for (pattern_index, class) in [SkillClass::CinematicHeavy, SkillClass::Light]
+                .into_iter()
+                .enumerate()
+            {
+                let Some(spec) = runtime.ready_pattern(pattern_index as u8, self.tick) else {
+                    continue;
+                };
+                let records = usize::from(spec.projectile_count)
+                    + usize::from(spec.kind == PatternKind::SafeCorridor);
+                if records > projected_attack_slots {
+                    continue;
+                }
+                let lane_left = spec
+                    .telegraph_geometry(Vec2::ZERO, ARENA_W)
+                    .safe_lane_center_x
+                    - ARENA_W * f32::from(spec.safe_lane_width_permille) / 2_000.0;
+                let lane_right = spec
+                    .telegraph_geometry(Vec2::ZERO, ARENA_W)
+                    .safe_lane_center_x
+                    + ARENA_W * f32::from(spec.safe_lane_width_permille) / 2_000.0;
+                let next_lane_left = common_lane_left.max(lane_left);
+                let next_lane_right = common_lane_right.min(lane_right);
+                if next_lane_right - next_lane_left < 2.8 * 8.0 {
+                    continue;
+                }
+                if candidate_count < candidates.len() {
+                    candidates[candidate_count] = Some(SkillCandidate::new(
+                        boss,
+                        class,
+                        spec.telegraph_ticks
+                            .saturating_add(spec.active_ticks)
+                            .saturating_add(spec.active_ticks / 2),
+                        spec.cooldown_ticks,
+                    ));
+                    candidate_count += 1;
+                    projected_attack_slots -= records;
+                    common_lane_left = next_lane_left;
+                    common_lane_right = next_lane_right;
+                }
+            }
+        }
+
+        let output = self
+            .bosses
+            .skill_scheduler_mut()
+            .tick(self.tick, &boss_ids, &candidates);
+        for cancellation in output.cancelled.iter().flatten() {
+            let owner = boss_instance_owner(cancellation.boss);
+            if self.viruses.slots.contains(owner) {
+                let index = owner.index();
+                self.viruses.velocity[index] = self.viruses.base_velocity[index];
+            }
+            if cancellation.reason == CancellationReason::BossDespawned {
+                self.enemy_orbs.cancel_boss(owner);
+                self.bosses.attack_pool_mut().cancel(owner);
+            }
+        }
+
+        for decision in output.scheduled.iter().flatten() {
+            let owner = boss_instance_owner(decision.boss);
+            let index = owner.index();
+            if !self.viruses.slots.contains(owner) || self.bosses.owner(index) != Some(owner) {
+                continue;
+            }
+            let pattern_index = match decision.class {
+                SkillClass::CinematicHeavy => 0,
+                SkillClass::Light => 1,
+            };
+            let Some(spec) = self
+                .bosses
+                .runtime(index)
+                .and_then(|runtime| runtime.ready_pattern(pattern_index, self.tick))
+            else {
+                continue;
+            };
+            let origin = self.viruses.current[index];
+            let target = self.nearest_ship_position(origin);
+            let seed = self.game_rng.next_u32();
+            let Ok(emission) = PatternEmitter::emit(spec, origin, target, seed) else {
+                continue;
+            };
+            if !self
+                .bosses
+                .attack_pool_mut()
+                .schedule(owner, self.tick, &emission)
+            {
+                continue;
+            }
+            let mut events = self
+                .bosses
+                .runtime_mut(index)
+                .expect("registered Boss has a runtime")
+                .apply_command(BossCommand::SchedulePattern {
+                    index: pattern_index,
+                    tick: self.tick,
+                    seed,
+                });
+            self.emit_boss_runtime_events(owner, &mut events);
+        }
+
+        for synergy in output.synergies.iter().flatten() {
+            if self.tick % 180 == 0 {
+                self.fx.push(
+                    FxKind::BossSynergy,
+                    Vec2::new(ARENA_W * 0.5, ARENA_H * 0.18),
+                    1.0,
+                    synergy.tag as u8,
+                );
+            }
+        }
+
+        self.advance_boss_projectiles();
+        self.resolve_boss_attack_hits();
+    }
+
+    fn emit_boss_runtime_events(
+        &mut self,
+        owner: EntityId,
+        events: &mut starsweep_boss::BossTickEvents,
+    ) {
+        for event in events.iter().copied() {
+            match event {
+                BossEvent::IntroStarted { ticks, .. } => {
+                    self.fx.push(
+                        FxKind::BossIntro,
+                        self.viruses.current[owner.index()],
+                        f32::from(ticks) / 60.0,
+                        self.viruses.kind[owner.index()].map_or(0, |kind| kind as u8),
+                    );
+                }
+                BossEvent::PhaseChanged { phase, .. } => {
+                    if matches!(phase, BossPhase::PhaseTwo | BossPhase::PhaseThree) {
+                        self.bosses.attack_pool_mut().clear();
+                    } else {
+                        self.bosses.attack_pool_mut().cancel(owner);
+                    }
+                    self.enemy_orbs.cancel_boss(owner);
+                    let mut converted = 0;
+                    if matches!(phase, BossPhase::PhaseTwo | BossPhase::PhaseThree) {
+                        converted = self.enemy_orbs.clear_all();
+                        let charge = converted.saturating_mul(100).min(3_000) as u16;
+                        if charge > 0 {
+                            for &ship in self.ships.slots.indices() {
+                                self.ship_combat[usize::from(ship)]
+                                    .overdrive_mut()
+                                    .charge(charge);
+                            }
+                            self.fx.push(
+                                FxKind::BossOrbConverted,
+                                self.viruses.current[owner.index()],
+                                converted as f32,
+                                0,
+                            );
+                        }
+                    }
+                    self.fx.push(
+                        FxKind::BossPhaseChanged,
+                        self.viruses.current[owner.index()],
+                        phase as u8 as f32 + converted as f32 / 1_000.0,
+                        phase as u8,
+                    );
+                }
+                BossEvent::PatternsCancelled { .. } => {
+                    if let Some(runtime) = self.bosses.runtime(owner.index()) {
+                        let instance = BossInstance::new(
+                            runtime.boss(),
+                            (u32::from(owner.generation) << 16) | u32::from(owner.index),
+                        );
+                        self.bosses.skill_scheduler_mut().cancel_boss(instance);
+                    }
+                    self.bosses.attack_pool_mut().cancel(owner);
+                    self.enemy_orbs.cancel_boss(owner);
+                }
+                BossEvent::FinisherStarted { ticks } => {
+                    self.bosses.attack_pool_mut().clear();
+                    let converted = self.enemy_orbs.clear_all();
+                    let charge = converted.saturating_mul(100).min(3_000) as u16;
+                    if charge > 0 {
+                        for &ship in self.ships.slots.indices() {
+                            self.ship_combat[usize::from(ship)]
+                                .overdrive_mut()
+                                .charge(charge);
+                        }
+                    }
+                    self.fx.push(
+                        FxKind::BossFinisher,
+                        self.viruses.current[owner.index()],
+                        f32::from(ticks) / 60.0,
+                        charge.min(255) as u8,
+                    );
+                }
+                BossEvent::FinisherCompleted => {
+                    self.fx.push(
+                        FxKind::BossFinisher,
+                        self.viruses.current[owner.index()],
+                        0.0,
+                        1,
+                    );
+                    if self.viruses.slots.contains(owner) {
+                        let source = self.bosses.finisher_owner(owner).unwrap_or(u8::MAX);
+                        let _ = self.remove_virus(owner);
+                        self.eliminations = self.eliminations.saturating_add(1);
+                        if usize::from(source) < MAX_SHIPS
+                            && self.ships.slots.indices().contains(&(source as u16))
+                        {
+                            self.ship_combat[usize::from(source)].record_kill(self.tick);
+                        }
+                        self.fx.push(
+                            FxKind::Destruction,
+                            self.viruses.current[owner.index()],
+                            self.viruses.radius[owner.index()],
+                            0,
+                        );
+                    }
+                }
+                BossEvent::PartBroken { id, effect, .. } => {
+                    self.fx.push(
+                        FxKind::BossPartBroken,
+                        self.viruses.current[owner.index()],
+                        f32::from(id),
+                        effect_variant(effect),
+                    );
+                }
+                BossEvent::WeakPointOpened { ticks } => self.fx.push(
+                    FxKind::Vulnerability,
+                    self.viruses.current[owner.index()],
+                    f32::from(ticks) / 60.0,
+                    20,
+                ),
+                BossEvent::PatternScheduled { spec, .. } => {
+                    self.fx.push(
+                        FxKind::BossCast,
+                        self.viruses.current[owner.index()],
+                        f32::from(spec.telegraph_ticks) / 60.0,
+                        spec.kind as u8,
+                    );
+                }
+                BossEvent::AbilityStarted { ability, .. } => {
+                    self.activate_boss_ability(owner, ability);
+                }
+                BossEvent::PartDamaged { .. } => {}
+            }
+        }
+    }
+
+    fn activate_boss_ability(&mut self, owner: EntityId, ability: BossAbility) {
+        if !self.viruses.slots.contains(owner) {
+            return;
+        }
+        let index = owner.index();
+        match ability {
+            BossAbility::None | BossAbility::BreakableNetwork { .. } => {}
+            BossAbility::Dash { count, speed } => {
+                let target = self.nearest_ship_position(self.viruses.current[index]);
+                let direction = (target - self.viruses.current[index]).normalized();
+                if let Some(velocity) = self.bosses.start_dash(
+                    owner,
+                    self.viruses.base_velocity[index],
+                    direction,
+                    speed,
+                    count,
+                    self.tick,
+                ) {
+                    self.viruses.velocity[index] = velocity;
+                }
+                self.fx.push(
+                    FxKind::BossTelegraph,
+                    self.viruses.current[index],
+                    speed.min(900.0),
+                    0,
+                );
+            }
+            BossAbility::Charge { speed, bounces } => {
+                let target = self.nearest_ship_position(self.viruses.current[index]);
+                let direction = (target - self.viruses.current[index]).normalized();
+                if let Some(velocity) = self.bosses.start_dash(
+                    owner,
+                    self.viruses.base_velocity[index],
+                    direction,
+                    speed,
+                    bounces.saturating_add(1),
+                    self.tick,
+                ) {
+                    self.viruses.velocity[index] = velocity;
+                }
+                self.fx.push(
+                    FxKind::BossTelegraph,
+                    self.viruses.current[index],
+                    speed.min(900.0),
+                    1,
+                );
+            }
+            BossAbility::Summon { count, rank } => {
+                self.spawn_boss_guards(owner, count, rank);
+            }
+            BossAbility::Heal { amount } => {
+                if !self
+                    .bosses
+                    .runtime(index)
+                    .is_some_and(BossRuntime::healing_disabled)
+                {
+                    self.viruses.hit_points[index] = (self.viruses.hit_points[index]
+                        + f64::from(amount))
+                    .min(self.viruses.max_hit_points[index]);
+                    self.fx
+                        .push(FxKind::BossCast, self.viruses.current[index], amount, 1);
+                }
+            }
+            BossAbility::PhaseShift { ticks } => {
+                self.bosses
+                    .set_ability_invulnerability(index, self.tick.saturating_add(u64::from(ticks)));
+            }
+            BossAbility::Devour { radius, max_growth } => {
+                self.viruses.radius[index] =
+                    (self.viruses.radius[index] + max_growth.min(radius)).min(132.0);
+            }
+            BossAbility::Polarity { radius, .. } => {
+                self.apply_boss_polarity(owner, radius);
+            }
+        }
+    }
+
+    fn spawn_boss_guards(&mut self, owner: EntityId, count: u8, rank: BossSummonRank) {
+        let parent = owner.index();
+        if self
+            .bosses
+            .runtime(parent)
+            .is_some_and(BossRuntime::summons_disabled)
+        {
+            return;
+        }
+        for slot in 0..count.min(8) {
+            let angle_slot = (i32::from(slot) - i32::from(count.min(8) / 2)) as f32;
+            let x =
+                (self.viruses.current[parent].x + angle_slot * 28.0).clamp(22.0, ARENA_W - 22.0);
+            let y = (self.viruses.current[parent].y + 48.0).clamp(36.0, ARENA_H * 0.40);
+            let mut spec = VirusSpec::normal(VirusId::Fast, Vec2::new(x, y));
+            spec.rank = match rank {
+                BossSummonRank::Normal => EnemyRank::Normal,
+                BossSummonRank::Elite => EnemyRank::Elite,
+                BossSummonRank::MiniBoss => EnemyRank::MiniBoss,
+            };
+            spec.radius = match spec.rank {
+                EnemyRank::Normal => 12.0,
+                EnemyRank::Elite => 18.0,
+                EnemyRank::MiniBoss => 28.0,
+                EnemyRank::Boss => 0.0,
+            };
+            spec.hit_points = match spec.rank {
+                EnemyRank::Normal => 24.0,
+                EnemyRank::Elite => 90.0,
+                EnemyRank::MiniBoss => 480.0,
+                EnemyRank::Boss => 0.0,
+            };
+            spec.velocity = Vec2::new(angle_slot * 12.0, 42.0);
+            let _ = self.spawn_virus_child(spec, owner);
+        }
+    }
+
+    fn apply_boss_polarity(&mut self, owner: EntityId, radius: f32) {
+        let boss = self.viruses.current[owner.index()];
+        let safe_distance = self.viruses.radius[owner.index()] + 8.0 + 14.0;
+        for &ship_slot in self.ships.slots.indices() {
+            let index = usize::from(ship_slot);
+            let delta = self.ships.current[index] - boss;
+            let distance = delta.length();
+            if distance <= radius && distance > 0.001 {
+                let safe = delta.normalized() * safe_distance;
+                let boundary = self.ships.current[index] + delta.normalized() * 8.0;
+                self.ships.current[index] = if distance < safe_distance {
+                    boss + safe
+                } else {
+                    boundary
+                };
+                self.ships.current[index].x = self.ships.current[index]
+                    .x
+                    .clamp(self.ships.radius[index], ARENA_W - self.ships.radius[index]);
+                self.ships.current[index].y = self.ships.current[index]
+                    .y
+                    .clamp(ARENA_H * 0.45, ARENA_H - self.ships.radius[index]);
+            }
+        }
+    }
+
+    fn advance_boss_projectiles(&mut self) {
+        let tick = self.tick;
+        let (bosses, enemy_orbs) = (&mut self.bosses, &mut self.enemy_orbs);
+        bosses.attack_pool_mut().advance(tick, |view| {
+            if view.shape != starsweep_boss::patterns::AttackShape::Projectile {
+                return;
+            }
+            let remaining =
+                u32::from(view.active_ticks.saturating_sub(view.stage_tick as u16)).max(1);
+            let _ = enemy_orbs.spawn_boss(
+                EnemyOrbSpec {
+                    position: view.position,
+                    velocity: view.velocity,
+                    radius: view.radius.min(24.0),
+                    lifespan: Some(remaining),
+                    damage: f64::from(view.damage),
+                },
+                view.boss,
+                view.kind,
+                view.lane,
+                tick,
+            );
+        });
+    }
+
+    fn resolve_boss_attack_hits(&mut self) {
+        let attacks: [Option<crate::BossAttackView>; 128] = {
+            let mut attacks = [None; 128];
+            for (index, attack) in self.bosses.attack_pool().views(self.tick).enumerate() {
+                if index == attacks.len() {
+                    break;
+                }
+                attacks[index] = Some(attack);
+            }
+            attacks
+        };
+        for attack in attacks.iter().flatten().copied() {
+            if attack.damage <= 0.0
+                || attack.shape == starsweep_boss::patterns::AttackShape::Projectile
+                || attack.shape == starsweep_boss::patterns::AttackShape::SafeCorridor
+            {
+                continue;
+            }
+            for ordinal in 0..self.ships.slots.len() {
+                let slot = usize::from(self.ships.slots.indices()[ordinal]);
+                if self.ships.invincible_ticks[slot] > 0
+                    || !attack.contacts(self.ships.current[slot], self.ships.radius[slot])
+                {
+                    continue;
+                }
+                let damage = f64::from(attack.damage);
+                let outcome = self.ships.apply_hit(
+                    slot,
+                    DamagePacket::new(damage, DamageKind::Kinetic),
+                    self.tick,
+                );
+                self.ships.invincible_ticks[slot] = SHIP_INVINCIBLE_TICKS;
+                self.emit_damage_events(self.ships.current[slot], outcome);
+                self.fx.push(
+                    FxKind::ShipHit,
+                    self.ships.current[slot],
+                    damage as f32,
+                    slot as u8,
+                );
+            }
+        }
     }
 
     fn director_frame(&self) -> DirectorFrame {
@@ -465,20 +1129,14 @@ impl SimWorld {
     fn spawn_directed_virus(&mut self, level: u16, ticket: u32, request: SpawnRequest) -> bool {
         use starsweep_director::formation_geometry;
 
-        const BOSS_FORMATIONS: [FormationId; 6] = [
-            FormationId::BossSoloGuardDiamond,
-            FormationId::BossTwinMirror,
-            FormationId::BossFinalePentagram,
-            FormationId::BossRiftArrival,
-            FormationId::BossMeteorCover,
-            FormationId::BossFinalProcession,
-        ];
         let formation_id = request.formation.unwrap_or_else(|| {
-            if request.kind == SpawnKind::Boss {
-                BOSS_FORMATIONS[ticket as usize % BOSS_FORMATIONS.len()]
-            } else {
-                FormationId::ALL[ticket as usize % FormationId::ALL.len()]
-            }
+            request
+                .boss
+                .and_then(starsweep_boss::boss_script)
+                .map_or_else(
+                    || FormationId::ALL[ticket as usize % FormationId::ALL.len()],
+                    |script| script.intro_formation,
+                )
         });
         let formation = formation_geometry(formation_id)
             .map(|_| starsweep_director::FormationGroup::new(formation_id));
@@ -513,7 +1171,16 @@ impl SimWorld {
         }
         let horizontal_slot = (ticket % 5) as f32 - 2.0;
         spec.velocity = Vec2::new(horizontal_slot * 8.0, 20.0 + (level % 31) as f32);
-        let Ok(id) = self.spawn_virus(spec) else {
+        let scripted_boss = if request.kind == SpawnKind::Boss {
+            request.boss.or_else(|| boss_spec_for_virus(request.virus))
+        } else {
+            None
+        };
+        let spawn = match scripted_boss {
+            Some(boss) => self.spawn_boss(boss, spec),
+            None => self.spawn_virus(spec),
+        };
+        let Ok(id) = spawn else {
             return false;
         };
         if let Some(formation) = request
@@ -660,6 +1327,7 @@ impl SimWorld {
         }
         self.projectiles.write_state(&mut hash);
         self.enemy_orbs.write_state(&mut hash);
+        self.bosses.write_state(&mut hash);
         for &slot in self.ships.slots.indices() {
             let index = usize::from(slot);
             self.ship_combat[index].hash_into(|word| hash.word(word));
@@ -690,6 +1358,10 @@ impl SimWorld {
                     self.viruses.summon_armed_at[index] = None;
                     self.spawn_portal_guard(index);
                 }
+                ordinal += 1;
+                continue;
+            }
+            if self.viruses.rank[index] == EnemyRank::Boss && self.bosses.has_index(index) {
                 ordinal += 1;
                 continue;
             }
@@ -833,6 +1505,15 @@ impl SimWorld {
             let mut position = self.viruses.current[index];
             let mut velocity = self.viruses.velocity[index];
             let mut hit_wall = false;
+            let boss_stage = self.viruses.rank[index] == EnemyRank::Boss
+                && self.bosses.has_index(index)
+                && self.viruses.formation[index].is_none();
+            let top = if boss_stage { ARENA_H * 0.16 } else { radius };
+            let bottom = if boss_stage {
+                ARENA_H * 0.36
+            } else {
+                ARENA_H - radius
+            };
             if position.x < radius {
                 position.x = radius;
                 velocity.x = velocity.x.abs();
@@ -842,12 +1523,12 @@ impl SimWorld {
                 velocity.x = -velocity.x.abs();
                 hit_wall = true;
             }
-            if position.y < radius {
-                position.y = radius;
+            if position.y < top {
+                position.y = top;
                 velocity.y = velocity.y.abs();
                 hit_wall = true;
-            } else if position.y > ARENA_H - radius {
-                position.y = ARENA_H - radius;
+            } else if position.y > bottom {
+                position.y = bottom;
                 velocity.y = -velocity.y.abs();
                 hit_wall = true;
             }
@@ -946,15 +1627,19 @@ impl SimWorld {
             if outcome.killed {
                 let id = self.viruses.slots.id_at(index).expect("live burn target");
                 let position = self.viruses.current[index];
-                self.queue_virus_death_effect(index, owner);
-                self.remove_virus(id);
-                self.eliminations = self.eliminations.saturating_add(1);
-                if usize::from(owner) < MAX_SHIPS
-                    && self.ships.slots.id_at(usize::from(owner)).is_some()
-                {
-                    self.ship_combat[usize::from(owner)].record_kill(self.tick);
+                if self.defer_boss_finisher(id, owner) {
+                    ordinal += 1;
+                } else {
+                    self.queue_virus_death_effect(index, owner);
+                    self.remove_virus(id);
+                    self.eliminations = self.eliminations.saturating_add(1);
+                    if usize::from(owner) < MAX_SHIPS
+                        && self.ships.slots.id_at(usize::from(owner)).is_some()
+                    {
+                        self.ship_combat[usize::from(owner)].record_kill(self.tick);
+                    }
+                    self.fx.push(FxKind::Destruction, position, 12.0, 6);
                 }
-                self.fx.push(FxKind::Destruction, position, 12.0, 6);
             } else {
                 ordinal += 1;
             }
@@ -1292,9 +1977,11 @@ impl SimWorld {
         self.viruses.over_shield[index] = (self.viruses.over_shield[index] + overflow).min(cap);
         if self.viruses.hit_points[target] <= 0.0 {
             if let Some(id) = self.viruses.slots.id_at(target) {
-                self.queue_virus_death_effect(target, u8::MAX);
-                self.remove_virus(id);
-                self.eliminations = self.eliminations.saturating_add(1);
+                if !self.defer_boss_finisher(id, u8::MAX) {
+                    self.queue_virus_death_effect(target, u8::MAX);
+                    self.remove_virus(id);
+                    self.eliminations = self.eliminations.saturating_add(1);
+                }
             }
         }
     }
@@ -1810,9 +2497,13 @@ impl SimWorld {
                     .slots
                     .id_at(index)
                     .expect("live explosion target");
-                self.queue_virus_death_effect(index, spell.owner_slot);
-                self.remove_virus(id);
-                self.eliminations = self.eliminations.saturating_add(1);
+                if self.defer_boss_finisher(id, spell.owner_slot) {
+                    ordinal += 1;
+                } else {
+                    self.queue_virus_death_effect(index, spell.owner_slot);
+                    self.remove_virus(id);
+                    self.eliminations = self.eliminations.saturating_add(1);
+                }
             } else {
                 ordinal += 1;
             }
@@ -1983,11 +2674,15 @@ impl SimWorld {
             self.emit_damage_events(self.viruses.current[index], outcome);
             if outcome.killed {
                 let id = self.viruses.slots.id_at(index).expect("live virus slot");
-                self.queue_virus_death_effect(index, u8::MAX);
-                self.remove_virus(id);
-                self.eliminations = self.eliminations.saturating_add(1);
-                self.fx
-                    .push(FxKind::Destruction, self.viruses.current[index], 1.0, 0);
+                if self.defer_boss_finisher(id, u8::MAX) {
+                    ordinal += 1;
+                } else {
+                    self.queue_virus_death_effect(index, u8::MAX);
+                    self.remove_virus(id);
+                    self.eliminations = self.eliminations.saturating_add(1);
+                    self.fx
+                        .push(FxKind::Destruction, self.viruses.current[index], 1.0, 0);
+                }
             } else {
                 ordinal += 1;
             }
@@ -2076,33 +2771,51 @@ impl SimWorld {
                 let Some((_, target)) = virus_contact else {
                     break;
                 };
-                let outcome = self.apply_virus_damage(bullet_index, target);
+                let (boss_id, hit_position, outcome, body_target) = match target {
+                    ProjectileTarget::Body(id) => (
+                        id,
+                        self.viruses.current[id.index()],
+                        self.apply_virus_damage(bullet_index, id),
+                        Some(id),
+                    ),
+                    ProjectileTarget::BossPart { boss, part } => {
+                        let (position, outcome) =
+                            self.apply_boss_part_damage(bullet_index, boss, part);
+                        (boss, position, outcome, None)
+                    }
+                };
                 if self.projectiles.shots[bullet_index].expires_at == Some(self.tick) {
                     self.projectiles.slots.remove(bullet_id);
                     break;
                 }
                 self.projectiles.shots[bullet_index]
                     .recent
-                    .record(target, self.tick);
+                    .record(boss_id, self.tick);
                 self.projectiles.shots[bullet_index].hit_count = self.projectiles.shots
                     [bullet_index]
                     .hit_count
                     .saturating_add(1);
-                self.emit_damage_events(self.viruses.current[target.index()], outcome);
-                self.apply_reaction_effects(target, shot.owner as usize, outcome.reactions);
+                self.emit_damage_events(hit_position, outcome);
+                if let Some(target) = body_target {
+                    self.apply_reaction_effects(target, shot.owner as usize, outcome.reactions);
+                }
                 contact_count += 1;
 
                 if outcome.killed {
-                    let virus_position = self.viruses.current[target.index()];
+                    let virus_position = self.viruses.current[boss_id.index()];
                     if let Some(Element::Corrosive | Element::Cryo) = shot.element {
-                        self.viruses.infected[target.index()] = false;
+                        self.viruses.infected[boss_id.index()] = false;
                     }
-                    self.queue_virus_death_effect(target.index(), shot.owner);
-                    self.remove_virus(target);
-                    self.eliminations = self.eliminations.saturating_add(1);
                     self.ship_combat[shot.owner as usize].record_hit(self.tick);
-                    self.ship_combat[shot.owner as usize].record_kill(self.tick);
-                    self.fx.push(FxKind::Destruction, virus_position, 1.0, 0);
+                    if self.defer_boss_finisher(boss_id, shot.owner) {
+                        self.fx.push(FxKind::BossFinisher, virus_position, 0.0, 2);
+                    } else {
+                        self.queue_virus_death_effect(boss_id.index(), shot.owner);
+                        self.remove_virus(boss_id);
+                        self.eliminations = self.eliminations.saturating_add(1);
+                        self.ship_combat[shot.owner as usize].record_kill(self.tick);
+                        self.fx.push(FxKind::Destruction, virus_position, 1.0, 0);
+                    }
                 } else {
                     self.ship_combat[shot.owner as usize].record_hit(self.tick);
                 }
@@ -2122,13 +2835,13 @@ impl SimWorld {
         }
     }
 
-    fn first_projectile_contact(&mut self, bullet_index: usize) -> Option<(f32, EntityId)> {
+    fn first_projectile_contact(&mut self, bullet_index: usize) -> Option<(f32, ProjectileTarget)> {
         let shot = self.projectiles.shots[bullet_index];
         let radius = self.projectiles.radius[bullet_index];
         let recent = shot.recent;
         let traces = self.projectiles.traces[bullet_index].legs();
         let viruses = &self.viruses;
-        let mut collision: Option<(f32, EntityId)> = None;
+        let mut collision: Option<(f32, ProjectileTarget)> = None;
 
         for leg in traces {
             let query_bounds = swept_bounds(leg.start, leg.end, radius + self.max_virus_radius);
@@ -2158,14 +2871,134 @@ impl SimWorld {
                 };
                 let global_time = start_time + (end_time - start_time) * time;
                 if collision.is_none_or(|(nearest, _)| global_time < nearest) {
-                    collision = Some((global_time, id));
+                    collision = Some((global_time, ProjectileTarget::Body(id)));
                 }
             });
-            if collision.is_some() {
-                return collision;
+            for owner_slot in 0..MAX_VIRUSES {
+                let Some(owner) = self.bosses.owner(owner_slot) else {
+                    continue;
+                };
+                if recent.blocked(owner, self.tick, HIT_COOLDOWN_TICKS)
+                    || self
+                        .bosses
+                        .runtime(owner_slot)
+                        .is_none_or(|runtime| runtime.is_invulnerable(self.tick))
+                    || self.bosses.is_ability_invulnerable(owner_slot, self.tick)
+                {
+                    continue;
+                }
+                let boss_start =
+                    viruses.previous[owner_slot].lerp(viruses.current[owner_slot], leg.time_start);
+                let boss_end =
+                    viruses.previous[owner_slot].lerp(viruses.current[owner_slot], leg.time_end);
+                let part_count = self
+                    .bosses
+                    .runtime(owner_slot)
+                    .map_or(0, |runtime| usize::from(runtime.script().part_count));
+                for part_index in 0..part_count {
+                    let part = self
+                        .bosses
+                        .runtime(owner_slot)
+                        .expect("owner has runtime")
+                        .script()
+                        .parts[part_index];
+                    if self
+                        .bosses
+                        .runtime(owner_slot)
+                        .and_then(|runtime| runtime.part_health(part.id))
+                        .is_none_or(|health| health <= 0.0)
+                    {
+                        continue;
+                    }
+                    let offset = viruses.radius[owner_slot] + 16.0;
+                    let start = self
+                        .bosses
+                        .runtime(owner_slot)
+                        .unwrap()
+                        .part_position(part.id, boss_start, offset)
+                        .unwrap_or(boss_start);
+                    let end = self
+                        .bosses
+                        .runtime(owner_slot)
+                        .unwrap()
+                        .part_position(part.id, boss_end, offset)
+                        .unwrap_or(boss_end);
+                    for trace in [(leg.start, leg.end, start, end, leg.time_start, leg.time_end)] {
+                        let (shot_start, shot_end, part_start, part_end, time_start, time_end) =
+                            trace;
+                        let relative_start = shot_start - part_start;
+                        let relative_end = shot_end - part_end;
+                        let hit_radius = radius + (viruses.radius[owner_slot] * 0.12).max(6.0);
+                        let Some(local_time) =
+                            circle_contact_time(relative_start, relative_end, hit_radius)
+                        else {
+                            continue;
+                        };
+                        let global_time = time_start + (time_end - time_start) * local_time;
+                        if collision.is_none_or(|(nearest, _)| global_time < nearest) {
+                            collision = Some((
+                                global_time,
+                                ProjectileTarget::BossPart {
+                                    boss: owner,
+                                    part: part.id,
+                                },
+                            ));
+                        }
+                    }
+                }
             }
         }
         collision
+    }
+
+    fn apply_boss_part_damage(
+        &mut self,
+        bullet_index: usize,
+        owner: EntityId,
+        part: u8,
+    ) -> (Vec2, starsweep_combat::DamageOutcome) {
+        let index = owner.index();
+        let position = self
+            .bosses
+            .runtime(index)
+            .and_then(|runtime| {
+                runtime.part_position(
+                    part,
+                    self.viruses.current[index],
+                    self.viruses.radius[index] + 16.0,
+                )
+            })
+            .unwrap_or(self.viruses.current[index]);
+        let shot = self.projectiles.shots[bullet_index];
+        let events = self
+            .bosses
+            .runtime_mut(index)
+            .expect("Boss part contact has a runtime")
+            .apply_command(BossCommand::HitPart(starsweep_boss::PartHit::new(
+                part,
+                shot.damage.min(f32::MAX as f64) as f32,
+                shot.element,
+            )));
+        let Some(hit) = events.part_hit() else {
+            return (position, starsweep_combat::DamageOutcome::default());
+        };
+        for event in events.iter().copied() {
+            if let BossEvent::PartBroken { id, effect, .. } = event {
+                self.fx.push(
+                    FxKind::BossPartBroken,
+                    position,
+                    f32::from(id),
+                    effect_variant(effect),
+                );
+            }
+        }
+        let outcome = self.viruses.apply_hit(
+            index,
+            DamagePacket::new(0.0, DamageKind::TrueDamage)
+                .with_stagger(f64::from(hit.stagger_budget)),
+            self.tick,
+        );
+        (position, outcome)
     }
 
     fn first_spore_cloud_contact(&self, bullet_index: usize) -> Option<(f32, usize)> {
@@ -2204,7 +3037,18 @@ impl SimWorld {
     ) -> starsweep_combat::DamageOutcome {
         let index = target.index();
         let shot = self.projectiles.shots[bullet_index];
+        if self
+            .bosses
+            .runtime(index)
+            .is_some_and(|runtime| runtime.is_invulnerable(self.tick))
+            || self.bosses.is_ability_invulnerable(index, self.tick)
+        {
+            return starsweep_combat::DamageOutcome::default();
+        }
         let mut damage = shot.damage * f64::from(self.viruses.damage_multiplier[index]);
+        if let Some(runtime) = self.bosses.runtime(index) {
+            damage *= f64::from(runtime.damage_multiplier_at(self.tick));
+        }
         if self.viruses.ability[index].vulnerable_until_tick > self.tick {
             damage *= if self.viruses.kind[index] == Some(VirusId::Charger) {
                 1.30
@@ -2393,13 +3237,17 @@ impl SimWorld {
                         .id_at(index)
                         .expect("live reaction target");
                     let position = self.viruses.current[index];
-                    self.queue_virus_death_effect(index, owner as u8);
-                    self.remove_virus(id);
-                    self.eliminations = self.eliminations.saturating_add(1);
-                    if self.ships.slots.id_at(owner).is_some() {
-                        self.ship_combat[owner].record_kill(self.tick);
+                    if self.defer_boss_finisher(id, owner as u8) {
+                        ordinal += 1;
+                    } else {
+                        self.queue_virus_death_effect(index, owner as u8);
+                        self.remove_virus(id);
+                        self.eliminations = self.eliminations.saturating_add(1);
+                        if self.ships.slots.id_at(owner).is_some() {
+                            self.ship_combat[owner].record_kill(self.tick);
+                        }
+                        self.fx.push(FxKind::Destruction, position, 1.0, 0);
                     }
-                    self.fx.push(FxKind::Destruction, position, 1.0, 0);
                 } else {
                     ordinal += 1;
                 }
@@ -2446,6 +3294,14 @@ impl SimWorld {
             let mut hit_ship = None;
             for &ship_slot in self.ships.slots.indices() {
                 let ship_index = usize::from(ship_slot);
+                if self.enemy_orbs.protect_lane(
+                    orb_index,
+                    self.ships.previous[ship_index],
+                    self.ships.current[ship_index],
+                    self.ships.radius[ship_index],
+                ) {
+                    continue;
+                }
                 let ship_id = self.ships.slots.id_at(ship_index).expect("live ship slot");
                 let contact = GrazeRing::new(self.ships.radius[ship_index]).classify_sweep(
                     self.ships.previous[ship_index],
@@ -2561,14 +3417,372 @@ impl SimWorld {
 
 #[cfg(test)]
 mod tests {
+    use starsweep_boss::patterns::PatternEmitter;
+    use starsweep_boss::BossPhase;
     use starsweep_combat::Element;
-    use starsweep_content::VirusId;
+    use starsweep_content::{BossId, VirusId, BOSS_SPECS};
 
-    use super::{profile_for, species_index, AbilityPhaseState, SimWorld, TickResult};
+    use super::{
+        profile_for, species_index, AbilityPhaseState, ProjectileTarget, SimWorld, TickResult,
+    };
     use crate::{
         DirectorEvent, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput, ProjectileSpec,
-        RunMode, ShipSpec, Vec2, VirusSpec,
+        RunMode, ShipSpec, Vec2, VirusSpec, ARENA_H, ARENA_W, MAX_SHIPS,
     };
+
+    fn idle_frame() -> FrameInput {
+        FrameInput {
+            pilots: [PilotInput {
+                fire: false,
+                ..PilotInput::default()
+            }; MAX_SHIPS],
+            paused: false,
+        }
+    }
+
+    fn authored_boss_world(boss: BossId) -> (SimWorld, crate::EntityId) {
+        let spec = starsweep_content::boss_spec(boss).unwrap();
+        let mut world = SimWorld::new(0xB055_0001);
+        world.spawn_ship(ShipSpec::default()).unwrap();
+        let mut body = VirusSpec::normal(spec.virus, Vec2::new(ARENA_W * 0.5, ARENA_H * 0.25));
+        body.rank = EnemyRank::Boss;
+        body.radius = 42.0;
+        body.hit_points = 2_000.0;
+        body.shield = 0.0;
+        body.max_stagger = 900.0;
+        body.velocity = Vec2::ZERO;
+        let owner = world.spawn_boss(boss, body).unwrap();
+        (world, owner)
+    }
+
+    fn enter_authored_phase_one(world: &mut SimWorld) {
+        for _ in 0..=72 {
+            world.step(idle_frame());
+        }
+    }
+
+    #[test]
+    fn all_twenty_director_catalog_bosses_register_their_own_hud_and_unique_part_mounts() {
+        assert_eq!(BOSS_SPECS.len(), 20);
+        for spec in BOSS_SPECS {
+            let (world, owner) = authored_boss_world(spec.id);
+            let hud = world.boss_hud(owner).unwrap();
+            assert_eq!(hud.boss, spec.id);
+            assert_eq!(hud.phase, BossPhase::Intro);
+            assert_eq!(
+                hud.part_count,
+                starsweep_boss::boss_script(spec.id).unwrap().part_count
+            );
+            assert!(hud.parts[..usize::from(hud.part_count)]
+                .iter()
+                .all(Option::is_some));
+            for left in 0..usize::from(hud.part_count) {
+                for right in (left + 1)..usize::from(hud.part_count) {
+                    assert_ne!(
+                        hud.parts[left].unwrap().position,
+                        hud.parts[right].unwrap().position,
+                        "{:?} part sockets overlap",
+                        spec.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn authored_boss_transitions_at_exact_hp_thresholds_and_exposes_live_phase_hints() {
+        let (mut world, boss) = authored_boss_world(BossId::Apex01);
+        enter_authored_phase_one(&mut world);
+        assert_eq!(world.boss_hud(boss).unwrap().phase, BossPhase::PhaseOne);
+        assert!(world.boss_hud(boss).unwrap().phase_hint.is_some());
+
+        let slot = boss.index();
+        world.viruses.hit_points[slot] = world.viruses.max_hit_points[slot] * 0.651;
+        world.step(idle_frame());
+        assert_eq!(world.boss_hud(boss).unwrap().phase, BossPhase::PhaseOne);
+        world.viruses.hit_points[slot] = world.viruses.max_hit_points[slot] * 0.65;
+        world.step(idle_frame());
+        assert_eq!(world.boss_hud(boss).unwrap().phase, BossPhase::PhaseTwo);
+
+        world.viruses.hit_points[slot] = world.viruses.max_hit_points[slot] * 0.30;
+        for _ in 0..48 {
+            world.step(idle_frame());
+        }
+        assert_eq!(world.boss_hud(boss).unwrap().phase, BossPhase::PhaseThree);
+    }
+
+    #[test]
+    fn phase_transition_clears_the_screen_and_converts_enemy_orbs_into_overdrive() {
+        let (mut world, boss) = authored_boss_world(BossId::Apex01);
+        let ship = world
+            .ships
+            .slots
+            .id_at(usize::from(world.ships.slots.indices()[0]))
+            .unwrap();
+        enter_authored_phase_one(&mut world);
+        world
+            .spawn_enemy_orb(EnemyOrbSpec {
+                position: Vec2::new(225.0, 300.0),
+                velocity: Vec2::ZERO,
+                lifespan: Some(600),
+                ..EnemyOrbSpec::default()
+            })
+            .unwrap();
+        assert_eq!(world.overdrive_charge(ship), Some(0.0));
+        let index = boss.index();
+        world.viruses.hit_points[index] = world.viruses.max_hit_points[index] * 0.65;
+        world.step(idle_frame());
+        assert_eq!(world.boss_hud(boss).unwrap().phase, BossPhase::PhaseTwo);
+        assert_eq!(world.result(false).live_enemy_orbs, 0);
+        assert_eq!(world.overdrive_charge(ship), Some(0.01));
+        assert!(world
+            .fx_events()
+            .iter()
+            .any(|event| event.kind == crate::FxKind::BossOrbConverted));
+    }
+
+    #[test]
+    fn authored_pattern_emitter_reaches_the_simulation_and_spawns_boss_projectiles() {
+        let (mut world, boss) = authored_boss_world(BossId::Apex01);
+        enter_authored_phase_one(&mut world);
+        for _ in 0..200 {
+            world.step(idle_frame());
+        }
+        assert!(world
+            .bosses
+            .attack_pool()
+            .views(world.tick())
+            .next()
+            .is_some());
+        assert!(!world.enemy_orbs.slots.is_empty());
+        assert!(world
+            .bosses
+            .attack_pool()
+            .views(world.tick())
+            .all(|attack| attack.lane.half_width * 2.0 >= 22.4
+                && attack.lane.center_x - attack.lane.half_width >= 0.0
+                && attack.lane.center_x + attack.lane.half_width <= ARENA_W));
+        assert!(world.boss_hud(boss).is_some());
+    }
+
+    #[test]
+    fn matching_element_breaks_a_located_part_and_routes_its_stagger_through_combat_vitals() {
+        let (mut world, boss) = authored_boss_world(BossId::Apex01);
+        enter_authored_phase_one(&mut world);
+        let part = world.boss_hud(boss).unwrap().parts[0].unwrap();
+        let script_part = starsweep_boss::boss_script(BossId::Apex01).unwrap().parts[0];
+        let shot = world
+            .spawn_projectile(ProjectileSpec {
+                position: part.position,
+                velocity: Vec2::ZERO,
+                radius: 2.0,
+                damage: f64::from(part.max_hit_points) * 2.0,
+                element: script_part.weakness,
+                hit_limit: None,
+                lifespan: Some(5),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.projectiles.step();
+        world.rebuild_virus_grid();
+        let contact = world.first_projectile_contact(shot.index());
+        assert!(
+            matches!(
+                contact,
+                Some((_, ProjectileTarget::BossPart { boss: target, part: 0 })) if target == boss
+            ),
+            "contact {contact:?}, part position {:?}, boss position {:?}",
+            part.position,
+            world.viruses.current[boss.index()]
+        );
+        world.step(idle_frame());
+        let hud = world.boss_hud(boss).unwrap();
+        assert_eq!(hud.parts[0].unwrap().hit_points, 0.0);
+        assert!(world.virus(boss).unwrap().stagger > 0.0);
+        assert!(world
+            .fx_events()
+            .iter()
+            .any(|event| event.kind == crate::FxKind::BossPartBroken));
+    }
+
+    #[test]
+    fn lethal_boss_damage_runs_the_full_thirty_nine_tick_finisher_before_removal() {
+        let (mut world, boss) = authored_boss_world(BossId::Apex01);
+        enter_authored_phase_one(&mut world);
+        world.viruses.hit_points[boss.index()] = 10.0;
+        world.viruses.velocity[boss.index()] = Vec2::ZERO;
+        world.viruses.base_velocity[boss.index()] = Vec2::ZERO;
+        world.bosses.attack_pool_mut().clear();
+        world.enemy_orbs.clear_all();
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.viruses.current[boss.index()],
+                velocity: Vec2::ZERO,
+                radius: 2.0,
+                damage: 100.0,
+                hit_limit: Some(1),
+                lifespan: Some(4),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.projectiles.step();
+        world.rebuild_virus_grid();
+        assert!(world.first_projectile_contact(0).is_some());
+        world.resolve_projectile_hits();
+        assert_eq!(world.virus(boss).unwrap().hit_points, 0.0);
+        world.step(idle_frame());
+        assert_eq!(world.virus(boss).unwrap().hit_points, 0.0);
+        for _ in 0..8 {
+            world.step(idle_frame());
+        }
+        assert_eq!(world.boss_hud(boss).unwrap().phase, BossPhase::Finisher);
+        for _ in 0..30 {
+            world.step(idle_frame());
+            assert!(world.virus(boss).is_some());
+        }
+        world.step(idle_frame());
+        assert!(world.virus(boss).is_none());
+        assert_eq!(world.eliminations(), 1);
+    }
+
+    #[test]
+    fn director_boss_warning_and_spawn_bind_the_same_authored_encounter_runtime() {
+        let mut world =
+            SimWorld::with_run_mode(0xD1EC_7001, RunMode::Campaign { level: 5 }).unwrap();
+        let request = starsweep_director::SpawnRequest::boss(BossId::Apex01).unwrap();
+        assert!(world.spawn_directed_virus(5, 0xB055, request));
+        let boss = world
+            .viruses
+            .slots
+            .indices()
+            .iter()
+            .find_map(|slot| {
+                let index = usize::from(*slot);
+                (world.viruses.rank[index] == EnemyRank::Boss && world.bosses.has_index(index))
+                    .then(|| world.viruses.slots.id_at(index).unwrap())
+            })
+            .expect("director Boss request must register its cinematic script");
+        assert_eq!(world.boss_hud(boss).unwrap().boss, BossId::Apex01);
+        assert!(world.director_state().unwrap().effective_boss_count <= 4);
+    }
+
+    #[test]
+    fn every_boss_pattern_family_has_a_live_attack_and_projectile_contact_path() {
+        let patterns = [
+            starsweep_boss::PatternKind::RingScatter,
+            starsweep_boss::PatternKind::TwinSpiral,
+            starsweep_boss::PatternKind::AimedFan,
+            starsweep_boss::PatternKind::CrossGrid,
+            starsweep_boss::PatternKind::DelayedBurst,
+            starsweep_boss::PatternKind::GravityArc,
+            starsweep_boss::PatternKind::RefractingWall,
+            starsweep_boss::PatternKind::SweepLaser,
+            starsweep_boss::PatternKind::CrossLaserCage,
+            starsweep_boss::PatternKind::HomingOrbs,
+            starsweep_boss::PatternKind::DelayedMinefield,
+            starsweep_boss::PatternKind::WaveCurtain,
+            starsweep_boss::PatternKind::BlackHolePull,
+            starsweep_boss::PatternKind::SafeCorridor,
+        ];
+        for kind in patterns {
+            let (mut world, boss) = authored_boss_world(BossId::Apex01);
+            enter_authored_phase_one(&mut world);
+            let spec = starsweep_boss::boss_script(BossId::Apex01)
+                .unwrap()
+                .phase_one
+                .primary;
+            let mut spec = spec;
+            spec.kind = kind;
+            spec.telegraph_ticks = 1;
+            spec.projectile_count = 1;
+            spec.safe_lane_center_permille = 500;
+            spec.safe_lane_width_permille = 150;
+            let emission = PatternEmitter::emit(
+                spec,
+                Vec2::new(ARENA_W * 0.5, ARENA_H * 0.25),
+                Vec2::new(ARENA_W * 0.5, ARENA_H * 0.80),
+                0x1234 ^ kind as u32,
+            )
+            .unwrap();
+            let tick = world.tick();
+            world.bosses.attack_pool_mut().clear();
+            assert!(world
+                .bosses
+                .attack_pool_mut()
+                .schedule(boss, tick, &emission));
+            for _ in 0..64 {
+                world.tick = world.tick.saturating_add(1);
+                world.advance_boss_projectiles();
+                if !world.enemy_orbs.slots.is_empty()
+                    || world.bosses.attack_pool().views(world.tick()).any(|view| {
+                        view.kind == kind && view.stage == crate::BossAttackStage::Active
+                    })
+                {
+                    break;
+                }
+            }
+            let view = world
+                .bosses
+                .attack_pool()
+                .views(world.tick())
+                .find(|view| view.kind == kind);
+            assert!(
+                view.is_some() || !world.enemy_orbs.slots.is_empty(),
+                "{kind:?} attack should stay active or emit a projectile"
+            );
+            if view
+                .is_some_and(|view| view.shape == starsweep_boss::patterns::AttackShape::Projectile)
+            {
+                assert!(
+                    !world.enemy_orbs.slots.is_empty(),
+                    "{kind:?} should emit its projectile"
+                );
+            }
+            assert!(world.boss_hud(boss).is_some());
+        }
+    }
+
+    #[test]
+    fn one_heavy_and_one_light_boss_skill_never_close_the_shared_safe_lane() {
+        let mut world = SimWorld::new(0x0B05_5A11);
+        world.spawn_ship(ShipSpec::default()).unwrap();
+        for (index, boss_id) in [BossId::Apex01, BossId::Titan02].into_iter().enumerate() {
+            let spec = starsweep_content::boss_spec(boss_id).unwrap();
+            let mut body = VirusSpec::normal(
+                spec.virus,
+                Vec2::new(ARENA_W * (0.25 + index as f32 * 0.5), ARENA_H * 0.25),
+            );
+            body.rank = EnemyRank::Boss;
+            body.radius = 34.0;
+            body.hit_points = 2_000.0;
+            body.max_stagger = 900.0;
+            world.spawn_boss(boss_id, body).unwrap();
+        }
+        enter_authored_phase_one(&mut world);
+        for _ in 0..240 {
+            world.step(idle_frame());
+            let views: Vec<_> = world.boss_attacks().collect();
+            let active_patterns: Vec<_> = views
+                .iter()
+                .filter(|view| view.stage == crate::BossAttackStage::Active)
+                .map(|view| (view.boss, view.kind))
+                .fold(Vec::new(), |mut unique, candidate| {
+                    if !unique.contains(&candidate) {
+                        unique.push(candidate);
+                    }
+                    unique
+                });
+            assert!(active_patterns.len() <= 2, "{active_patterns:?}");
+            let mut left = 0.0_f32;
+            let mut right = ARENA_W;
+            for view in &views {
+                left = left.max(view.lane.center_x - view.lane.half_width);
+                right = right.min(view.lane.center_x + view.lane.half_width);
+            }
+            world.enemy_orbs.intersect_boss_lanes(&mut left, &mut right);
+            assert!(right - left >= 22.4, "shared corridor {left}..{right}");
+        }
+    }
 
     #[test]
     fn directed_campaign_world_uses_the_same_fixed_tick_engine_for_p2c_debut_spawns() {

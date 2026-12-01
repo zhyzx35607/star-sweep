@@ -229,7 +229,7 @@ fn apply_packet<V: CombatVitals>(
     let max_stagger = sanitize_nonnegative(target.max_stagger());
     let current_stagger = sanitize_nonnegative(target.stagger()).min(max_stagger);
     target.set_stagger(current_stagger);
-    if health <= 0.0 || packet.amount <= 0.0 {
+    if health <= 0.0 || (packet.amount <= 0.0 && packet.stagger_damage <= 0.0) {
         return DamageOutcome::default();
     }
 

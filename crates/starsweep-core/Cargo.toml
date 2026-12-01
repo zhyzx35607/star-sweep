@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+starsweep-boss = { path = "../starsweep-boss" }
 starsweep-combat.workspace = true
 starsweep-content.workspace = true
 starsweep-director = { path = "../starsweep-director" }

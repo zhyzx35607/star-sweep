@@ -1,3 +1,4 @@
+use starsweep_boss::{PatternKind, SafeLane};
 use starsweep_combat::Element;
 
 use crate::hash::StateHasher;
@@ -8,6 +9,11 @@ pub const MAX_ENEMY_ORBS: usize = 1_024;
 
 const MAX_ORDNANCE_SPEED: f32 = 6_000.0;
 const MAX_ORDNANCE_RADIUS: f32 = 32.0;
+const BOSS_LANE_CLEARANCE: f32 = 0.5;
+const HOMING_TURN_SIN: f32 = 0.039_989_334;
+const HOMING_TURN_COS: f32 = 0.999_200_1;
+const DELAYED_BURST_DELAY: u64 = 18;
+const DELAYED_BURST_RAMP: u64 = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProjectileSpec {
@@ -47,6 +53,16 @@ pub struct EnemyOrbSpec {
     pub radius: f32,
     pub lifespan: Option<u32>,
     pub damage: f64,
+}
+
+#[derive(Clone, Copy)]
+struct BossOrbTag {
+    id: EntityId,
+    owner: EntityId,
+    pattern: PatternKind,
+    lane: SafeLane,
+    spawned_at: u64,
+    authored_speed: f32,
 }
 
 impl Default for EnemyOrbSpec {
@@ -258,6 +274,9 @@ pub(crate) struct EnemyOrbPool {
     expires_at: Box<[Option<u64>]>,
     pub(crate) slow_ticks: Box<[u16]>,
     pub(crate) damage: Box<[f64]>,
+    boss_tags: Box<[Option<BossOrbTag>]>,
+    boss_entries: Box<[EntityId]>,
+    boss_count: usize,
 }
 
 impl EnemyOrbPool {
@@ -271,6 +290,16 @@ impl EnemyOrbPool {
             expires_at: vec![None; MAX_ENEMY_ORBS].into_boxed_slice(),
             slow_ticks: vec![0; MAX_ENEMY_ORBS].into_boxed_slice(),
             damage: vec![0.0; MAX_ENEMY_ORBS].into_boxed_slice(),
+            boss_tags: vec![None; MAX_ENEMY_ORBS].into_boxed_slice(),
+            boss_entries: vec![
+                EntityId {
+                    index: 0,
+                    generation: 0
+                };
+                MAX_ENEMY_ORBS
+            ]
+            .into_boxed_slice(),
+            boss_count: 0,
         }
     }
 
@@ -292,6 +321,53 @@ impl EnemyOrbPool {
             .map(|lifespan| tick.saturating_add(u64::from(lifespan)));
         self.damage[slot] = spec.damage;
         self.slow_ticks[slot] = 0;
+        self.boss_tags[slot] = None;
+        Ok(id)
+    }
+
+    pub(crate) fn spawn_boss(
+        &mut self,
+        spec: EnemyOrbSpec,
+        owner: EntityId,
+        pattern: PatternKind,
+        lane: SafeLane,
+        tick: u64,
+    ) -> Result<EntityId, SpawnError> {
+        self.prune_boss_entries();
+        if !valid_ordnance(spec.position, spec.velocity, spec.radius, spec.lifespan)
+            || !spec.damage.is_finite()
+            || spec.damage <= 0.0
+            || spec.damage > 100_000.0
+            || !valid_safe_lane(lane)
+        {
+            return Err(SpawnError::Invalid);
+        }
+        let Some(position) =
+            safe_lane_spawn_position(spec.position, spec.velocity, spec.radius, lane)
+        else {
+            return Err(SpawnError::Invalid);
+        };
+        let id = self.slots.insert().ok_or(SpawnError::Capacity)?;
+        let slot = usize::from(id.index);
+        self.current[slot] = position;
+        self.previous[slot] = position;
+        self.velocity[slot] = spec.velocity;
+        self.radius[slot] = spec.radius;
+        self.expires_at[slot] = spec
+            .lifespan
+            .map(|lifespan| tick.saturating_add(u64::from(lifespan)));
+        self.damage[slot] = spec.damage;
+        self.slow_ticks[slot] = 0;
+        self.boss_tags[slot] = Some(BossOrbTag {
+            id,
+            owner,
+            pattern,
+            lane,
+            spawned_at: tick,
+            authored_speed: spec.velocity.length(),
+        });
+        self.boss_entries[self.boss_count] = id;
+        self.boss_count += 1;
         Ok(id)
     }
 
@@ -306,6 +382,197 @@ impl EnemyOrbPool {
                 1.0
             };
             self.current[slot] += self.velocity[slot] * (DT * factor);
+        }
+    }
+
+    pub(crate) fn step_boss(&mut self, target: Vec2, tick: u64) {
+        let mut ordinal = 0;
+        while ordinal < self.boss_count {
+            let id = self.boss_entries[ordinal];
+            let slot = usize::from(id.index);
+            let tag = self.boss_tags[slot];
+            if !self.slots.contains(id) || tag.is_none_or(|tag| tag.id != id) {
+                if tag.is_some_and(|tag| tag.id == id) {
+                    self.boss_tags[slot] = None;
+                }
+                self.remove_boss_entry(ordinal);
+                continue;
+            }
+            let tag = tag.expect("boss tag was checked");
+            if tag.pattern == PatternKind::RefractingWall {
+                let mut end = self.current[slot];
+                let mut velocity = self.velocity[slot];
+                refract_arena_walls(&mut end, &mut velocity, self.radius[slot]);
+                constrain_to_safe_lane(
+                    self.previous[slot],
+                    &mut end,
+                    &mut velocity,
+                    self.radius[slot],
+                    tag.lane,
+                    true,
+                );
+                self.current[slot] = end;
+                self.velocity[slot] = velocity.clamp_length(MAX_ORDNANCE_SPEED);
+                if self.expires_at[slot].is_some_and(|expires| tick >= expires) {
+                    self.slots.remove(id);
+                    self.boss_tags[slot] = None;
+                    self.remove_boss_entry(ordinal);
+                    continue;
+                }
+                ordinal += 1;
+                continue;
+            }
+            if self.expired(slot, tick) {
+                self.slots.remove(id);
+                self.boss_tags[slot] = None;
+                self.remove_boss_entry(ordinal);
+                continue;
+            }
+
+            let age = tick.saturating_sub(tag.spawned_at);
+            if age == 0 {
+                ordinal += 1;
+                continue;
+            }
+
+            let previous_velocity = self.velocity[slot];
+            let movement_scale =
+                motion_scale(self.current[slot] - self.previous[slot], previous_velocity);
+            let mut velocity = previous_velocity;
+            match tag.pattern {
+                PatternKind::HomingOrbs if target.is_finite() => {
+                    velocity = home_toward(velocity, target - self.previous[slot]);
+                }
+                PatternKind::GravityArc if target.is_finite() => {
+                    let horizontal = (target.x - self.previous[slot].x).clamp(-260.0, 260.0);
+                    velocity += Vec2::new(horizontal * 0.45, 280.0) * DT;
+                }
+                PatternKind::BlackHolePull if target.is_finite() => {
+                    let toward = (target - self.previous[slot]).normalized();
+                    velocity += toward * (420.0 * DT);
+                }
+                PatternKind::DelayedBurst if age >= DELAYED_BURST_DELAY => {
+                    let ramp = age
+                        .saturating_sub(DELAYED_BURST_DELAY)
+                        .min(DELAYED_BURST_RAMP) as f32
+                        / DELAYED_BURST_RAMP as f32;
+                    let speed = (tag.authored_speed * (1.0 + 1.5 * ramp)).min(MAX_ORDNANCE_SPEED);
+                    let direction = velocity.normalized();
+                    if direction != Vec2::ZERO {
+                        velocity = direction * speed;
+                    }
+                }
+                _ => {}
+            }
+            velocity = velocity.clamp_length(MAX_ORDNANCE_SPEED);
+            let start = self.previous[slot];
+            let mut end = start + velocity * (DT * movement_scale);
+            if tag.pattern == PatternKind::RefractingWall {
+                refract_arena_walls(&mut end, &mut velocity, self.radius[slot]);
+            }
+            #[cfg(test)]
+            if tag.pattern == PatternKind::RefractingWall {
+                eprintln!(
+                    "post_wall end={end:?} velocity={velocity:?} radius={}",
+                    self.radius[slot]
+                );
+            }
+            constrain_to_safe_lane(
+                start,
+                &mut end,
+                &mut velocity,
+                self.radius[slot],
+                tag.lane,
+                tag.pattern == PatternKind::RefractingWall,
+            );
+            velocity = velocity.clamp_length(MAX_ORDNANCE_SPEED);
+            self.current[slot] = end;
+            self.velocity[slot] = velocity;
+            ordinal += 1;
+        }
+    }
+
+    pub(crate) fn cancel_boss(&mut self, owner: EntityId) {
+        let mut ordinal = 0;
+        while ordinal < self.boss_count {
+            let id = self.boss_entries[ordinal];
+            let slot = usize::from(id.index);
+            let tag = self.boss_tags[slot];
+            if !self.slots.contains(id) || tag.is_none_or(|tag| tag.id != id) {
+                if tag.is_some_and(|tag| tag.id == id) {
+                    self.boss_tags[slot] = None;
+                }
+                self.remove_boss_entry(ordinal);
+            } else if tag.is_some_and(|tag| tag.owner == owner) {
+                self.slots.remove(id);
+                self.boss_tags[slot] = None;
+                self.remove_boss_entry(ordinal);
+            } else {
+                ordinal += 1;
+            }
+        }
+    }
+
+    /// Removes every live hostile orb for a cinematic screen-clear transition.
+    pub(crate) fn clear_all(&mut self) -> usize {
+        let removed = self.slots.len();
+        while let Some(slot) = self.slots.indices().first().copied() {
+            if let Some(id) = self.slots.id_at(usize::from(slot)) {
+                self.slots.remove(id);
+            }
+        }
+        self.boss_tags.fill(None);
+        self.boss_entries.fill(EntityId {
+            index: u16::MAX,
+            generation: u16::MAX,
+        });
+        self.boss_count = 0;
+        removed
+    }
+
+    pub(crate) fn protect_lane(
+        &self,
+        slot: usize,
+        ship_prev: Vec2,
+        ship_curr: Vec2,
+        ship_radius: f32,
+    ) -> bool {
+        let Some(tag) = self.boss_tags.get(slot).copied().flatten() else {
+            return false;
+        };
+        if self.slots.id_at(slot) != Some(tag.id)
+            || !ship_prev.is_finite()
+            || !ship_curr.is_finite()
+            || !ship_radius.is_finite()
+            || ship_radius <= 0.0
+            || !valid_safe_lane(tag.lane)
+        {
+            return false;
+        }
+
+        let left = tag.lane.center_x - tag.lane.half_width;
+        let right = tag.lane.center_x + tag.lane.half_width;
+        let ship_left = ship_prev.x.min(ship_curr.x) - ship_radius;
+        let ship_right = ship_prev.x.max(ship_curr.x) + ship_radius;
+        if ship_left < left || ship_right > right {
+            return false;
+        }
+
+        let orb_left = self.previous[slot].x.min(self.current[slot].x) - self.radius[slot];
+        let orb_right = self.previous[slot].x.max(self.current[slot].x) + self.radius[slot];
+        orb_right < left || orb_left > right
+    }
+
+    pub(crate) fn intersect_boss_lanes(&self, left: &mut f32, right: &mut f32) {
+        for &id in &self.boss_entries[..self.boss_count] {
+            let slot = usize::from(id.index);
+            let Some(tag) = self.boss_tags[slot]
+                .filter(|tag| tag.id == id && self.slots.contains(id) && valid_safe_lane(tag.lane))
+            else {
+                continue;
+            };
+            *left = left.max(tag.lane.center_x - tag.lane.half_width);
+            *right = right.min(tag.lane.center_x + tag.lane.half_width);
         }
     }
 
@@ -325,8 +592,196 @@ impl EnemyOrbPool {
             hash.word(self.expires_at[slot].unwrap_or(u64::MAX));
             hash.real(self.damage[slot]);
             hash.bytes(&self.slow_ticks[slot].to_le_bytes());
+            match self.boss_tags[slot] {
+                Some(tag) if self.slots.id_at(slot) == Some(tag.id) => {
+                    hash.bytes(&[1, tag.pattern as u8]);
+                    hash.bytes(&tag.id.index.to_le_bytes());
+                    hash.bytes(&tag.id.generation.to_le_bytes());
+                    hash.bytes(&tag.owner.index.to_le_bytes());
+                    hash.bytes(&tag.owner.generation.to_le_bytes());
+                    hash.scalar(tag.lane.center_x);
+                    hash.scalar(tag.lane.half_width);
+                    hash.word(tag.spawned_at);
+                    hash.scalar(tag.authored_speed);
+                }
+                _ => hash.bytes(&[0]),
+            }
+        }
+        hash.word(self.boss_count as u64);
+        for id in self.boss_entries[..self.boss_count].iter().copied() {
+            hash.bytes(&id.index.to_le_bytes());
+            hash.bytes(&id.generation.to_le_bytes());
         }
     }
+
+    fn remove_boss_entry(&mut self, ordinal: usize) {
+        self.boss_count -= 1;
+        self.boss_entries[ordinal] = self.boss_entries[self.boss_count];
+    }
+
+    fn prune_boss_entries(&mut self) {
+        let mut ordinal = 0;
+        while ordinal < self.boss_count {
+            let id = self.boss_entries[ordinal];
+            let slot = usize::from(id.index);
+            let tag = self.boss_tags[slot];
+            if !self.slots.contains(id) || tag.is_none_or(|tag| tag.id != id) {
+                if tag.is_some_and(|tag| tag.id == id) {
+                    self.boss_tags[slot] = None;
+                }
+                self.remove_boss_entry(ordinal);
+            } else {
+                ordinal += 1;
+            }
+        }
+    }
+}
+
+fn valid_safe_lane(lane: SafeLane) -> bool {
+    lane.center_x.is_finite()
+        && lane.half_width.is_finite()
+        && lane.half_width > 0.0
+        && lane.center_x - lane.half_width >= 0.0
+        && lane.center_x + lane.half_width <= ARENA_W
+}
+
+fn safe_lane_spawn_position(
+    position: Vec2,
+    velocity: Vec2,
+    radius: f32,
+    lane: SafeLane,
+) -> Option<Vec2> {
+    let left = lane.center_x - lane.half_width - radius - BOSS_LANE_CLEARANCE;
+    let right = lane.center_x + lane.half_width + radius + BOSS_LANE_CLEARANCE;
+    if position.x <= left || position.x >= right {
+        return Some(position);
+    }
+    let left_available = left >= radius;
+    let right_available = right <= ARENA_W - radius;
+    let x = match (left_available, right_available) {
+        (true, true) if (position.x - left).abs() < (right - position.x).abs() => left,
+        (true, true) if (position.x - left).abs() > (right - position.x).abs() => right,
+        (true, true) if velocity.x > 0.0 => left,
+        (true, true) => right,
+        (true, false) => left,
+        (false, true) => right,
+        (false, false) => return None,
+    };
+    Some(Vec2::new(x, position.y))
+}
+
+fn motion_scale(displacement: Vec2, velocity: Vec2) -> f32 {
+    let speed_squared = velocity.length_squared();
+    if speed_squared <= 1.0e-8 {
+        return 1.0;
+    }
+    let scale = displacement.dot(velocity) / (speed_squared * DT);
+    if scale.is_finite() {
+        scale.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+fn home_toward(velocity: Vec2, target_delta: Vec2) -> Vec2 {
+    let speed = velocity.length();
+    let direction = velocity.normalized();
+    let desired = target_delta.normalized();
+    if speed == 0.0 || direction == Vec2::ZERO || desired == Vec2::ZERO {
+        return velocity;
+    }
+    let steered = if direction.dot(desired) >= HOMING_TURN_COS {
+        desired
+    } else {
+        let turn_sign = if direction.cross(desired) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        Vec2::new(
+            HOMING_TURN_COS * direction.x - turn_sign * HOMING_TURN_SIN * direction.y,
+            turn_sign * HOMING_TURN_SIN * direction.x + HOMING_TURN_COS * direction.y,
+        )
+        .normalized()
+    };
+    if steered == Vec2::ZERO {
+        velocity
+    } else {
+        steered * speed
+    }
+}
+
+fn constrain_to_safe_lane(
+    start: Vec2,
+    end: &mut Vec2,
+    velocity: &mut Vec2,
+    radius: f32,
+    lane: SafeLane,
+    refract: bool,
+) {
+    let left = lane.center_x - lane.half_width - radius - BOSS_LANE_CLEARANCE;
+    let right = lane.center_x + lane.half_width + radius + BOSS_LANE_CLEARANCE;
+    let boundary = if start.x <= left && end.x > left {
+        Some((left, -1.0))
+    } else if start.x >= right && end.x < right {
+        Some((right, 1.0))
+    } else if start.x > left && start.x < right {
+        if end.x <= left {
+            Some((left, -1.0))
+        } else if end.x >= right {
+            Some((right, 1.0))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let Some((x, away_sign)) = boundary else {
+        return;
+    };
+    let delta_x = end.x - start.x;
+    let fraction = if delta_x.abs() > 1.0e-6 {
+        ((x - start.x) / delta_x).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    *end = start + (*end - start) * fraction;
+    end.x = x;
+    let incoming_x = velocity.x.abs();
+    if refract {
+        velocity.x = away_sign * incoming_x * 0.55;
+        velocity.y += incoming_x * 0.45;
+    } else {
+        velocity.x = away_sign * incoming_x;
+    }
+}
+
+fn refract_arena_walls(end: &mut Vec2, velocity: &mut Vec2, radius: f32) {
+    let min_x = radius;
+    let max_x = ARENA_W - radius;
+    let min_y = radius;
+    let max_y = ARENA_H - radius;
+    if end.x < min_x {
+        end.x = min_x + (min_x - end.x);
+        velocity.x = velocity.x.abs() * 0.8;
+        velocity.y += velocity.x.abs() * 0.2;
+    } else if end.x > max_x {
+        end.x = max_x - (end.x - max_x);
+        velocity.x = -velocity.x.abs() * 0.8;
+        velocity.y += velocity.x.abs() * 0.2;
+    }
+    if end.y < min_y {
+        end.y = min_y + (min_y - end.y);
+        velocity.y = velocity.y.abs() * 0.8;
+        velocity.x -= velocity.y.abs() * 0.2;
+    } else if end.y > max_y {
+        end.y = max_y - (end.y - max_y);
+        velocity.y = -velocity.y.abs() * 0.8;
+        velocity.x += velocity.y.abs() * 0.2;
+    }
+    *end = end
+        .component_min(Vec2::new(max_x, max_y))
+        .component_max(Vec2::new(min_x, min_y));
 }
 
 fn valid_ordnance(position: Vec2, velocity: Vec2, radius: f32, lifespan: Option<u32>) -> bool {
@@ -533,5 +988,286 @@ mod tests {
         assert_eq!(remaining, Some(1));
         assert_eq!(velocity, Vec2::new(-600.0, -600.0));
         assert!((end - Vec2::new(442.0, 792.0)).length() < 0.001);
+    }
+
+    fn test_lane() -> SafeLane {
+        SafeLane {
+            center_x: ARENA_W * 0.5,
+            half_width: 30.0,
+        }
+    }
+
+    fn test_owner(index: u16) -> EntityId {
+        EntityId {
+            index,
+            generation: 4,
+        }
+    }
+
+    fn spawn_test_boss_orb(
+        pool: &mut EnemyOrbPool,
+        position: Vec2,
+        velocity: Vec2,
+        pattern: PatternKind,
+        lifespan: Option<u32>,
+        owner: EntityId,
+    ) -> EntityId {
+        pool.spawn_boss(
+            EnemyOrbSpec {
+                position,
+                velocity,
+                lifespan,
+                ..EnemyOrbSpec::default()
+            },
+            owner,
+            pattern,
+            test_lane(),
+            0,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn homing_orbs_turn_by_a_bounded_amount_without_changing_authored_speed() {
+        let mut pool = EnemyOrbPool::new();
+        let id = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(120.0, 300.0),
+            Vec2::new(0.0, 180.0),
+            PatternKind::HomingOrbs,
+            None,
+            test_owner(1),
+        );
+        pool.step();
+        pool.step_boss(Vec2::new(400.0, 300.0), 1);
+
+        let velocity = pool.velocity[usize::from(id.index)];
+        assert!(velocity.x > 0.0);
+        assert!(velocity.y > 0.0);
+        assert!((velocity.length() - 180.0).abs() < 0.01);
+        assert!(velocity.x / velocity.length() <= HOMING_TURN_SIN * 1.001);
+    }
+
+    #[test]
+    fn gravity_arc_curves_toward_its_target_and_accelerates_downward() {
+        let mut pool = EnemyOrbPool::new();
+        let id = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(100.0, 100.0),
+            Vec2::new(100.0, 100.0),
+            PatternKind::GravityArc,
+            None,
+            test_owner(1),
+        );
+        pool.step();
+        pool.step_boss(Vec2::new(300.0, 500.0), 1);
+
+        let velocity = pool.velocity[usize::from(id.index)];
+        assert!(velocity.x > 100.0);
+        assert!(velocity.y > 100.0);
+    }
+
+    #[test]
+    fn delayed_burst_acceleration_waits_then_ramps_from_authored_speed() {
+        let mut pool = EnemyOrbPool::new();
+        let id = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(100.0, 100.0),
+            Vec2::new(0.0, 120.0),
+            PatternKind::DelayedBurst,
+            None,
+            test_owner(1),
+        );
+        for tick in 1..=DELAYED_BURST_DELAY {
+            pool.step();
+            pool.step_boss(Vec2::ZERO, tick);
+        }
+        let speed_at_delay = pool.velocity[usize::from(id.index)].length();
+        assert!((speed_at_delay - 120.0).abs() < 0.01);
+
+        pool.step();
+        pool.step_boss(Vec2::ZERO, DELAYED_BURST_DELAY + 1);
+        assert!(pool.velocity[usize::from(id.index)].length() > speed_at_delay);
+    }
+
+    #[test]
+    fn refracting_wall_bends_velocity_at_the_arena_boundary() {
+        let mut pool = EnemyOrbPool::new();
+        let id = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(3.0, 100.0),
+            Vec2::new(-600.0, 0.0),
+            PatternKind::RefractingWall,
+            None,
+            test_owner(1),
+        );
+        assert_eq!(pool.boss_count, 1);
+        assert_eq!(
+            pool.boss_tags[usize::from(id.index)].unwrap().pattern,
+            PatternKind::RefractingWall
+        );
+        pool.step();
+        pool.step_boss(Vec2::ZERO, 1);
+
+        let slot = usize::from(id.index);
+        assert!(
+            pool.current[slot].x >= pool.radius[slot],
+            "position {:?}, velocity {:?}",
+            pool.current[slot],
+            pool.velocity[slot]
+        );
+        assert!(pool.velocity[slot].x > 0.0);
+        assert!(pool.velocity[slot].y > 0.0);
+    }
+
+    #[test]
+    fn safe_lane_is_a_real_gap_for_the_orbs_swept_geometry() {
+        let mut pool = EnemyOrbPool::new();
+        let id = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(100.0, 300.0),
+            Vec2::new(600.0, 0.0),
+            PatternKind::RingScatter,
+            None,
+            test_owner(1),
+        );
+        let ship = Vec2::new(ARENA_W * 0.5, 400.0);
+        for tick in 1..=20 {
+            pool.step();
+            pool.step_boss(ship, tick);
+            assert!(pool.protect_lane(usize::from(id.index), ship, ship, 8.0));
+        }
+        let slot = usize::from(id.index);
+        let lane_left = test_lane().center_x - test_lane().half_width;
+        assert!(pool.current[slot].x + pool.radius[slot] < lane_left);
+
+        let crossing = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(220.0, 300.0),
+            Vec2::ZERO,
+            PatternKind::RingScatter,
+            None,
+            test_owner(2),
+        );
+        let crossing_slot = usize::from(crossing.index);
+        assert!(pool.protect_lane(crossing_slot, ship, ship, 8.0));
+        pool.previous[crossing_slot] = Vec2::new(180.0, 300.0);
+        pool.current[crossing_slot] = Vec2::new(300.0, 300.0);
+        assert!(!pool.protect_lane(crossing_slot, ship, ship, 8.0));
+    }
+
+    #[test]
+    fn cancelling_owner_handles_swapped_slots_and_clears_reused_metadata() {
+        let mut pool = EnemyOrbPool::new();
+        let cancelled_first = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(80.0, 100.0),
+            Vec2::new(0.0, 100.0),
+            PatternKind::RingScatter,
+            None,
+            test_owner(1),
+        );
+        let survivor = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(100.0, 100.0),
+            Vec2::new(0.0, 100.0),
+            PatternKind::RingScatter,
+            None,
+            test_owner(2),
+        );
+        let cancelled_last = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(120.0, 100.0),
+            Vec2::new(0.0, 100.0),
+            PatternKind::RingScatter,
+            None,
+            test_owner(1),
+        );
+        let ordinary = pool.spawn(EnemyOrbSpec::default(), 0).unwrap();
+
+        pool.cancel_boss(test_owner(1));
+        assert_eq!(pool.slots.len(), 2);
+        assert!(!pool.slots.contains(cancelled_first));
+        assert!(!pool.slots.contains(cancelled_last));
+        assert!(pool.slots.contains(survivor));
+        assert!(pool.slots.contains(ordinary));
+
+        let replacement = pool.spawn(EnemyOrbSpec::default(), 1).unwrap();
+        assert_eq!(replacement.index, cancelled_last.index);
+        assert!(!pool.protect_lane(
+            usize::from(replacement.index),
+            Vec2::new(ARENA_W * 0.5, 200.0),
+            Vec2::new(ARENA_W * 0.5, 200.0),
+            8.0,
+        ));
+    }
+
+    #[test]
+    fn boss_expiry_removes_the_tagged_handle_and_allows_clean_reuse() {
+        let mut pool = EnemyOrbPool::new();
+        let expired = spawn_test_boss_orb(
+            &mut pool,
+            Vec2::new(100.0, 100.0),
+            Vec2::new(0.0, 100.0),
+            PatternKind::DelayedBurst,
+            Some(1),
+            test_owner(1),
+        );
+        pool.step();
+        pool.step_boss(Vec2::ZERO, 1);
+
+        assert!(!pool.slots.contains(expired));
+        assert_eq!(pool.slots.len(), 0);
+        let replacement = pool.spawn(EnemyOrbSpec::default(), 1).unwrap();
+        assert_eq!(replacement.index, expired.index);
+        assert!(!pool.protect_lane(
+            usize::from(replacement.index),
+            Vec2::new(ARENA_W * 0.5, 200.0),
+            Vec2::new(ARENA_W * 0.5, 200.0),
+            8.0,
+        ));
+    }
+
+    #[test]
+    fn boss_owner_pattern_lane_and_timing_are_hashed() {
+        let make_pool = |owner, pattern, center_x, tick| {
+            let mut pool = EnemyOrbPool::new();
+            pool.spawn_boss(
+                EnemyOrbSpec {
+                    lifespan: None,
+                    ..EnemyOrbSpec::default()
+                },
+                owner,
+                pattern,
+                SafeLane {
+                    center_x,
+                    half_width: 30.0,
+                },
+                tick,
+            )
+            .unwrap();
+            pool
+        };
+        let first = make_pool(test_owner(1), PatternKind::HomingOrbs, 225.0, 12);
+        let other_owner = make_pool(test_owner(2), PatternKind::HomingOrbs, 225.0, 12);
+        let other_pattern = make_pool(test_owner(1), PatternKind::GravityArc, 225.0, 12);
+        let other_lane = make_pool(test_owner(1), PatternKind::HomingOrbs, 220.0, 12);
+        let other_timing = make_pool(test_owner(1), PatternKind::HomingOrbs, 225.0, 13);
+        let mut first_hash = StateHasher::new();
+        let mut owner_hash = StateHasher::new();
+        let mut pattern_hash = StateHasher::new();
+        let mut lane_hash = StateHasher::new();
+        let mut timing_hash = StateHasher::new();
+        first.write_state(&mut first_hash);
+        other_owner.write_state(&mut owner_hash);
+        other_pattern.write_state(&mut pattern_hash);
+        other_lane.write_state(&mut lane_hash);
+        other_timing.write_state(&mut timing_hash);
+        let first_hash = first_hash.finish();
+
+        assert_ne!(first_hash, owner_hash.finish());
+        assert_ne!(first_hash, pattern_hash.finish());
+        assert_ne!(first_hash, lane_hash.finish());
+        assert_ne!(first_hash, timing_hash.finish());
     }
 }
