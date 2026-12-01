@@ -15,6 +15,12 @@ pub enum FxKind {
     ShipHit,
     Stagger,
     Reaction,
+    VirusWarning,
+    VirusAbility,
+    VirusDash,
+    VirusTeleport,
+    Vulnerability,
+    VirusDeath,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

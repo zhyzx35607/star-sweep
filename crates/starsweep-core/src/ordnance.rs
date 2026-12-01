@@ -141,7 +141,7 @@ pub(crate) struct ProjectilePool {
     pub(crate) slots: Slots<MAX_PROJECTILES>,
     pub(crate) current: Box<[Vec2]>,
     pub(crate) previous: Box<[Vec2]>,
-    velocity: Box<[Vec2]>,
+    pub(crate) velocity: Box<[Vec2]>,
     pub(crate) radius: Box<[f32]>,
     pub(crate) shots: Box<[Shot]>,
     pub(crate) traces: Box<[Trace]>,
@@ -253,9 +253,10 @@ pub(crate) struct EnemyOrbPool {
     pub(crate) slots: Slots<MAX_ENEMY_ORBS>,
     pub(crate) current: Box<[Vec2]>,
     pub(crate) previous: Box<[Vec2]>,
-    velocity: Box<[Vec2]>,
+    pub(crate) velocity: Box<[Vec2]>,
     pub(crate) radius: Box<[f32]>,
     expires_at: Box<[Option<u64>]>,
+    pub(crate) slow_ticks: Box<[u16]>,
     pub(crate) damage: Box<[f64]>,
 }
 
@@ -268,6 +269,7 @@ impl EnemyOrbPool {
             velocity: vec![Vec2::ZERO; MAX_ENEMY_ORBS].into_boxed_slice(),
             radius: vec![0.0; MAX_ENEMY_ORBS].into_boxed_slice(),
             expires_at: vec![None; MAX_ENEMY_ORBS].into_boxed_slice(),
+            slow_ticks: vec![0; MAX_ENEMY_ORBS].into_boxed_slice(),
             damage: vec![0.0; MAX_ENEMY_ORBS].into_boxed_slice(),
         }
     }
@@ -289,6 +291,7 @@ impl EnemyOrbPool {
             .lifespan
             .map(|lifespan| tick.saturating_add(u64::from(lifespan)));
         self.damage[slot] = spec.damage;
+        self.slow_ticks[slot] = 0;
         Ok(id)
     }
 
@@ -296,7 +299,13 @@ impl EnemyOrbPool {
         for &slot in self.slots.indices() {
             let slot = usize::from(slot);
             self.previous[slot] = self.current[slot];
-            self.current[slot] += self.velocity[slot] * DT;
+            let factor = if self.slow_ticks[slot] > 0 {
+                self.slow_ticks[slot] -= 1;
+                0.55
+            } else {
+                1.0
+            };
+            self.current[slot] += self.velocity[slot] * (DT * factor);
         }
     }
 
@@ -315,6 +324,7 @@ impl EnemyOrbPool {
             hash.scalar(self.radius[slot]);
             hash.word(self.expires_at[slot].unwrap_or(u64::MAX));
             hash.real(self.damage[slot]);
+            hash.bytes(&self.slow_ticks[slot].to_le_bytes());
         }
     }
 }

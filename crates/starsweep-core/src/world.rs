@@ -2,7 +2,7 @@ use starsweep_combat::{
     DamageKind, DamagePacket, Element, GrazeContact, GrazeRing, MainRateMilestone, ReactionKind,
     ShipCombat, StatusApplication,
 };
-use starsweep_grid::SpatialHashGrid;
+use starsweep_grid::{SpatialHashGrid, CELL_SIZE, GRID_COLS, GRID_ROWS};
 use starsweep_math::GameRng;
 
 use crate::collision::{circle_contact_time, swept_bounds};
@@ -10,10 +10,83 @@ use crate::entities::{ShipPool, ShipSpec, VirusPool, VirusSpec, MAX_SHIPS, MAX_V
 use crate::events::{FxBuffer, FxEvent, FxKind};
 use crate::hash::StateHasher;
 use crate::ordnance::{EnemyOrbPool, EnemyOrbSpec, ProjectilePool, ProjectileSpec};
-use crate::{EntityId, FrameInput, SpawnError, Vec2, VirusView};
+use crate::virus_behavior::{
+    profile_for, species_index, step_ability, AbilityKind, AbilityPhaseState, ProjectilePattern,
+    VirusAbilityInput, VirusAbilityOutput, VirusAbilityProfile,
+};
+use crate::{
+    EnemyRank, EntityId, FrameInput, SpawnError, Vec2, VirusView, ARENA_H, ARENA_W, DT,
+    MAX_ENEMY_ORBS,
+};
+use starsweep_content::VirusId;
+
+fn virus_element(species: VirusId) -> Option<Element> {
+    match species {
+        VirusId::Spore | VirusId::Berserk | VirusId::Explode => Some(Element::Thermal),
+        VirusId::Slow | VirusId::Frost => Some(Element::Cryo),
+        VirusId::Vampire => Some(Element::Corrosive),
+        VirusId::Magnet | VirusId::Summoner => Some(Element::Volt),
+        VirusId::Ghost | VirusId::Shield => Some(Element::Radiant),
+        _ => None,
+    }
+}
 
 const HIT_COOLDOWN_TICKS: u32 = 6;
 const SHIP_INVINCIBLE_TICKS: u16 = 90;
+const MAX_DEATH_SPELLS: usize = 128;
+const MAX_SPORE_CLOUDS: usize = 48;
+const RESONANCE_CELLS: usize = GRID_COLS * GRID_ROWS;
+const SHIELD_ARC_DIRECTIONS: [Vec2; 16] = [
+    Vec2::new(1.0, 0.0),
+    Vec2::new(0.923_879_5, 0.382_683_43),
+    Vec2::new(0.707_106_77, 0.707_106_77),
+    Vec2::new(0.382_683_43, 0.923_879_5),
+    Vec2::new(0.0, 1.0),
+    Vec2::new(-0.382_683_43, 0.923_879_5),
+    Vec2::new(-0.707_106_77, 0.707_106_77),
+    Vec2::new(-0.923_879_5, 0.382_683_43),
+    Vec2::new(-1.0, 0.0),
+    Vec2::new(-0.923_879_5, -0.382_683_43),
+    Vec2::new(-0.707_106_77, -0.707_106_77),
+    Vec2::new(-0.382_683_43, -0.923_879_5),
+    Vec2::new(0.0, -1.0),
+    Vec2::new(0.382_683_43, -0.923_879_5),
+    Vec2::new(0.707_106_77, -0.707_106_77),
+    Vec2::new(0.923_879_5, -0.382_683_43),
+];
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DeathSpellKind {
+    Explosion,
+    Infection,
+    Implosion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DeathSpell {
+    kind: DeathSpellKind,
+    position: Vec2,
+    ticks_left: u16,
+    radius: f32,
+    damage: f64,
+    split_level: u8,
+    offspring_count: u8,
+    owner_slot: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SporeCloudView {
+    pub position: Vec2,
+    pub radius: f32,
+    pub expires_at_tick: u64,
+    pub owner: EntityId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SporeCloud {
+    view: SporeCloudView,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct TickResult {
@@ -41,6 +114,10 @@ pub struct SimWorld {
     graze_counts: Box<[u64]>,
     eliminations: u64,
     shots_fired: u64,
+    death_spells: Box<[Option<DeathSpell>; MAX_DEATH_SPELLS]>,
+    resonance_ready_at: Box<[u64; RESONANCE_CELLS]>,
+    spore_clouds: Box<[Option<SporeCloud>; MAX_SPORE_CLOUDS]>,
+    active_spore_clouds: usize,
 }
 
 impl SimWorld {
@@ -64,6 +141,10 @@ impl SimWorld {
             graze_counts: vec![0; MAX_SHIPS].into_boxed_slice(),
             eliminations: 0,
             shots_fired: 0,
+            death_spells: Box::new([None; MAX_DEATH_SPELLS]),
+            resonance_ready_at: Box::new([0; RESONANCE_CELLS]),
+            spore_clouds: Box::new([None; MAX_SPORE_CLOUDS]),
+            active_spore_clouds: 0,
         }
     }
 
@@ -83,7 +164,57 @@ impl SimWorld {
     }
 
     pub fn spawn_virus(&mut self, spec: VirusSpec) -> Result<EntityId, SpawnError> {
-        self.viruses.spawn(spec)
+        let id = self.viruses.spawn(spec)?;
+        if let Some(duration) = spec.lifespan_ticks {
+            self.viruses.expires_at[id.index()] =
+                Some(self.tick.saturating_add(u64::from(duration)));
+        }
+        Ok(id)
+    }
+
+    fn spawn_virus_child(
+        &mut self,
+        spec: VirusSpec,
+        parent: EntityId,
+    ) -> Result<EntityId, SpawnError> {
+        let id = self.viruses.spawn_with_parent(spec, Some(parent))?;
+        let lifetime = self.viruses.expires_at[id.index()];
+        self.viruses.expires_at[id.index()] =
+            lifetime.map(|duration| self.tick.saturating_add(duration));
+        if self.viruses.summon_gate[id.index()] {
+            self.viruses.summon_armed_at[id.index()] = Some(self.tick.saturating_add(48));
+        }
+        self.viruses.ability[parent.index()].offspring_count = self.viruses.ability[parent.index()]
+            .offspring_count
+            .saturating_add(1);
+        Ok(id)
+    }
+
+    fn remove_virus(&mut self, id: EntityId) -> bool {
+        if !self.viruses.slots.contains(id) {
+            return false;
+        }
+        if self.viruses.kind[id.index()] == Some(VirusId::Normal) {
+            for &slot in self.viruses.slots.indices() {
+                let target = usize::from(slot);
+                if self.viruses.ability[target].resonance_source == Some(id) {
+                    self.viruses.ability[target].resonance_source = None;
+                    self.viruses.ability[target].enraged_until_tick = 0;
+                    self.viruses.ability[target].target_position = Vec2::ZERO;
+                    self.viruses.damage_multiplier[target] = 1.0;
+                    self.viruses.velocity[target] = self.viruses.base_velocity[target];
+                }
+            }
+        }
+        let parent = self.viruses.summon_parent[id.index()];
+        if !self.viruses.slots.remove(id) {
+            return false;
+        }
+        if let Some(parent) = parent.filter(|parent| self.viruses.slots.contains(*parent)) {
+            let child_count = &mut self.viruses.ability[parent.index()].offspring_count;
+            *child_count = child_count.saturating_sub(1);
+        }
+        true
     }
 
     pub fn spawn_projectile(&mut self, spec: ProjectileSpec) -> Result<EntityId, SpawnError> {
@@ -104,6 +235,10 @@ impl SimWorld {
 
     pub fn fx_events(&self) -> &[FxEvent] {
         self.fx.as_slice()
+    }
+
+    pub fn spore_clouds(&self) -> impl Iterator<Item = SporeCloudView> + '_ {
+        self.spore_clouds.iter().flatten().map(|cloud| cloud.view)
     }
 
     pub fn overdrive_charge(&self, ship: EntityId) -> Option<f64> {
@@ -139,14 +274,18 @@ impl SimWorld {
         self.fx.clear();
         self.activate_overdrives(&input);
         self.ships.move_all(&input);
+        self.enemy_orbs.step();
+        self.resolve_orb_interactions(&input);
+        self.step_virus_abilities();
+        self.expire_spore_clouds();
         self.viruses.move_all();
+        self.resolve_virus_boundaries();
+        self.resolve_death_spells();
         self.emit_main_fire(&input);
         self.projectiles.step();
-        self.enemy_orbs.step();
         self.rebuild_virus_grid();
         self.tick_actor_statuses();
         self.resolve_projectile_hits();
-        self.resolve_orb_interactions();
         self.tick = self.tick.saturating_add(1);
 
         self.result(true)
@@ -159,8 +298,68 @@ impl SimWorld {
         hash.word(u64::from(self.game_rng.state()));
         hash.word(self.eliminations);
         hash.word(self.shots_fired);
+        hash.word(self.active_spore_clouds as u64);
+        for ready_at in self.resonance_ready_at.iter() {
+            hash.word(*ready_at);
+        }
+        for cloud in self.spore_clouds.iter() {
+            if let Some(cloud) = cloud {
+                hash.bytes(&[1]);
+                hash.point(cloud.view.position);
+                hash.scalar(cloud.view.radius);
+                hash.word(cloud.view.expires_at_tick);
+                hash.word(
+                    (u64::from(cloud.view.owner.generation) << 16)
+                        | u64::from(cloud.view.owner.index),
+                );
+            } else {
+                hash.bytes(&[0]);
+            }
+        }
+        for spell in self.death_spells.iter() {
+            if let Some(spell) = spell {
+                hash.bytes(&[1, spell.kind as u8]);
+                hash.point(spell.position);
+                hash.bytes(&spell.ticks_left.to_le_bytes());
+                hash.scalar(spell.radius);
+                hash.real(spell.damage);
+                hash.bytes(&[spell.split_level, spell.offspring_count, spell.owner_slot]);
+            } else {
+                hash.bytes(&[0]);
+            }
+        }
+        for cloud in self.spore_clouds.iter() {
+            if let Some(cloud) = cloud {
+                hash.bytes(&[1]);
+                hash.point(cloud.view.position);
+                hash.scalar(cloud.view.radius);
+                hash.word(cloud.view.expires_at_tick);
+                hash.word(
+                    (u64::from(cloud.view.owner.generation) << 16)
+                        | u64::from(cloud.view.owner.index),
+                );
+            } else {
+                hash.bytes(&[0]);
+            }
+        }
+        for ready_at in self.resonance_ready_at.iter() {
+            hash.word(*ready_at);
+        }
         self.ships.write_state(&mut hash);
         self.viruses.write_state(&mut hash);
+        for &slot in self.viruses.slots.indices() {
+            let index = usize::from(slot);
+            self.viruses.ability[index].hash_into(|word| hash.word(word));
+            hash.bytes(&[
+                self.viruses.split_level[index],
+                u8::from(self.viruses.infected[index]),
+            ]);
+            hash.word(self.viruses.expires_at[index].unwrap_or(u64::MAX));
+            hash.real(self.viruses.over_shield[index]);
+            hash.scalar(self.viruses.damage_multiplier[index]);
+            hash.bytes(&self.viruses.slow_ticks[index].to_le_bytes());
+            hash.bytes(&self.viruses.frozen_ticks[index].to_le_bytes());
+        }
         self.projectiles.write_state(&mut hash);
         self.enemy_orbs.write_state(&mut hash);
         for &slot in self.ships.slots.indices() {
@@ -169,6 +368,1183 @@ impl SimWorld {
             hash.word(self.graze_counts[index]);
         }
         hash.finish()
+    }
+
+    fn step_virus_abilities(&mut self) {
+        let mut player_positions = [Vec2::ZERO; MAX_SHIPS];
+        let mut living_players = 0_u8;
+        for &slot in self.ships.slots.indices() {
+            let index = usize::from(slot);
+            player_positions[usize::from(living_players)] = self.ships.current[index];
+            living_players += 1;
+        }
+
+        let mut ordinal = 0;
+        while ordinal < self.viruses.slots.len() {
+            let index = usize::from(self.viruses.slots.indices()[ordinal]);
+            if self.viruses.expires_at[index].is_some_and(|expires| self.tick >= expires) {
+                let id = self.viruses.slots.id_at(index).expect("live timed virus");
+                self.remove_virus(id);
+                continue;
+            }
+            if self.viruses.summon_gate[index] {
+                if self.viruses.summon_armed_at[index].is_some_and(|armed| self.tick >= armed) {
+                    self.viruses.summon_armed_at[index] = None;
+                    self.spawn_portal_guard(index);
+                }
+                ordinal += 1;
+                continue;
+            }
+            let species = self.viruses.kind[index].expect("live virus has a species");
+            if self.tick >= self.viruses.ability[index].enraged_until_tick {
+                self.viruses.damage_multiplier[index] = 1.0;
+                if self.viruses.ability[index].resonance_source.is_some() {
+                    self.viruses.ability[index].resonance_source = None;
+                    self.viruses.ability[index].target_position = Vec2::ZERO;
+                    self.viruses.velocity[index] = self.viruses.base_velocity[index];
+                }
+            }
+            if self.viruses.over_shield[index] > 0.0 {
+                self.viruses.over_shield[index] = (self.viruses.over_shield[index]
+                    - self.viruses.max_hit_points[index] * 0.000_2)
+                    .max(0.0);
+            }
+            let mut profile = *profile_for(species);
+            if species == VirusId::Tadpole && self.viruses.summon_parent[index].is_some() {
+                profile.trigger = crate::virus_behavior::AbilityTrigger::Never;
+            }
+            if species == VirusId::Tadpole {
+                let target = self.nearest_ship_position(self.viruses.current[index]);
+                let desired =
+                    (target - self.viruses.current[index]).normalized() * profile.projectile_speed;
+                self.viruses.velocity[index] =
+                    (self.viruses.velocity[index] * 0.90 + desired * 0.10).clamp_length(210.0);
+            }
+            let prior_phase = self.viruses.ability[index].phase;
+            let health_fraction = (self.viruses.hit_points[index]
+                / self.viruses.max_hit_points[index].max(1.0))
+                as f32;
+            let input = VirusAbilityInput {
+                tick: self.tick,
+                position: self.viruses.current[index],
+                health_fraction,
+                player_positions,
+                living_players,
+            };
+            let output = step_ability(&profile, &mut self.viruses.ability[index], input);
+
+            if prior_phase == AbilityPhaseState::Idle
+                && output.phase == AbilityPhaseState::Telegraph as u8
+            {
+                let warning_position = if species == VirusId::Ghost {
+                    Vec2::new(
+                        output.target_position.x.clamp(
+                            self.viruses.radius[index],
+                            ARENA_W - self.viruses.radius[index],
+                        ),
+                        (self.viruses.current[index].y - 50.0)
+                            .clamp(self.viruses.radius[index], ARENA_H * 0.45),
+                    )
+                } else {
+                    self.viruses.current[index]
+                };
+                self.fx.push(
+                    FxKind::VirusWarning,
+                    warning_position,
+                    profile.telegraph_ticks as f32 / 60.0,
+                    crate::virus_behavior::species_index(species) as u8,
+                );
+            }
+            if output.teleport {
+                let landing = Vec2::new(
+                    output.target_position.x.clamp(
+                        self.viruses.radius[index],
+                        ARENA_W - self.viruses.radius[index],
+                    ),
+                    (self.viruses.current[index].y - 50.0)
+                        .clamp(self.viruses.radius[index], ARENA_H * 0.45),
+                );
+                self.viruses.current[index] = landing;
+                self.viruses.previous[index] = landing;
+                self.viruses.ability[index].vulnerable_until_tick = self.tick.saturating_add(60);
+                self.fx.push(
+                    FxKind::VirusTeleport,
+                    landing,
+                    profile.radius,
+                    species_index(species) as u8,
+                );
+            }
+
+            if output.start_active {
+                self.activate_virus_ability(index, profile, output);
+                if profile.kind == AbilityKind::SporeCloud {
+                    self.spawn_spore_clouds(index, profile);
+                }
+            }
+            if prior_phase == AbilityPhaseState::Active
+                || self.viruses.ability[index].phase == AbilityPhaseState::Active
+            {
+                self.advance_virus_ability(index, profile, output);
+            } else if matches!(
+                profile.kind,
+                AbilityKind::TailwindDash
+                    | AbilityKind::LaneCharge
+                    | AbilityKind::QuantumShift
+                    | AbilityKind::BerserkCharge
+            ) {
+                self.viruses.velocity[index] = self.viruses.base_velocity[index];
+            } else {
+                self.viruses.velocity[index] = self.viruses.velocity[index].clamp_length(420.0);
+            }
+            if self.viruses.ability[index].phase == AbilityPhaseState::Recovery
+                && matches!(
+                    profile.kind,
+                    AbilityKind::TailwindDash
+                        | AbilityKind::LaneCharge
+                        | AbilityKind::QuantumShift
+                        | AbilityKind::BerserkCharge
+                )
+            {
+                self.viruses.velocity[index] = self.viruses.base_velocity[index];
+            }
+            if output.finish_cycle {
+                self.fx.push(
+                    FxKind::VirusAbility,
+                    self.viruses.current[index],
+                    profile.strength,
+                    species_index(species) as u8,
+                );
+            }
+            ordinal += 1;
+        }
+    }
+
+    fn resolve_virus_boundaries(&mut self) {
+        for &slot in self.viruses.slots.indices() {
+            let index = usize::from(slot);
+            let radius = self.viruses.radius[index];
+            let mut position = self.viruses.current[index];
+            let mut velocity = self.viruses.velocity[index];
+            let mut hit_wall = false;
+            if position.x < radius {
+                position.x = radius;
+                velocity.x = velocity.x.abs();
+                hit_wall = true;
+            } else if position.x > ARENA_W - radius {
+                position.x = ARENA_W - radius;
+                velocity.x = -velocity.x.abs();
+                hit_wall = true;
+            }
+            if position.y < radius {
+                position.y = radius;
+                velocity.y = velocity.y.abs();
+                hit_wall = true;
+            } else if position.y > ARENA_H - radius {
+                position.y = ARENA_H - radius;
+                velocity.y = -velocity.y.abs();
+                hit_wall = true;
+            }
+
+            if hit_wall
+                && self.viruses.kind[index] == Some(VirusId::Charger)
+                && self.viruses.ability[index].phase == AbilityPhaseState::Active
+            {
+                let profile = profile_for(VirusId::Charger);
+                self.viruses.ability[index].phase = AbilityPhaseState::Recovery;
+                self.viruses.ability[index].timer_ticks = profile.recovery_ticks;
+                self.viruses.ability[index].vulnerable_until_tick = self.tick.saturating_add(36);
+                self.viruses.velocity[index] = Vec2::ZERO;
+                self.fx
+                    .push(FxKind::Vulnerability, position, profile.radius, 10);
+            } else {
+                self.viruses.velocity[index] = velocity.clamp_length(1_500.0);
+            }
+            self.viruses.current[index] = position;
+        }
+    }
+
+    fn expire_spore_clouds(&mut self) {
+        for cloud in self.spore_clouds.iter_mut() {
+            if cloud.is_some_and(|cloud| self.tick >= cloud.view.expires_at_tick) {
+                *cloud = None;
+                self.active_spore_clouds = self.active_spore_clouds.saturating_sub(1);
+            }
+        }
+    }
+
+    fn spawn_spore_clouds(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let Some(owner) = self.viruses.slots.id_at(index) else {
+            return;
+        };
+        let center = self.viruses.current[index];
+        let count = profile.projectile_count.min(3);
+        for cloud_index in 0..count {
+            let slot = self.spore_clouds.iter().position(Option::is_none);
+            let Some(slot) = slot else { break };
+            let offset = f32::from(cloud_index) - f32::from(count.saturating_sub(1)) * 0.5;
+            let position = Vec2::new(
+                (center.x + offset * 52.0).clamp(profile.radius, ARENA_W - profile.radius),
+                center.y.clamp(profile.radius, ARENA_H * 0.45),
+            );
+            let view = SporeCloudView {
+                position,
+                radius: profile.radius,
+                expires_at_tick: self.tick.saturating_add(u64::from(profile.active_ticks)),
+                owner,
+            };
+            self.spore_clouds[slot] = Some(SporeCloud { view });
+            self.active_spore_clouds += 1;
+            self.fx
+                .push(FxKind::VirusAbility, position, profile.radius, 6);
+        }
+    }
+
+    fn burn_spore_cloud(&mut self, cloud_slot: usize, element: Element, owner: u8) {
+        if !matches!(
+            element,
+            Element::Thermal | Element::Corrosive | Element::Volt | Element::Radiant
+        ) {
+            return;
+        }
+        let Some(mut cloud) = self.spore_clouds[cloud_slot].take() else {
+            return;
+        };
+        cloud.view.radius *= 0.65;
+        if cloud.view.radius <= 20.0 {
+            self.active_spore_clouds = self.active_spore_clouds.saturating_sub(1);
+        } else {
+            self.spore_clouds[cloud_slot] = Some(cloud);
+        }
+        let radius_squared = f64::from(cloud.view.radius).powi(2);
+        let status_element = match element {
+            Element::Thermal => Element::Thermal,
+            Element::Corrosive => Element::Corrosive,
+            Element::Volt => Element::Volt,
+            Element::Radiant => Element::Radiant,
+            Element::Cryo | Element::Gravity => unreachable!("filtered special burn element"),
+        };
+        let hit = DamagePacket::new(12.0, DamageKind::MainWeapon)
+            .with_stagger(12.0)
+            .with_status(StatusApplication::default_for(status_element));
+        let mut ordinal = 0;
+        while ordinal < self.viruses.slots.len() {
+            let index = usize::from(self.viruses.slots.indices()[ordinal]);
+            let delta = self.viruses.current[index] - cloud.view.position;
+            if f64::from(delta.x).powi(2) + f64::from(delta.y).powi(2) > radius_squared {
+                ordinal += 1;
+                continue;
+            }
+            let outcome = self.viruses.apply_hit(index, hit, self.tick);
+            self.emit_damage_events(self.viruses.current[index], outcome);
+            if outcome.killed {
+                let id = self.viruses.slots.id_at(index).expect("live burn target");
+                let position = self.viruses.current[index];
+                self.queue_virus_death_effect(index, owner);
+                self.remove_virus(id);
+                self.eliminations = self.eliminations.saturating_add(1);
+                if usize::from(owner) < MAX_SHIPS
+                    && self.ships.slots.id_at(usize::from(owner)).is_some()
+                {
+                    self.ship_combat[usize::from(owner)].record_kill(self.tick);
+                }
+                self.fx.push(FxKind::Destruction, position, 12.0, 6);
+            } else {
+                ordinal += 1;
+            }
+        }
+        self.fx.push(
+            FxKind::Destruction,
+            cloud.view.position,
+            cloud.view.radius,
+            6,
+        );
+    }
+
+    fn activate_virus_ability(
+        &mut self,
+        index: usize,
+        profile: VirusAbilityProfile,
+        output: VirusAbilityOutput,
+    ) {
+        let species = profile.species;
+        match profile.kind {
+            AbilityKind::BerserkCharge => {
+                let state = &mut self.viruses.ability[index];
+                state.enraged_until_tick =
+                    self.tick.saturating_add(u64::from(profile.active_ticks));
+                state.vulnerable_until_tick = state.enraged_until_tick;
+                self.viruses.velocity[index] = output.dash_velocity.clamp_length(220.0);
+            }
+            AbilityKind::TailwindDash | AbilityKind::LaneCharge => {
+                self.viruses.velocity[index] =
+                    output.dash_velocity.clamp_length(profile.projectile_speed);
+                self.fx.push(
+                    FxKind::VirusDash,
+                    self.viruses.current[index],
+                    profile.radius,
+                    species_index(species) as u8,
+                );
+            }
+            AbilityKind::QuantumShift => {
+                self.viruses.velocity[index] =
+                    output.dash_velocity.clamp_length(profile.projectile_speed);
+            }
+            _ => {}
+        }
+    }
+
+    fn advance_virus_ability(
+        &mut self,
+        index: usize,
+        profile: VirusAbilityProfile,
+        output: VirusAbilityOutput,
+    ) {
+        let species = profile.species;
+        match profile.kind {
+            AbilityKind::TailwindDash | AbilityKind::LaneCharge | AbilityKind::QuantumShift => {
+                if output.finish_active {
+                    if profile.kind == AbilityKind::QuantumShift {
+                        self.viruses.ability[index].vulnerable_until_tick =
+                            self.tick.saturating_add(60);
+                        self.fx.push(
+                            FxKind::Vulnerability,
+                            self.viruses.current[index],
+                            1.0,
+                            species_index(profile.species) as u8,
+                        );
+                    }
+                    self.viruses.velocity[index] = self.viruses.base_velocity[index];
+                } else {
+                    self.viruses.velocity[index] = self.viruses.ability[index]
+                        .dash_velocity
+                        .clamp_length(profile.projectile_speed);
+                }
+            }
+            AbilityKind::BerserkCharge => {
+                self.viruses.velocity[index] = if output.finish_active {
+                    self.viruses.base_velocity[index]
+                } else {
+                    self.viruses.ability[index]
+                        .dash_velocity
+                        .clamp_length(220.0)
+                };
+            }
+            _ => {}
+        }
+
+        if profile.kind == AbilityKind::GravityWell || profile.kind == AbilityKind::SporeCloud {
+            let center = self.viruses.current[index];
+            let radius_squared = f64::from(profile.radius).powi(2);
+            for &ship_slot in self.ships.slots.indices() {
+                let ship_index = usize::from(ship_slot);
+                let delta = self.ships.current[ship_index] - center;
+                if f64::from(delta.x).powi(2) + f64::from(delta.y).powi(2) <= radius_squared {
+                    self.ships.slow_ticks[ship_index] = self.ships.slow_ticks[ship_index].max(2);
+                }
+            }
+        }
+
+        if !output.apply_effect {
+            if profile.kind == AbilityKind::GravityWell || profile.kind == AbilityKind::SporeCloud {
+                for &slot in self.enemy_orbs.slots.indices() {
+                    let orb_index = usize::from(slot);
+                    let delta = self.enemy_orbs.current[orb_index] - self.viruses.current[index];
+                    if delta.length_squared() <= profile.radius * profile.radius {
+                        self.enemy_orbs.slow_ticks[orb_index] =
+                            self.enemy_orbs.slow_ticks[orb_index].max(2);
+                    }
+                }
+                if profile.kind == AbilityKind::SporeCloud {
+                    for &slot in self.projectiles.slots.indices() {
+                        let bullet = usize::from(slot);
+                        if (self.projectiles.current[bullet] - self.viruses.current[index])
+                            .length_squared()
+                            <= profile.radius * profile.radius
+                        {
+                            self.projectiles.shots[bullet].expires_at = Some(self.tick);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        self.fx.push(
+            FxKind::VirusAbility,
+            self.viruses.current[index],
+            profile.strength,
+            species_index(species) as u8,
+        );
+        match profile.kind {
+            AbilityKind::ClusterResonance => self.apply_cluster_resonance(index, profile),
+            AbilityKind::Shockwave => self.apply_shockwave(index, profile),
+            AbilityKind::GravityWell | AbilityKind::SporeCloud => {
+                self.apply_control_field(index, profile)
+            }
+            AbilityKind::LarvaHatch | AbilityKind::SummonGate => self.spawn_guards(index, profile),
+            AbilityKind::BloodSiphon => self.apply_siphon(index, profile),
+            AbilityKind::MagnetPulse => self.apply_magnet(index, profile),
+            AbilityKind::FrostPulse => self.apply_frost(index, profile),
+            AbilityKind::DevourerBite => self.apply_devourer(index, profile),
+            AbilityKind::NaniteRepair => self.apply_repair(index, profile),
+            AbilityKind::DeathInfection => self.apply_infection(index, profile),
+            AbilityKind::TwinArc
+            | AbilityKind::TailwindDash
+            | AbilityKind::BerserkCharge
+            | AbilityKind::NovaCountdown
+            | AbilityKind::LaneCharge
+            | AbilityKind::PrismGuard
+            | AbilityKind::PredictiveVolley
+            | AbilityKind::PhaseShield
+            | AbilityKind::QuantumShift => {}
+        }
+
+        if output.fire_projectiles {
+            self.fire_virus_pattern(index, profile);
+        }
+    }
+
+    fn apply_cluster_resonance(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let Some(source) = self.viruses.slots.id_at(index) else {
+            return;
+        };
+        let center = self.viruses.current[index];
+        let radius_squared = profile.radius * profile.radius;
+        let expires = self.tick.saturating_add(u64::from(profile.active_ticks));
+        let column = (center.x.max(0.0) / CELL_SIZE) as usize;
+        let row = (center.y.max(0.0) / CELL_SIZE) as usize;
+        let cell = row.min(GRID_ROWS - 1) * GRID_COLS + column.min(GRID_COLS - 1);
+        if self.tick < self.resonance_ready_at[cell] {
+            return;
+        }
+        self.resonance_ready_at[cell] = self
+            .tick
+            .saturating_add(u64::from(profile.pulse_interval_ticks));
+        let mut affected = [u16::MAX; MAX_VIRUSES];
+        let mut affected_count = 0;
+        self.virus_grid
+            .query_radius(center, profile.radius, |slot| {
+                if affected_count < affected.len() {
+                    affected[affected_count] = slot as u16;
+                    affected_count += 1;
+                }
+            });
+        for slot in affected.into_iter().take(affected_count) {
+            let target = usize::from(slot);
+            if self.viruses.slots.id_at(target).is_some()
+                && self.viruses.kind[target] == Some(profile.species)
+                && (self.viruses.current[target] - center).length_squared() <= radius_squared
+            {
+                self.viruses.damage_multiplier[target] = profile.strength;
+                self.viruses.velocity[target] =
+                    (self.viruses.base_velocity[target] * profile.strength).clamp_length(420.0);
+                self.viruses.ability[target].enraged_until_tick = expires;
+                self.viruses.ability[target].resonance_source = Some(source);
+                self.viruses.ability[target].target_position = center;
+            }
+        }
+    }
+
+    fn apply_shockwave(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let center = self.viruses.current[index];
+        let radius_squared = profile.radius * profile.radius;
+        let mut candidates = [u16::MAX; MAX_VIRUSES];
+        let mut candidate_count = 0;
+        self.virus_grid
+            .query_radius(center, profile.radius, |slot| {
+                if candidate_count < candidates.len() {
+                    candidates[candidate_count] = slot as u16;
+                    candidate_count += 1;
+                }
+            });
+        for slot in candidates.into_iter().take(candidate_count) {
+            let target = usize::from(slot);
+            if target == index {
+                continue;
+            }
+            let delta = self.viruses.current[target] - center;
+            if delta.length_squared() <= radius_squared {
+                self.viruses.velocity[target] = (self.viruses.velocity[target]
+                    + delta.normalized() * profile.projectile_speed)
+                    .clamp_length(420.0);
+            }
+        }
+        let mut ships = [u16::MAX; MAX_SHIPS];
+        let mut ship_count = 0;
+        for &slot in self.ships.slots.indices() {
+            ships[ship_count] = slot;
+            ship_count += 1;
+        }
+        for slot in ships.into_iter().take(ship_count) {
+            let target = usize::from(slot);
+            let delta = self.ships.current[target] - center;
+            if delta.length_squared() <= radius_squared {
+                self.ships.current[target] = (self.ships.current[target]
+                    + delta.normalized() * (profile.projectile_speed * DT))
+                    .clamp_length(ARENA_W.max(ARENA_H));
+            }
+        }
+    }
+
+    fn apply_control_field(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let center = self.viruses.current[index];
+        let radius_squared = profile.radius * profile.radius;
+        let slow_ticks = profile.active_ticks;
+        let mut candidates = [u16::MAX; MAX_VIRUSES];
+        let mut candidate_count = 0;
+        self.virus_grid
+            .query_radius(center, profile.radius, |slot| {
+                if candidate_count < candidates.len() {
+                    candidates[candidate_count] = slot as u16;
+                    candidate_count += 1;
+                }
+            });
+        for slot in candidates.into_iter().take(candidate_count) {
+            let target = usize::from(slot);
+            if target != index
+                && (self.viruses.current[target] - center).length_squared() <= radius_squared
+            {
+                self.viruses.slow_ticks[target] = self.viruses.slow_ticks[target].max(slow_ticks);
+            }
+        }
+        let mut ships = [u16::MAX; MAX_SHIPS];
+        let mut ship_count = 0;
+        for &slot in self.ships.slots.indices() {
+            ships[ship_count] = slot;
+            ship_count += 1;
+        }
+        for slot in ships.into_iter().take(ship_count) {
+            let ship = usize::from(slot);
+            if (self.ships.current[ship] - center).length_squared() <= radius_squared {
+                self.ships.slow_ticks[ship] = self.ships.slow_ticks[ship].max(slow_ticks);
+            }
+        }
+        let mut orbs = [u16::MAX; MAX_ENEMY_ORBS];
+        let mut orb_count = 0;
+        for &slot in self.enemy_orbs.slots.indices() {
+            orbs[orb_count] = slot;
+            orb_count += 1;
+        }
+        for slot in orbs.into_iter().take(orb_count) {
+            let orb = usize::from(slot);
+            if (self.enemy_orbs.current[orb] - center).length_squared() <= radius_squared {
+                self.enemy_orbs.slow_ticks[orb] = self.enemy_orbs.slow_ticks[orb].max(slow_ticks);
+            }
+        }
+    }
+
+    fn apply_siphon(&mut self, index: usize, profile: VirusAbilityProfile) {
+        if self.viruses.statuses[index].is_active(Element::Thermal, self.tick)
+            || self.viruses.statuses[index].is_active(Element::Corrosive, self.tick)
+        {
+            self.viruses.ability[index].vulnerable_until_tick = self.tick.saturating_add(48);
+            self.fx.push(
+                FxKind::Vulnerability,
+                self.viruses.current[index],
+                profile.radius,
+                7,
+            );
+            return;
+        }
+        let center = self.viruses.current[index];
+        let mut selected = None;
+        let mut lowest_fraction = f64::INFINITY;
+        for &slot in self.viruses.slots.indices() {
+            let target = usize::from(slot);
+            if target == index
+                || (self.viruses.current[target] - center).length_squared()
+                    > profile.radius * profile.radius
+            {
+                continue;
+            }
+            let fraction =
+                self.viruses.hit_points[target] / self.viruses.max_hit_points[target].max(1.0);
+            if fraction < lowest_fraction {
+                lowest_fraction = fraction;
+                selected = Some(target);
+            }
+        }
+        let Some(target) = selected else { return };
+        self.viruses.ability[index].target_position = self.viruses.current[target];
+        let siphon = profile.damage.min(self.viruses.hit_points[target]);
+        self.viruses.hit_points[target] -= siphon;
+        if let Some(element) = self.viruses.kind[target].and_then(virus_element) {
+            let snapshot = self.viruses.statuses[target].snapshot();
+            self.viruses.statuses[index].inherit_statuses(snapshot, self.tick);
+            let _ = self.viruses.apply_hit(
+                index,
+                DamagePacket::new(0.0, DamageKind::Kinetic)
+                    .with_status(StatusApplication::default_for(element)),
+                self.tick,
+            );
+        }
+        let healed = (self.viruses.max_hit_points[index] - self.viruses.hit_points[index]).max(0.0);
+        self.viruses.hit_points[index] += healed.min(siphon);
+        let overflow = (siphon - healed).max(0.0);
+        let cap = self.viruses.max_hit_points[index] * f64::from(profile.strength);
+        self.viruses.over_shield[index] = (self.viruses.over_shield[index] + overflow).min(cap);
+        if self.viruses.hit_points[target] <= 0.0 {
+            if let Some(id) = self.viruses.slots.id_at(target) {
+                self.queue_virus_death_effect(target, u8::MAX);
+                self.remove_virus(id);
+                self.eliminations = self.eliminations.saturating_add(1);
+            }
+        }
+    }
+
+    fn apply_magnet(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let origin = self.viruses.current[index];
+        for &slot in self.ships.slots.indices() {
+            let ship = usize::from(slot);
+            let delta = origin - self.ships.current[ship];
+            let distance = delta.length();
+            if distance <= 0.0 || distance > profile.radius {
+                continue;
+            }
+            let safe_distance =
+                self.viruses.radius[index] + self.ships.radius[ship] + profile.strength;
+            let step = profile.projectile_speed * DT;
+            let new_distance = (distance - step).max(safe_distance);
+            self.ships.current[ship] = origin - delta.normalized() * new_distance;
+        }
+        self.fx.push(
+            FxKind::VirusAbility,
+            origin,
+            profile.radius,
+            species_index(profile.species) as u8,
+        );
+    }
+
+    fn apply_frost(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let center = self.viruses.current[index];
+        let radius_squared = profile.radius * profile.radius;
+        let freeze_now = self.viruses.ability[index].charges > 0;
+        if freeze_now {
+            self.viruses.ability[index].charges = 0;
+        } else {
+            self.viruses.ability[index].charges = 1;
+        }
+        for &slot in self.ships.slots.indices() {
+            let ship = usize::from(slot);
+            if (self.ships.current[ship] - center).length_squared() <= radius_squared {
+                if freeze_now {
+                    self.ships.frozen_ticks[ship] = 66;
+                } else {
+                    self.ships.slow_ticks[ship] = 90;
+                }
+            }
+        }
+    }
+
+    fn apply_devourer(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let center = self.viruses.current[index];
+        let source_rank = self.viruses.rank[index] as u8;
+        let source_level = self.viruses.split_level[index];
+        let radius_squared = profile.radius * profile.radius;
+        let mut target = None;
+        let mut weakest_hp = f64::INFINITY;
+        for &slot in self.viruses.slots.indices() {
+            let candidate = usize::from(slot);
+            if candidate == index {
+                continue;
+            }
+            let candidate_rank = self.viruses.rank[candidate] as u8;
+            if source_rank == EnemyRank::Normal as u8 {
+                if self.viruses.split_level[candidate] >= source_level {
+                    continue;
+                }
+            } else if candidate_rank.saturating_add(1) != source_rank {
+                continue;
+            }
+            if (self.viruses.current[candidate] - center).length_squared() <= radius_squared
+                && self.viruses.hit_points[candidate] < weakest_hp
+            {
+                target = Some(candidate);
+                weakest_hp = self.viruses.hit_points[candidate];
+            }
+        }
+        if let Some(target) = target {
+            let id = self
+                .viruses
+                .slots
+                .id_at(target)
+                .expect("devourable virus is alive");
+            let position = self.viruses.current[target];
+            let growth = (self.viruses.max_hit_points[index] * 0.12).min(weakest_hp);
+            self.viruses.max_hit_points[index] += growth;
+            self.viruses.hit_points[index] += growth;
+            self.viruses.radius[index] = (self.viruses.radius[index] + 6.0).min(132.0);
+            self.remove_virus(id);
+            self.eliminations = self.eliminations.saturating_add(1);
+            self.fx
+                .push(FxKind::Destruction, position, growth as f32, 17);
+        }
+    }
+
+    fn shorten_gravity_well(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let center = self.viruses.current[index];
+        let radius_squared = profile.radius * profile.radius;
+        let remaining_slow = 18;
+        self.viruses.ability[index].phase = AbilityPhaseState::Recovery;
+        self.viruses.ability[index].timer_ticks = profile.recovery_ticks;
+        for &slot in self.viruses.slots.indices() {
+            let target = usize::from(slot);
+            if target != index
+                && (self.viruses.current[target] - center).length_squared() <= radius_squared
+            {
+                self.viruses.slow_ticks[target] =
+                    self.viruses.slow_ticks[target].min(remaining_slow);
+            }
+        }
+        for &slot in self.ships.slots.indices() {
+            let target = usize::from(slot);
+            if (self.ships.current[target] - center).length_squared() <= radius_squared {
+                self.ships.slow_ticks[target] = self.ships.slow_ticks[target].min(remaining_slow);
+            }
+        }
+        for &slot in self.enemy_orbs.slots.indices() {
+            let target = usize::from(slot);
+            if (self.enemy_orbs.current[target] - center).length_squared() <= radius_squared {
+                self.enemy_orbs.slow_ticks[target] =
+                    self.enemy_orbs.slow_ticks[target].min(remaining_slow);
+            }
+        }
+        self.fx
+            .push(FxKind::Vulnerability, center, profile.radius, 3);
+    }
+
+    fn apply_repair(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let center = self.viruses.current[index];
+        let radius_squared = profile.radius * profile.radius;
+        for &slot in self.viruses.slots.indices() {
+            let target = usize::from(slot);
+            if target == index
+                || (self.viruses.current[target] - center).length_squared() > radius_squared
+            {
+                continue;
+            }
+            let efficiency = self.viruses.statuses[target].healing_multiplier(self.tick);
+            let anti_heal = self.viruses.statuses[target].is_active(Element::Corrosive, self.tick);
+            let efficiency = if anti_heal {
+                efficiency * 0.30
+            } else {
+                efficiency
+            };
+            self.viruses.hit_points[target] = (self.viruses.hit_points[target]
+                + profile.damage * efficiency)
+                .min(self.viruses.max_hit_points[target]);
+            self.viruses.shield[target] = (self.viruses.shield[target]
+                + profile.damage * efficiency * 0.25)
+                .min(self.viruses.max_shield[target]);
+        }
+    }
+
+    fn apply_infection(&mut self, index: usize, profile: VirusAbilityProfile) {
+        self.viruses.ability[index].death_armed = true;
+        let center = self.viruses.current[index];
+        let radius_squared = profile.radius * profile.radius;
+        let mut marked = 0;
+        let mut ordinal = 0;
+        while ordinal < self.viruses.slots.len() && marked < profile.summon_cap {
+            let target = usize::from(self.viruses.slots.indices()[ordinal]);
+            if target == index {
+                ordinal += 1;
+                continue;
+            }
+            if (self.viruses.current[target] - center).length_squared() <= radius_squared
+                && !self.viruses.infected[target]
+            {
+                self.viruses.infected[target] = true;
+                marked += 1;
+                self.fx.push(
+                    FxKind::VirusWarning,
+                    self.viruses.current[target],
+                    profile.radius,
+                    19,
+                );
+            }
+            ordinal += 1;
+        }
+    }
+
+    fn spawn_guards(&mut self, index: usize, profile: VirusAbilityProfile) {
+        let state = &mut self.viruses.ability[index];
+        if state.offspring_count >= profile.summon_cap {
+            return;
+        }
+        let remaining = profile.summon_cap - state.offspring_count;
+        let count = profile.projectile_count.min(remaining);
+        for guard in 0..count {
+            let offset = f32::from(guard) * 18.0 - f32::from(count.saturating_sub(1)) * 9.0;
+            let mut spec = VirusSpec::normal(
+                if profile.kind == AbilityKind::SummonGate {
+                    VirusId::Summoner
+                } else {
+                    VirusId::Tadpole
+                },
+                Vec2::new(
+                    self.viruses.current[index].x + offset,
+                    self.viruses.current[index].y + 20.0,
+                ),
+            );
+            spec.rank = EnemyRank::Normal;
+            spec.summon_gate = profile.kind == AbilityKind::SummonGate;
+            spec.radius = if spec.summon_gate { 14.0 } else { 7.0 };
+            spec.position.y = spec.position.y.clamp(spec.radius, ARENA_H * 0.45);
+            spec.hit_points = if spec.summon_gate { 45.0 } else { 8.0 };
+            spec.shield = 0.0;
+            spec.velocity = Vec2::new(offset * 0.5, profile.projectile_speed);
+            spec.split_level = self.viruses.split_level[index];
+            spec.lifespan_ticks = if profile.kind == AbilityKind::LarvaHatch {
+                Some(360)
+            } else {
+                Some(900)
+            };
+            let Some(parent) = self.viruses.slots.id_at(index) else {
+                break;
+            };
+            let _ = self.spawn_virus_child(spec, parent);
+        }
+    }
+
+    fn spawn_portal_guard(&mut self, portal_index: usize) {
+        let Some(parent) = self.viruses.summon_parent[portal_index]
+            .filter(|parent| self.viruses.slots.contains(*parent))
+        else {
+            return;
+        };
+        let parent_rank = self.viruses.rank[parent.index()];
+        let position = self.viruses.current[portal_index];
+        let mut guard = VirusSpec::normal(VirusId::Fast, position);
+        guard.rank = if parent_rank == EnemyRank::Boss {
+            EnemyRank::MiniBoss
+        } else {
+            EnemyRank::Elite
+        };
+        guard.radius = 18.0;
+        guard.hit_points = if guard.rank == EnemyRank::MiniBoss {
+            75.0
+        } else {
+            35.0
+        };
+        guard.velocity = Vec2::new(0.0, 180.0);
+        guard.lifespan_ticks = Some(900);
+        let _ = self.spawn_virus_child(guard, self.viruses.slots.id_at(portal_index).unwrap());
+        self.fx.push(FxKind::VirusAbility, position, 48.0, 20);
+    }
+
+    fn nearest_ship_position(&self, origin: Vec2) -> Vec2 {
+        let mut target = Vec2::new(ARENA_W * 0.5, ARENA_H * 0.8);
+        let mut distance = f32::INFINITY;
+        for &slot in self.ships.slots.indices() {
+            let ship = self.ships.current[usize::from(slot)];
+            let candidate = (ship - origin).length_squared();
+            if candidate < distance {
+                distance = candidate;
+                target = ship;
+            }
+        }
+        target
+    }
+
+    fn nearest_ship_velocity(&self, origin: Vec2) -> Vec2 {
+        let mut target = Vec2::ZERO;
+        let mut distance = f32::INFINITY;
+        for &slot in self.ships.slots.indices() {
+            let index = usize::from(slot);
+            let candidate = (self.ships.current[index] - origin).length_squared();
+            if candidate < distance {
+                distance = candidate;
+                target = self.ships.velocity[index];
+            }
+        }
+        target
+    }
+
+    fn fire_virus_pattern(&mut self, index: usize, profile: VirusAbilityProfile) {
+        const RADIAL: [Vec2; 8] = [
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.707_106_77, 0.707_106_77),
+            Vec2::new(0.0, 1.0),
+            Vec2::new(-0.707_106_77, 0.707_106_77),
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(-0.707_106_77, -0.707_106_77),
+            Vec2::new(0.0, -1.0),
+            Vec2::new(0.707_106_77, -0.707_106_77),
+        ];
+        let position = self.viruses.current[index];
+        let target = self.nearest_ship_position(position);
+        let mut aimed = (target - position).normalized();
+        let ability = self.viruses.ability[index];
+        let active_elapsed = profile.active_ticks.saturating_sub(ability.timer_ticks);
+        let reverse_arc = profile.kind == AbilityKind::TwinArc
+            && (active_elapsed / profile.pulse_interval_ticks.max(1)) % 2 == 1;
+        if profile.kind == AbilityKind::PredictiveVolley {
+            aimed =
+                ((target + self.nearest_ship_velocity(position) * 0.45) - position).normalized();
+        }
+        let count = if profile.kind == AbilityKind::TwinArc {
+            profile.projectile_count.min(4)
+        } else {
+            profile.projectile_count.min(16)
+        };
+        for projectile_index in 0..count {
+            let direction = match profile.pattern {
+                ProjectilePattern::Aimed | ProjectilePattern::Beam => aimed,
+                ProjectilePattern::Fan | ProjectilePattern::DelayedArc => {
+                    let spread = f32::from(projectile_index) - f32::from(count - 1) * 0.5;
+                    let handedness = if reverse_arc { -1.0 } else { 1.0 };
+                    (aimed + Vec2::new(-aimed.y, aimed.x) * (spread * 0.22 * handedness))
+                        .normalized()
+                }
+                ProjectilePattern::Radial | ProjectilePattern::Spiral => {
+                    let shift = if profile.pattern == ProjectilePattern::Spiral {
+                        (self.viruses.ability[index].cycles as usize
+                            + usize::from(projectile_index))
+                            % RADIAL.len()
+                    } else {
+                        (self.game_rng.next_u32() as usize + usize::from(projectile_index))
+                            % RADIAL.len()
+                    };
+                    RADIAL[shift]
+                }
+                ProjectilePattern::Cross => match projectile_index % 4 {
+                    0 => Vec2::new(1.0, 0.0),
+                    1 => Vec2::new(0.0, 1.0),
+                    2 => Vec2::new(-1.0, 0.0),
+                    _ => Vec2::new(0.0, -1.0),
+                },
+            };
+            let _ = self.enemy_orbs.spawn(
+                EnemyOrbSpec {
+                    position,
+                    velocity: direction * profile.projectile_speed.max(180.0),
+                    radius: if profile.pattern == ProjectilePattern::Beam {
+                        6.0
+                    } else {
+                        4.0
+                    },
+                    lifespan: Some(600),
+                    damage: profile.damage,
+                },
+                self.tick,
+            );
+        }
+    }
+
+    fn queue_virus_death_effect(&mut self, index: usize, owner_slot: u8) {
+        let species = self.viruses.kind[index].expect("live virus has a species");
+        if self.viruses.summon_parent[index].is_some() {
+            return;
+        }
+        let infected = self.viruses.infected[index]
+            && self.viruses.split_level[index] < 4
+            && self.viruses.ability[index].offspring_count < 2;
+        let death_armed = self.viruses.ability[index].death_armed
+            && self.viruses.split_level[index] < 4
+            && self.viruses.ability[index].offspring_count < 2;
+        let kind = if species == VirusId::Explode {
+            Some(DeathSpellKind::Explosion)
+        } else if species == VirusId::Mid {
+            Some(DeathSpellKind::Implosion)
+        } else if death_armed || infected || species == VirusId::Split {
+            Some(DeathSpellKind::Infection)
+        } else {
+            None
+        };
+        let Some(kind) = kind else { return };
+        let profile = *profile_for(species);
+        let Some(slot) = self.death_spells.iter().position(Option::is_none) else {
+            return;
+        };
+        let ticks_left = match kind {
+            DeathSpellKind::Explosion => 54,
+            DeathSpellKind::Infection => profile.telegraph_ticks,
+            DeathSpellKind::Implosion => 24,
+        };
+        let radius = if kind == DeathSpellKind::Explosion {
+            match self.viruses.rank[index] {
+                EnemyRank::Normal => profile.radius * 0.4,
+                EnemyRank::Elite => profile.radius * 0.6,
+                EnemyRank::MiniBoss => profile.radius * 0.8,
+                EnemyRank::Boss => profile.radius.min(210.0),
+            }
+        } else {
+            profile.radius
+        };
+        let spell = DeathSpell {
+            kind,
+            position: self.viruses.current[index],
+            ticks_left,
+            radius,
+            damage: profile.damage,
+            split_level: self.viruses.split_level[index],
+            offspring_count: 2_u8
+                .saturating_sub(self.viruses.ability[index].offspring_count)
+                .min(2),
+            owner_slot,
+        };
+        self.death_spells[slot] = Some(spell);
+        self.fx.push(
+            FxKind::VirusDeath,
+            spell.position,
+            spell.radius,
+            species_index(species) as u8,
+        );
+    }
+
+    fn resolve_death_spells(&mut self) {
+        for slot in 0..MAX_DEATH_SPELLS {
+            let Some(mut spell) = self.death_spells[slot] else {
+                continue;
+            };
+            if spell.ticks_left > 0 {
+                spell.ticks_left -= 1;
+                if spell.ticks_left > 0 {
+                    self.death_spells[slot] = Some(spell);
+                    self.fx.push(
+                        FxKind::VirusWarning,
+                        spell.position,
+                        spell.radius,
+                        spell.kind as u8,
+                    );
+                    continue;
+                }
+            }
+            self.death_spells[slot] = None;
+            match spell.kind {
+                DeathSpellKind::Explosion => self.resolve_explosion(spell),
+                DeathSpellKind::Infection => self.resolve_infected_split(spell),
+                DeathSpellKind::Implosion => self.resolve_implosion(spell),
+            }
+        }
+    }
+
+    fn resolve_implosion(&mut self, spell: DeathSpell) {
+        let radius_squared = f64::from(spell.radius).powi(2);
+        for &slot in self.viruses.slots.indices() {
+            let index = usize::from(slot);
+            let delta = spell.position - self.viruses.current[index];
+            if f64::from(delta.x).powi(2) + f64::from(delta.y).powi(2) <= radius_squared {
+                self.viruses.velocity[index] =
+                    (self.viruses.velocity[index] + delta.normalized() * 180.0).clamp_length(420.0);
+            }
+        }
+        self.fx.push(
+            FxKind::VirusAbility,
+            spell.position,
+            spell.radius,
+            species_index(VirusId::Mid) as u8,
+        );
+    }
+
+    fn try_capture_death_spell(&mut self, source: usize, ship: usize, input: &FrameInput) -> bool {
+        if !input.pilots.get(ship).is_some_and(|pilot| pilot.overdrive)
+            || self.ship_combat[ship].overdrive().charge_basis_points() < 8_000
+        {
+            return false;
+        }
+        let target = self.viruses.current[source];
+        let capture = self.death_spells.iter().position(|spell| {
+            spell.is_some_and(|spell| (spell.position - target).length() <= spell.radius)
+        });
+        let Some(slot) = capture else { return false };
+        self.death_spells[slot] = None;
+        self.ship_combat[ship].overdrive_mut().charge(2_000);
+        self.fx.push(FxKind::Overdrive, target, 0.2, ship as u8);
+        true
+    }
+
+    fn resolve_explosion(&mut self, spell: DeathSpell) {
+        let radius_squared = f64::from(spell.radius).powi(2);
+        for ship_slot in 0..MAX_SHIPS {
+            let Some(ship_id) = self.ships.slots.id_at(ship_slot) else {
+                continue;
+            };
+            if (self.ships.current[ship_slot] - spell.position).length_squared() as f64
+                > radius_squared
+            {
+                continue;
+            }
+            let ship = ship_id.index();
+            if self.ships.shield[ship] > 0.0 {
+                self.ships.shield[ship] = (self.ships.shield[ship] - 1.0).max(0.0);
+            } else {
+                self.ships.lives[ship] = self.ships.lives[ship].saturating_sub(1);
+                self.ships.hit_points[ship] = self.ships.max_hit_points[ship];
+                if self.ships.lives[ship] == 0 {
+                    self.ships.slots.remove(ship_id);
+                } else {
+                    self.ships.invincible_ticks[ship] = SHIP_INVINCIBLE_TICKS;
+                }
+            }
+            self.fx.push(
+                FxKind::ShipHit,
+                self.ships.current[ship],
+                1.0,
+                ship_id.index as u8,
+            );
+        }
+        let damage = DamagePacket::new(spell.damage, DamageKind::Kinetic);
+        let mut ordinal = 0;
+        while ordinal < self.viruses.slots.len() {
+            let index = usize::from(self.viruses.slots.indices()[ordinal]);
+            if (self.viruses.current[index] - spell.position).length_squared() as f64
+                > radius_squared
+            {
+                ordinal += 1;
+                continue;
+            }
+            let outcome = self.viruses.apply_hit(index, damage, self.tick);
+            self.emit_damage_events(self.viruses.current[index], outcome);
+            if outcome.killed {
+                let id = self
+                    .viruses
+                    .slots
+                    .id_at(index)
+                    .expect("live explosion target");
+                self.queue_virus_death_effect(index, spell.owner_slot);
+                self.remove_virus(id);
+                self.eliminations = self.eliminations.saturating_add(1);
+            } else {
+                ordinal += 1;
+            }
+        }
+        if self
+            .ships
+            .slots
+            .id_at(usize::from(spell.owner_slot))
+            .is_some()
+        {
+            self.ship_combat[usize::from(spell.owner_slot)].record_kill(self.tick);
+        }
+        self.fx
+            .push(FxKind::Destruction, spell.position, spell.radius, 10);
+    }
+
+    fn resolve_infected_split(&mut self, spell: DeathSpell) {
+        if spell.split_level >= 4 {
+            return;
+        }
+        let count = spell.offspring_count.min(2);
+        for child in 0..count {
+            let direction = if child == 0 { -1.0 } else { 1.0 };
+            let mut spec = VirusSpec::normal(
+                VirusId::Split,
+                Vec2::new(
+                    (spell.position.x + direction * 12.0).clamp(1.0, ARENA_W - 1.0),
+                    (spell.position.y + 10.0).clamp(1.0, ARENA_H * 0.45),
+                ),
+            );
+            spec.rank = EnemyRank::Normal;
+            spec.radius = 8.0;
+            spec.hit_points = 6.0;
+            spec.split_level = spell.split_level + 1;
+            spec.lifespan_ticks = Some(360);
+            if self.spawn_virus(spec).is_ok() {
+                self.fx.push(FxKind::VirusAbility, spell.position, 1.0, 19);
+            }
+        }
     }
 
     fn emit_main_fire(&mut self, input: &FrameInput) {
@@ -236,7 +1612,13 @@ impl SimWorld {
     }
 
     fn activate_overdrives(&mut self, input: &FrameInput) {
+        let mut ships = [u16::MAX; MAX_SHIPS];
+        let mut ship_count = 0;
         for &slot in self.ships.slots.indices() {
+            ships[ship_count] = slot;
+            ship_count += 1;
+        }
+        for slot in ships.into_iter().take(ship_count) {
             let index = usize::from(slot);
             if input.pilots[index].overdrive
                 && self.ship_combat[index]
@@ -244,6 +1626,7 @@ impl SimWorld {
                     .try_activate(self.tick)
                     .is_some()
             {
+                self.clear_overdrive_dangers(index);
                 self.fx.push(
                     FxKind::Overdrive,
                     self.ships.current[index],
@@ -254,18 +1637,35 @@ impl SimWorld {
         }
     }
 
-    fn rebuild_virus_grid(&mut self) {
-        let pool = &self.viruses;
-        self.max_virus_radius = 0.0;
-        let entities = pool.slots.indices().iter().copied().map(|slot| {
+    fn clear_overdrive_dangers(&mut self, ship_index: usize) {
+        let center = self.ships.current[ship_index];
+        let radius_squared = 180.0_f32 * 180.0;
+        let mut ordnance = [u16::MAX; MAX_ENEMY_ORBS];
+        let mut ordnance_count = 0;
+        for &slot in self.enemy_orbs.slots.indices() {
             let index = usize::from(slot);
-            let radius = pool.radius[index];
-            self.max_virus_radius = self.max_virus_radius.max(radius);
-            let bounds = swept_bounds(pool.previous[index], pool.current[index], radius);
-            (u32::from(slot), bounds)
-        });
-        let report = self.virus_grid.rebuild(entities);
-        debug_assert_eq!(report.rejected, 0);
+            if (self.enemy_orbs.current[index] - center).length_squared() <= radius_squared {
+                ordnance[ordnance_count] = slot;
+                ordnance_count += 1;
+            }
+        }
+        for slot in ordnance.into_iter().take(ordnance_count) {
+            if let Some(id) = self.enemy_orbs.slots.id_at(usize::from(slot)) {
+                self.enemy_orbs.slots.remove(id);
+            }
+        }
+
+        for slot in 0..MAX_DEATH_SPELLS {
+            let Some(active) = self.death_spells[slot] else {
+                continue;
+            };
+            if (active.position - center).length() <= 180.0 {
+                self.death_spells[slot] = None;
+                self.ship_combat[ship_index].overdrive_mut().charge(2_000);
+                self.fx
+                    .push(FxKind::Overdrive, active.position, 0.2, ship_index as u8);
+            }
+        }
     }
 
     fn tick_actor_statuses(&mut self) {
@@ -276,7 +1676,8 @@ impl SimWorld {
             self.emit_damage_events(self.viruses.current[index], outcome);
             if outcome.killed {
                 let id = self.viruses.slots.id_at(index).expect("live virus slot");
-                self.viruses.slots.remove(id);
+                self.queue_virus_death_effect(index, u8::MAX);
+                self.remove_virus(id);
                 self.eliminations = self.eliminations.saturating_add(1);
                 self.fx
                     .push(FxKind::Destruction, self.viruses.current[index], 1.0, 0);
@@ -340,16 +1741,39 @@ impl SimWorld {
 
             let mut contact_count = 0_u8;
             while contact_count < 8 {
-                let Some(target) = self.first_projectile_contact(bullet_index) else {
-                    break;
-                };
                 let bullet_id = self
                     .projectiles
                     .slots
                     .id_at(bullet_index)
                     .expect("live projectile slot");
                 let shot = self.projectiles.shots[bullet_index];
+                let virus_contact = self.first_projectile_contact(bullet_index);
+                let cloud_contact = self.first_spore_cloud_contact(bullet_index);
+                if let Some((cloud_time, cloud_slot)) = cloud_contact {
+                    if virus_contact.is_none_or(|(virus_time, _)| cloud_time <= virus_time) {
+                        if let Some(element) = shot.element.filter(|element| {
+                            matches!(
+                                element,
+                                Element::Thermal
+                                    | Element::Corrosive
+                                    | Element::Volt
+                                    | Element::Radiant
+                            )
+                        }) {
+                            self.burn_spore_cloud(cloud_slot, element, shot.owner);
+                        }
+                        self.projectiles.slots.remove(bullet_id);
+                        break;
+                    }
+                }
+                let Some((_, target)) = virus_contact else {
+                    break;
+                };
                 let outcome = self.apply_virus_damage(bullet_index, target);
+                if self.projectiles.shots[bullet_index].expires_at == Some(self.tick) {
+                    self.projectiles.slots.remove(bullet_id);
+                    break;
+                }
                 self.projectiles.shots[bullet_index]
                     .recent
                     .record(target, self.tick);
@@ -363,7 +1787,11 @@ impl SimWorld {
 
                 if outcome.killed {
                     let virus_position = self.viruses.current[target.index()];
-                    self.viruses.slots.remove(target);
+                    if let Some(Element::Corrosive | Element::Cryo) = shot.element {
+                        self.viruses.infected[target.index()] = false;
+                    }
+                    self.queue_virus_death_effect(target.index(), shot.owner);
+                    self.remove_virus(target);
                     self.eliminations = self.eliminations.saturating_add(1);
                     self.ship_combat[shot.owner as usize].record_hit(self.tick);
                     self.ship_combat[shot.owner as usize].record_kill(self.tick);
@@ -387,7 +1815,7 @@ impl SimWorld {
         }
     }
 
-    fn first_projectile_contact(&mut self, bullet_index: usize) -> Option<EntityId> {
+    fn first_projectile_contact(&mut self, bullet_index: usize) -> Option<(f32, EntityId)> {
         let shot = self.projectiles.shots[bullet_index];
         let radius = self.projectiles.radius[bullet_index];
         let recent = shot.recent;
@@ -405,6 +1833,11 @@ impl SimWorld {
                     return;
                 }
                 let index = id.index();
+                if viruses.kind[index] == Some(VirusId::Ghost)
+                    && viruses.ability[index].phase == AbilityPhaseState::Active
+                {
+                    return;
+                }
                 let start_time = leg.time_start;
                 let end_time = leg.time_end;
                 let target_start = viruses.previous[index].lerp(viruses.current[index], start_time);
@@ -421,11 +1854,40 @@ impl SimWorld {
                     collision = Some((global_time, id));
                 }
             });
-            if let Some((_, target)) = collision {
-                return Some(target);
+            if collision.is_some() {
+                return collision;
             }
         }
-        collision.map(|(_, target)| target)
+        collision
+    }
+
+    fn first_spore_cloud_contact(&self, bullet_index: usize) -> Option<(f32, usize)> {
+        if self.active_spore_clouds == 0 {
+            return None;
+        }
+        let radius = self.projectiles.radius[bullet_index];
+        let traces = self.projectiles.traces[bullet_index].legs();
+        let mut collision: Option<(f32, usize)> = None;
+        for leg in traces {
+            for (cloud_slot, cloud) in self.spore_clouds.iter().enumerate() {
+                let Some(cloud) = cloud else { continue };
+                let relative_start = leg.start - cloud.view.position;
+                let relative_end = leg.end - cloud.view.position;
+                let Some(time) =
+                    circle_contact_time(relative_start, relative_end, radius + cloud.view.radius)
+                else {
+                    continue;
+                };
+                let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
+                if collision.is_none_or(|(nearest, _)| global_time < nearest) {
+                    collision = Some((global_time, cloud_slot));
+                }
+            }
+            if let Some(hit) = collision {
+                return Some(hit);
+            }
+        }
+        collision
     }
 
     fn apply_virus_damage(
@@ -435,9 +1897,121 @@ impl SimWorld {
     ) -> starsweep_combat::DamageOutcome {
         let index = target.index();
         let shot = self.projectiles.shots[bullet_index];
-        let mut packet = DamagePacket::new(shot.damage, DamageKind::MainWeapon)
+        let mut damage = shot.damage * f64::from(self.viruses.damage_multiplier[index]);
+        if self.viruses.ability[index].vulnerable_until_tick > self.tick {
+            damage *= if self.viruses.kind[index] == Some(VirusId::Charger) {
+                1.30
+            } else {
+                1.25
+            };
+        }
+        if self.viruses.kind[index] == Some(VirusId::Slow)
+            && self.viruses.ability[index].phase == AbilityPhaseState::Active
+            && (shot.damage >= 18.0 || shot.element == Some(Element::Radiant))
+        {
+            self.shorten_gravity_well(index, *profile_for(VirusId::Slow));
+        }
+
+        if self.viruses.kind[index] == Some(VirusId::Reflector)
+            && self.viruses.ability[index].vulnerable_until_tick <= self.tick
+            && !shot.armor_piercing
+            && !matches!(shot.element, Some(Element::Corrosive | Element::Volt))
+        {
+            let offset = self.projectiles.current[bullet_index] - self.viruses.current[index];
+            let axis_index = ((self.tick / 60) as usize + 4) % SHIELD_ARC_DIRECTIONS.len();
+            let covered_by_prism =
+                offset.normalized().dot(SHIELD_ARC_DIRECTIONS[axis_index]) >= 0.642_787_6;
+            if covered_by_prism {
+                let heat = self.viruses.ability[index].charges.saturating_add(1);
+                self.viruses.ability[index].charges = heat;
+                let incoming_direction = (self.projectiles.velocity[bullet_index]).normalized();
+                let projectile_speed = self.projectiles.velocity[bullet_index].length();
+                let reflection = -incoming_direction;
+                let reflected = EnemyOrbSpec {
+                    position: self.projectiles.current[bullet_index],
+                    velocity: reflection * projectile_speed.min(420.0),
+                    radius: 4.0,
+                    lifespan: Some(360),
+                    damage: shot.damage.min(30.0),
+                };
+                let _ = self.enemy_orbs.spawn(reflected, self.tick);
+                self.projectiles.shots[bullet_index].expires_at = Some(self.tick);
+                if heat >= 6 {
+                    self.viruses.ability[index].charges = 0;
+                    self.viruses.ability[index].vulnerable_until_tick =
+                        self.tick.saturating_add(180);
+                    self.fx
+                        .push(FxKind::Vulnerability, self.viruses.current[index], 3.0, 12);
+                }
+                return starsweep_combat::DamageOutcome::default();
+            }
+        }
+
+        if self.viruses.kind[index] == Some(VirusId::Shield) && self.viruses.shield[index] > 0.0 {
+            let offset = self.projectiles.current[bullet_index] - self.viruses.current[index];
+            let axis_index = ((self.tick / 45) as usize + 4) % SHIELD_ARC_DIRECTIONS.len();
+            let weak_gap =
+                offset.normalized().dot(SHIELD_ARC_DIRECTIONS[axis_index]) >= 0.707_106_77;
+            if weak_gap || matches!(shot.element, Some(Element::Corrosive | Element::Volt)) {
+                damage *= 2.5;
+            } else {
+                damage *= 0.25;
+            }
+        }
+
+        if self.viruses.kind[index] == Some(VirusId::Frost)
+            && matches!(shot.element, Some(Element::Thermal | Element::Radiant))
+        {
+            self.viruses.frozen_ticks[index] = 0;
+            self.viruses.ability[index].vulnerable_until_tick = self.tick.saturating_add(60);
+            let radius_squared = f64::from(profile_for(VirusId::Frost).radius).powi(2);
+            for &slot in self.ships.slots.indices() {
+                let ship = usize::from(slot);
+                if (self.ships.current[ship] - self.viruses.current[index]).length_squared() as f64
+                    <= radius_squared
+                {
+                    self.ships.frozen_ticks[ship] = 0;
+                    self.ships.slow_ticks[ship] = 0;
+                }
+            }
+        }
+        if (self.viruses.infected[index] || self.viruses.ability[index].death_armed)
+            && (matches!(shot.element, Some(Element::Corrosive | Element::Cryo))
+                || shot.damage >= self.viruses.hit_points[index] * 0.8)
+        {
+            self.viruses.infected[index] = false;
+            self.viruses.ability[index].death_armed = false;
+            self.viruses.ability[index].death_armed = false;
+            self.fx
+                .push(FxKind::Vulnerability, self.viruses.current[index], 1.0, 19);
+        }
+        if self.viruses.kind[index] == Some(VirusId::Spore)
+            && self.viruses.ability[index].phase == AbilityPhaseState::Active
+            && matches!(
+                shot.element,
+                Some(Element::Thermal | Element::Corrosive | Element::Volt | Element::Radiant)
+            )
+        {
+            self.viruses.ability[index].phase = AbilityPhaseState::Recovery;
+            self.viruses.ability[index].timer_ticks = 1;
+            self.fx.push(
+                FxKind::Destruction,
+                self.viruses.current[index],
+                self.viruses.radius[index],
+                6,
+            );
+        }
+
+        let mut packet = DamagePacket::new(damage, DamageKind::MainWeapon)
             .with_stagger(shot.damage)
             .with_armor_piercing(shot.armor_piercing);
+        let absorbed_by_over_shield = damage.min(self.viruses.over_shield[index]);
+        self.viruses.over_shield[index] -= absorbed_by_over_shield;
+        if absorbed_by_over_shield > 0.0 {
+            packet = DamagePacket::new(damage - absorbed_by_over_shield, DamageKind::MainWeapon)
+                .with_stagger(shot.damage)
+                .with_armor_piercing(shot.armor_piercing);
+        }
         if let Some(element) = shot.element {
             packet = packet.with_status(StatusApplication::default_for(element));
         }
@@ -512,7 +2086,8 @@ impl SimWorld {
                         .id_at(index)
                         .expect("live reaction target");
                     let position = self.viruses.current[index];
-                    self.viruses.slots.remove(id);
+                    self.queue_virus_death_effect(index, owner as u8);
+                    self.remove_virus(id);
                     self.eliminations = self.eliminations.saturating_add(1);
                     if self.ships.slots.id_at(owner).is_some() {
                         self.ship_combat[owner].record_kill(self.tick);
@@ -525,7 +2100,29 @@ impl SimWorld {
         }
     }
 
-    fn resolve_orb_interactions(&mut self) {
+    fn rebuild_virus_grid(&mut self) {
+        self.max_virus_radius = 0.0;
+        let mut maximum_radius = 0.0_f32;
+        let viruses = &self.viruses;
+        let entries = viruses.slots.indices().iter().copied().map(|slot| {
+            let index = usize::from(slot);
+            let radius = viruses.radius[index];
+            maximum_radius = maximum_radius.max(radius);
+            let half_extent = Vec2::splat(radius);
+            (
+                u32::from(slot),
+                starsweep_grid::Aabb::new(
+                    viruses.current[index] - half_extent,
+                    viruses.current[index] + half_extent,
+                ),
+            )
+        });
+        let report = self.virus_grid.rebuild(entries);
+        self.max_virus_radius = maximum_radius;
+        debug_assert_eq!(report.rejected, 0);
+    }
+
+    fn resolve_orb_interactions(&mut self, input: &FrameInput) {
         let mut ordinal = 0;
         while ordinal < self.enemy_orbs.slots.len() {
             let orb_index = usize::from(self.enemy_orbs.slots.indices()[ordinal]);
@@ -582,6 +2179,27 @@ impl SimWorld {
             if let Some(id) = hit_ship {
                 let ship_index = id.index();
                 let damage = self.enemy_orbs.damage[orb_index];
+                let mut cleared = false;
+                let mut danger_id = ordinal;
+                while danger_id < self.viruses.slots.len() {
+                    let virus_index = usize::from(self.viruses.slots.indices()[danger_id]);
+                    if self.viruses.kind[virus_index] == Some(VirusId::Explode)
+                        && self.try_capture_death_spell(virus_index, ship_index, input)
+                    {
+                        cleared = true;
+                        break;
+                    }
+                    danger_id += 1;
+                }
+                if cleared {
+                    self.enemy_orbs.slots.remove(
+                        self.enemy_orbs
+                            .slots
+                            .id_at(orb_index)
+                            .expect("captured projectile slot remains alive"),
+                    );
+                    continue;
+                }
                 let outcome = self.ships.apply_hit(
                     ship_index,
                     DamagePacket::new(damage, DamageKind::Kinetic),
@@ -639,10 +2257,321 @@ mod tests {
     use starsweep_combat::Element;
     use starsweep_content::VirusId;
 
-    use super::{SimWorld, TickResult};
+    use super::{profile_for, species_index, AbilityPhaseState, SimWorld, TickResult};
     use crate::{
-        EnemyOrbSpec, FrameInput, MoveIntent, PilotInput, ProjectileSpec, ShipSpec, Vec2, VirusSpec,
+        EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput, ProjectileSpec, ShipSpec,
+        Vec2, VirusSpec,
     };
+
+    #[test]
+    fn every_non_death_virus_state_machine_enters_a_telegraphed_run_state() {
+        for species in VirusId::ALL.iter().copied() {
+            let profile = profile_for(species);
+            if profile.trigger == crate::virus_behavior::AbilityTrigger::Never {
+                continue;
+            }
+            let mut world = SimWorld::with_fx(species_index(species) as u32 + 300, false);
+            world
+                .spawn_ship(ShipSpec {
+                    position: Vec2::new(225.0, 350.0),
+                    main_rate: 1,
+                    ..ShipSpec::default()
+                })
+                .unwrap();
+            let virus = world
+                .spawn_virus(VirusSpec::normal(species, Vec2::new(225.0, 300.0)))
+                .unwrap();
+            if profile.trigger == crate::virus_behavior::AbilityTrigger::BelowHalfHealth {
+                world.viruses.hit_points[virus.index()] *= 0.4;
+            }
+            world.step(FrameInput {
+                pilots: [PilotInput {
+                    fire: false,
+                    ..PilotInput::default()
+                }; crate::MAX_SHIPS],
+                paused: false,
+            });
+            assert_eq!(
+                world.viruses.ability[virus.index()].phase,
+                AbilityPhaseState::Telegraph,
+                "{} failed to enter its telegraphed ability",
+                species.as_str()
+            );
+            assert!(world.viruses.ability[virus.index()].timer_ticks > 0);
+        }
+    }
+
+    #[test]
+    fn normal_cluster_kill_immediately_breaks_its_allies_resonance_boost() {
+        let mut world = SimWorld::with_fx(300, false);
+        let center = world
+            .spawn_virus(VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 200.0)))
+            .unwrap();
+        let ally = world
+            .spawn_virus(VirusSpec {
+                velocity: Vec2::new(30.0, 0.0),
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(290.0, 200.0))
+            })
+            .unwrap();
+        world.viruses.ability[ally.index()].phase = AbilityPhaseState::Cooldown;
+        world.viruses.ability[ally.index()].timer_ticks = 100;
+        let idle = FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..20 {
+            world.step(idle);
+        }
+        assert_eq!(
+            world.viruses.ability[ally.index()].resonance_source,
+            Some(center)
+        );
+        assert!((world.viruses.damage_multiplier[ally.index()] - 1.12).abs() < 0.001);
+        assert!((world.viruses.velocity[ally.index()].x - 33.6).abs() < 0.01);
+
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(center).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 100.0,
+                hit_limit: Some(1),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(idle);
+        assert!(world.virus(center).is_none());
+        assert_eq!(world.viruses.ability[ally.index()].resonance_source, None);
+        assert_eq!(world.viruses.damage_multiplier[ally.index()], 1.0);
+        assert_eq!(world.viruses.velocity[ally.index()], Vec2::new(30.0, 0.0));
+    }
+
+    #[test]
+    fn tadpole_hatch_spawns_four_six_second_homing_larvae_with_a_live_parent_cap() {
+        let mut world = SimWorld::with_fx(301, false);
+        world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 350.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let mother = world
+            .spawn_virus(VirusSpec::normal(VirusId::Tadpole, Vec2::new(225.0, 300.0)))
+            .unwrap();
+        let idle = FrameInput {
+            pilots: [PilotInput {
+                fire: false,
+                ..PilotInput::default()
+            }; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..34 {
+            world.step(idle);
+        }
+        let larvae: Vec<_> = world
+            .viruses
+            .slots
+            .indices()
+            .iter()
+            .copied()
+            .filter(|slot| usize::from(*slot) != mother.index())
+            .map(usize::from)
+            .collect();
+        assert_eq!(larvae.len(), 4);
+        assert_eq!(world.viruses.ability[mother.index()].offspring_count, 4);
+        for larva in larvae {
+            assert_eq!(world.viruses.kind[larva], Some(VirusId::Tadpole));
+            assert_eq!(world.viruses.expires_at[larva], Some(31 + 360));
+            assert!(world.viruses.velocity[larva].length() <= 210.0);
+            assert!(world.viruses.velocity[larva].y > 0.0);
+            assert_eq!(world.viruses.summon_parent[larva], Some(mother));
+        }
+    }
+
+    #[test]
+    fn vampire_siphon_transfers_health_and_caps_overflow_at_sixty_percent() {
+        let mut world = SimWorld::with_fx(302, false);
+        let vampire = world
+            .spawn_virus(VirusSpec {
+                kind: VirusId::Vampire,
+                position: Vec2::new(225.0, 180.0),
+                ..VirusSpec::normal(VirusId::Vampire, Vec2::new(225.0, 180.0))
+            })
+            .unwrap();
+        let donor = world
+            .spawn_virus(VirusSpec {
+                hit_points: 20.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 200.0))
+            })
+            .unwrap();
+        for _ in 0..32 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        assert!(world.virus(donor).unwrap().hit_points < 20.0);
+        assert!(world.virus(vampire).unwrap().over_shield > 0.0);
+        assert!(world.virus(vampire).unwrap().over_shield <= 60.0);
+    }
+
+    #[test]
+    fn devourer_keeps_strict_next_rank_consumption_and_the_132px_boss_cap() {
+        let mut world = SimWorld::with_fx(303, false);
+        world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(245.0, 175.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let devourer = world
+            .spawn_virus(VirusSpec {
+                rank: EnemyRank::Boss,
+                split_level: 0,
+                position: Vec2::new(225.0, 160.0),
+                radius: 132.0,
+                hit_points: 500.0,
+                ..VirusSpec::normal(VirusId::Devourer, Vec2::new(225.0, 160.0))
+            })
+            .unwrap();
+        let weaker = world
+            .spawn_virus(VirusSpec {
+                rank: EnemyRank::MiniBoss,
+                position: Vec2::new(240.0, 160.0),
+                hit_points: 100.0,
+                ..VirusSpec::normal(VirusId::Fast, Vec2::new(240.0, 160.0))
+            })
+            .unwrap();
+        let peer = world
+            .spawn_virus(VirusSpec {
+                rank: EnemyRank::Boss,
+                position: Vec2::new(235.0, 180.0),
+                hit_points: 100.0,
+                ..VirusSpec::normal(VirusId::Fast, Vec2::new(235.0, 180.0))
+            })
+            .unwrap();
+        for _ in 0..36 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        assert!(world.virus(weaker).is_none());
+        assert!(world.virus(peer).is_some());
+        assert!(world.virus(devourer).unwrap().radius <= 132.0);
+        assert!(world.virus(devourer).unwrap().max_hit_points > 500.0);
+    }
+
+    #[test]
+    fn explode_death_warning_hits_once_after_a_fixed_nine_hundred_milliseconds() {
+        let mut world = SimWorld::with_fx(304, false);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(200.0, 260.0),
+                main_rate: 1,
+                max_shield: 50.0,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let exploder = world
+            .spawn_virus(VirusSpec::normal(VirusId::Explode, Vec2::new(200.0, 290.0)))
+            .unwrap();
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(200.0, 290.0),
+                velocity: Vec2::ZERO,
+                damage: 40.0,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert!(world.virus(exploder).is_none());
+        assert_eq!(world.ship(ship).unwrap().shield, 50.0);
+        assert_eq!(world.ship(ship).unwrap().lives, 3);
+        assert_eq!(world.death_spells.iter().flatten().count(), 1);
+        for _ in 0..53 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        assert_eq!(world.ship(ship).unwrap().lives, 3);
+        world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert_eq!(world.ship(ship).unwrap().lives, 3);
+        assert_eq!(world.ship(ship).unwrap().shield, 49.0);
+    }
+
+    #[test]
+    fn split_death_spell_warns_then_creates_only_next_level_offspring() {
+        let mut world = SimWorld::with_fx(305, false);
+        let split = world
+            .spawn_virus(VirusSpec::normal(VirusId::Split, Vec2::new(200.0, 200.0)))
+            .unwrap();
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(200.0, 200.0),
+                velocity: Vec2::ZERO,
+                damage: 40.0,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert!(world.virus(split).is_none());
+        for _ in 0..31 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        let offspring: Vec<_> = world
+            .viruses
+            .slots
+            .indices()
+            .iter()
+            .map(|slot| usize::from(*slot))
+            .collect();
+        assert_eq!(offspring.len(), 2);
+        assert!(offspring
+            .iter()
+            .all(|child| world.viruses.split_level[*child] == 1));
+        assert!(offspring
+            .iter()
+            .all(|child| world.viruses.expires_at[*child].is_some()));
+    }
+
+    #[test]
+    fn split_active_pulse_marks_nearby_units_and_exposes_the_warning_flag() {
+        let mut world = SimWorld::with_fx(306, true);
+        let _split = world
+            .spawn_virus(VirusSpec::normal(VirusId::Split, Vec2::new(200.0, 200.0)))
+            .unwrap();
+        let target = world
+            .spawn_virus(VirusSpec::normal(VirusId::Normal, Vec2::new(250.0, 200.0)))
+            .unwrap();
+        let idle = FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..32 {
+            world.step(idle);
+        }
+        let view = world.virus(target).unwrap();
+        assert!(view.infected);
+        assert!(world
+            .fx_events()
+            .iter()
+            .any(|event| event.kind == crate::FxKind::VirusWarning));
+    }
 
     #[test]
     fn new_world_starts_at_virtual_tick_zero_and_has_no_entities() {
@@ -903,7 +2832,7 @@ mod tests {
                 hit_points: 100.0,
                 shield: 20.0,
                 armor: 0.5,
-                ..VirusSpec::normal(VirusId::Shield, Vec2::new(90.0, 75.0))
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(90.0, 75.0))
             })
             .unwrap();
         world
@@ -934,7 +2863,7 @@ mod tests {
                 hit_points: 100.0,
                 shield: 20.0,
                 armor: 0.95,
-                ..VirusSpec::normal(VirusId::Shield, Vec2::new(90.0, 75.0))
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(90.0, 75.0))
             })
             .unwrap();
         world
@@ -1185,7 +3114,7 @@ mod tests {
         let total_ns: u128 = elapsed_ns.iter().sum();
         let mean_ns = total_ns / elapsed_ns.len() as u128;
         let p99_ns = elapsed_ns[elapsed_ns.len() * 99 / 100];
-        eprintln!("512 viruses + 4,096 projectiles + 1,024 enemy orbs + 10 ships: mean {mean_ns} ns/tick, p99 {p99_ns} ns/tick");
+        println!("512 viruses + 4,096 projectiles + 1,024 enemy orbs + 10 ships: mean {mean_ns} ns/tick, p99 {p99_ns} ns/tick");
         #[cfg(not(debug_assertions))]
         assert!(
             mean_ns < 1_000_000,
@@ -1572,6 +3501,918 @@ mod tests {
         });
         assert_eq!(world.virus(boss).unwrap().hit_points, 73.5);
         assert_eq!(world.virus(boss).unwrap().break_ticks, 209);
+    }
+
+    #[test]
+    fn spore_ability_runs_for_regular_viruses_and_its_cloud_slow_is_visible_and_repeatable() {
+        let mut world = SimWorld::with_fx(7, true);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 230.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let spore = world
+            .spawn_virus(VirusSpec::normal(VirusId::Spore, Vec2::new(225.0, 330.0)))
+            .unwrap();
+        world.step(FrameInput::default());
+        assert_eq!(
+            world.viruses.ability[spore.index()].phase,
+            AbilityPhaseState::Telegraph
+        );
+        let mut saw_warning = world
+            .fx_events()
+            .iter()
+            .any(|event| event.kind == crate::FxKind::VirusWarning);
+        let mut saw_field = false;
+        let mut saw_slowed = false;
+        let idle = FrameInput {
+            pilots: [PilotInput {
+                fire: false,
+                ..PilotInput::default()
+            }; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..200 {
+            world.step(idle);
+            saw_warning |= world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::VirusWarning);
+            saw_field |= world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::VirusAbility);
+            saw_slowed |= world.ships.slow_ticks[ship.index()] > 0;
+        }
+        assert!(saw_warning);
+        assert!(saw_field);
+        assert!(world.enemy_orbs.slots.len() >= 3);
+        assert!(saw_slowed);
+        assert_ne!(
+            world.viruses.ability[spore.index()].phase,
+            AbilityPhaseState::Idle
+        );
+    }
+
+    #[test]
+    fn spore_cloud_blocks_plain_rounds_and_special_elements_burn_the_cloud() {
+        let mut world = SimWorld::with_fx(17, true);
+        let mut idle = FrameInput::default();
+        idle.pilots[0].fire = false;
+        world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 230.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        world
+            .spawn_virus(VirusSpec::normal(VirusId::Spore, Vec2::new(225.0, 330.0)))
+            .unwrap();
+        let target = world
+            .spawn_virus(VirusSpec {
+                hit_points: 200.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 340.0))
+            })
+            .unwrap();
+        for _ in 0..30 {
+            world.step(idle);
+        }
+        assert_eq!(world.spore_clouds().count(), 3);
+
+        let plain_id = world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(225.0, 330.0),
+                velocity: Vec2::ZERO,
+                lifespan: None,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.projectiles.step();
+        assert!(world.first_spore_cloud_contact(plain_id.index()).is_some());
+        world.resolve_projectile_hits();
+        assert_eq!(world.result(false).live_projectiles, 0);
+        assert_eq!(world.spore_clouds().count(), 3);
+
+        let hit_points_before_burn = world.virus(target).unwrap().hit_points;
+        let thermal_id = world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(225.0, 330.0),
+                velocity: Vec2::ZERO,
+                element: Some(Element::Thermal),
+                lifespan: None,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.projectiles.step();
+        assert!(world
+            .first_spore_cloud_contact(thermal_id.index())
+            .is_some());
+        world.resolve_projectile_hits();
+        assert_eq!(world.spore_clouds().count(), 3);
+        let reduced_cloud = world.spore_clouds().next().unwrap();
+        let reduced_radius = reduced_cloud.radius;
+        assert!(reduced_radius < 135.0);
+        assert!(world.virus(target).unwrap().hit_points < hit_points_before_burn);
+        assert!(world
+            .fx_events()
+            .iter()
+            .any(|event| event.kind == crate::FxKind::Destruction));
+
+        for _ in 0..4 {
+            world
+                .spawn_projectile(ProjectileSpec {
+                    position: reduced_cloud.position,
+                    velocity: Vec2::ZERO,
+                    element: Some(Element::Thermal),
+                    lifespan: None,
+                    ..ProjectileSpec::default()
+                })
+                .unwrap();
+            world.projectiles.step();
+            world.resolve_projectile_hits();
+        }
+        assert_eq!(world.spore_clouds().count(), 2);
+    }
+
+    #[test]
+    fn spore_cloud_lifetime_expires_on_a_fixed_tick_boundary() {
+        let mut world = SimWorld::with_fx(18, false);
+        let mut idle = FrameInput::default();
+        idle.pilots[0].fire = false;
+        world
+            .spawn_virus(VirusSpec::normal(VirusId::Spore, Vec2::new(225.0, 330.0)))
+            .unwrap();
+        for _ in 0..32 {
+            world.step(idle);
+        }
+        assert_eq!(world.spore_clouds().count(), 3);
+        for _ in 0..150 {
+            world.step(idle);
+        }
+        assert!(world.spore_clouds().next().is_none());
+    }
+
+    #[test]
+    fn fan_double_arc_fires_eight_telegraphed_projectiles_without_velocity_squaring() {
+        let mut world = SimWorld::with_fx(8, true);
+        world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(180.0, 780.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let fan = world
+            .spawn_virus(VirusSpec::normal(VirusId::Fan, Vec2::new(180.0, 100.0)))
+            .unwrap();
+        let mut saw_warning = false;
+        for _ in 0..62 {
+            world.step(FrameInput::default());
+            saw_warning |= world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::VirusWarning);
+        }
+        assert_eq!(world.enemy_orbs.slots.len(), 4);
+        let first_arc: [Vec2; 4] = std::array::from_fn(|i| {
+            world.enemy_orbs.velocity[usize::from(world.enemy_orbs.slots.indices()[i])]
+        });
+        for _ in 0..45 {
+            world.step(FrameInput::default());
+        }
+        assert_eq!(world.enemy_orbs.slots.len(), 8);
+        for (i, &slot) in world.enemy_orbs.slots.indices().iter().enumerate() {
+            let velocity = world.enemy_orbs.velocity[usize::from(slot)];
+            assert!(velocity.length() <= 260.0);
+            if i < 4 {
+                assert_eq!(velocity, first_arc[i]);
+            } else {
+                assert!((velocity.x + first_arc[i - 4].x).abs() < 0.01);
+                assert!((velocity.y - first_arc[i - 4].y).abs() < 0.01);
+            }
+        }
+        assert_eq!(
+            world.viruses.ability[fan.index()].phase,
+            AbilityPhaseState::Active
+        );
+        assert!(saw_warning);
+    }
+
+    #[test]
+    fn charger_locks_the_warned_heading_and_recovers_to_its_authored_speed() {
+        let mut world = SimWorld::new(9);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(150.0, 360.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let charger = world
+            .spawn_virus(VirusSpec {
+                position: Vec2::new(150.0, 100.0),
+                velocity: Vec2::new(10.0, 0.0),
+                ..VirusSpec::normal(VirusId::Charger, Vec2::new(150.0, 100.0))
+            })
+            .unwrap();
+        for _ in 0..44 {
+            world.step(FrameInput::default());
+        }
+        let locked_velocity = world.viruses.velocity[charger.index()];
+        assert!((locked_velocity.length() - 450.0).abs() < 0.01);
+        let ship_position = world.ship(ship).unwrap().position;
+        for _ in 0..5 {
+            let mut input = FrameInput::default();
+            input.pilots[0].movement = MoveIntent::Axis(Vec2::new(-1.0, 0.0));
+            world.step(input);
+        }
+        assert_eq!(world.viruses.velocity[charger.index()], locked_velocity);
+        let warned_direction = locked_velocity.normalized();
+        assert!(warned_direction.y > 0.8);
+        assert!(world.ship(ship).unwrap().position.x < ship_position.x);
+    }
+
+    #[test]
+    fn charger_wall_stagger_applies_exactly_thirty_percent_bonus_damage() {
+        let mut world = SimWorld::with_fx(43, false);
+        world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(440.0, 350.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let charger = world
+            .spawn_virus(VirusSpec::normal(VirusId::Charger, Vec2::new(420.0, 300.0)))
+            .unwrap();
+        for _ in 0..50 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        assert_eq!(
+            world.viruses.ability[charger.index()].phase,
+            AbilityPhaseState::Recovery
+        );
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(charger).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 10.0,
+                hit_limit: Some(1),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert!((world.virus(charger).unwrap().hit_points - 17.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn frost_applies_chill_then_freezes_and_thermal_breaks_the_ice() {
+        let mut world = SimWorld::with_fx(44, false);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 360.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let frost = world
+            .spawn_virus(VirusSpec::normal(VirusId::Frost, Vec2::new(225.0, 300.0)))
+            .unwrap();
+        let idle = FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..32 {
+            world.step(idle);
+        }
+        assert!(world.ships.slow_ticks[ship.index()] > 0);
+        assert_eq!(world.ships.frozen_ticks[ship.index()], 0);
+        for _ in 0..66 {
+            world.step(idle);
+        }
+        assert!((65..=66).contains(&world.ships.frozen_ticks[ship.index()]));
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(frost).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 1.0,
+                hit_limit: Some(1),
+                element: Some(Element::Thermal),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(idle);
+        assert_eq!(world.ships.frozen_ticks[ship.index()], 0);
+        assert_eq!(world.ships.slow_ticks[ship.index()], 0);
+    }
+
+    #[test]
+    fn berserk_warning_exposes_one_exact_twenty_five_percent_damage_window() {
+        let mut world = SimWorld::with_fx(45, false);
+        let berserk = world
+            .spawn_virus(VirusSpec::normal(VirusId::Berserk, Vec2::new(225.0, 200.0)))
+            .unwrap();
+        world.viruses.hit_points[berserk.index()] = 15.0;
+        let idle = FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..34 {
+            world.step(idle);
+        }
+        assert!(world.viruses.ability[berserk.index()].vulnerable_until_tick > world.tick);
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(berserk).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 4.0,
+                hit_limit: Some(1),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(idle);
+        assert!((world.virus(berserk).unwrap().hit_points - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_strong_hit_shortens_the_slow_virus_gravity_field() {
+        let mut world = SimWorld::with_fx(46, false);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 280.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let slow = world
+            .spawn_virus(VirusSpec::normal(VirusId::Slow, Vec2::new(225.0, 200.0)))
+            .unwrap();
+        let idle = FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..44 {
+            world.step(idle);
+        }
+        assert_eq!(world.ships.slow_ticks[ship.index()], 180);
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(slow).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 18.0,
+                hit_limit: Some(1),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(idle);
+        assert!(world.ships.slow_ticks[ship.index()] <= 18);
+        assert_eq!(
+            world.virus(slow).unwrap().ability_phase,
+            AbilityPhaseState::Recovery
+        );
+    }
+
+    #[test]
+    fn ghost_warning_marks_the_teleport_landing_and_exposes_phase_state() {
+        let mut world = SimWorld::with_fx(47, true);
+        world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(220.0, 360.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let ghost = world
+            .spawn_virus(VirusSpec::normal(VirusId::Ghost, Vec2::new(200.0, 340.0)))
+            .unwrap();
+        world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        let warning = world
+            .fx_events()
+            .iter()
+            .find(|event| event.kind == crate::FxKind::VirusWarning)
+            .unwrap();
+        assert_eq!(warning.position, Vec2::new(220.0, 290.0));
+        let view = world.virus(ghost).unwrap();
+        assert_eq!(view.ability_phase, AbilityPhaseState::Telegraph);
+        assert_eq!(view.ability_ticks_remaining, 18);
+        assert_eq!(view.ability_target, Vec2::new(220.0, 360.0));
+    }
+
+    #[test]
+    fn mid_death_implosion_pulls_nearby_viruses_into_an_aoe_cluster() {
+        let mut world = SimWorld::with_fx(48, true);
+        let mid = world
+            .spawn_virus(VirusSpec::normal(VirusId::Mid, Vec2::new(225.0, 200.0)))
+            .unwrap();
+        let target = world
+            .spawn_virus(VirusSpec::normal(VirusId::Normal, Vec2::new(275.0, 200.0)))
+            .unwrap();
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(mid).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 100.0,
+                hit_limit: Some(1),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        let idle = FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        };
+        world.step(idle);
+        assert!(world.virus(mid).is_none());
+        for _ in 0..24 {
+            world.step(idle);
+        }
+        assert!(world.virus(target).unwrap().velocity.x < 0.0);
+        let before = world.virus(target).unwrap().position.x;
+        world.step(idle);
+        assert!(world.virus(target).unwrap().position.x < before);
+    }
+
+    #[test]
+    fn reflector_has_a_repeatable_breakable_overheat_arc_and_boss_is_not_immune() {
+        let mut world = SimWorld::new(10);
+        let reflector = world
+            .spawn_virus(VirusSpec {
+                rank: crate::EnemyRank::Boss,
+                position: Vec2::new(100.0, 100.0),
+                radius: 30.0,
+                hit_points: 100.0,
+                ..VirusSpec::normal(VirusId::Reflector, Vec2::new(100.0, 100.0))
+            })
+            .unwrap();
+        for _ in 0..6 {
+            world
+                .spawn_projectile(ProjectileSpec {
+                    position: Vec2::new(100.0, 124.0),
+                    velocity: Vec2::ZERO,
+                    radius: 1.0,
+                    damage: 5.0,
+                    hit_limit: None,
+                    ..ProjectileSpec::default()
+                })
+                .unwrap();
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        assert_eq!(
+            world.viruses.ability[reflector.index()].vulnerable_until_tick,
+            185
+        );
+        assert!(world
+            .fx_events()
+            .iter()
+            .any(|event| event.kind == crate::FxKind::Vulnerability));
+    }
+
+    #[test]
+    fn prism_guard_reflects_standard_bullets_and_leaves_radial_weapons_counterplay() {
+        let mut world = SimWorld::with_fx(38, false);
+        let prism = world
+            .spawn_virus(VirusSpec {
+                rank: EnemyRank::Boss,
+                radius: 24.0,
+                position: Vec2::new(120.0, 120.0),
+                hit_points: 100.0,
+                ..VirusSpec::normal(VirusId::Reflector, Vec2::new(120.0, 120.0))
+            })
+            .unwrap();
+        let projectile = world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(120.0, 140.0),
+                velocity: Vec2::new(0.0, -180.0),
+                radius: 1.0,
+                damage: 8.0,
+                hit_limit: None,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert_eq!(world.virus(prism).unwrap().hit_points, 100.0);
+        assert_eq!(world.enemy_orbs.slots.len(), 1);
+        assert!(world.enemy_orbs.velocity[0].y > 0.0);
+        assert!(world.projectiles.slots.id_at(projectile.index()).is_none());
+
+        let before = world.virus(prism).unwrap().hit_points;
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(prism).unwrap().position,
+                velocity: Vec2::ZERO,
+                radius: 1.0,
+                damage: 8.0,
+                hit_limit: None,
+                element: Some(Element::Corrosive),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert!(world.virus(prism).unwrap().hit_points < before);
+    }
+
+    #[test]
+    fn phase_shield_uses_a_rotating_ninety_degree_gap_and_elemental_break_damage() {
+        let mut guarded = SimWorld::with_fx(31, false);
+        let core = guarded
+            .spawn_virus(VirusSpec::normal(VirusId::Shield, Vec2::new(100.0, 100.0)))
+            .unwrap();
+        guarded
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(114.0, 100.0),
+                velocity: Vec2::ZERO,
+                damage: 10.0,
+                hit_limit: None,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        guarded.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert_eq!(guarded.virus(core).unwrap().shield, 17.5);
+        assert_eq!(guarded.virus(core).unwrap().hit_points, 30.0);
+
+        let mut weak_gap = SimWorld::with_fx(32, false);
+        let core = weak_gap
+            .spawn_virus(VirusSpec::normal(VirusId::Shield, Vec2::new(100.0, 100.0)))
+            .unwrap();
+        weak_gap
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(100.0, 114.0),
+                velocity: Vec2::ZERO,
+                damage: 10.0,
+                hit_limit: None,
+                element: Some(Element::Corrosive),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        weak_gap.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert_eq!(weak_gap.virus(core).unwrap().shield, 0.0);
+        assert!(weak_gap.virus(core).unwrap().hit_points < 30.0);
+    }
+
+    #[test]
+    fn shield_weak_gap_rotates_and_incoming_shield_arcs_reduce_standard_damage() {
+        let mut guarded = SimWorld::new(36);
+        let core = guarded
+            .spawn_virus(VirusSpec::normal(VirusId::Shield, Vec2::new(100.0, 100.0)))
+            .unwrap();
+        guarded
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(114.0, 100.0),
+                velocity: Vec2::ZERO,
+                damage: 10.0,
+                hit_limit: None,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        guarded.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert_eq!(guarded.virus(core).unwrap().shield, 17.5);
+        assert_eq!(guarded.virus(core).unwrap().hit_points, 30.0);
+
+        let mut gap = SimWorld::new(37);
+        let core = gap
+            .spawn_virus(VirusSpec::normal(VirusId::Shield, Vec2::new(100.0, 100.0)))
+            .unwrap();
+        gap.spawn_projectile(ProjectileSpec {
+            position: Vec2::new(100.0, 114.0),
+            velocity: Vec2::ZERO,
+            damage: 10.0,
+            hit_limit: None,
+            ..ProjectileSpec::default()
+        })
+        .unwrap();
+        gap.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert_eq!(gap.virus(core).unwrap().shield, 0.0);
+        gap.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        gap.spawn_projectile(ProjectileSpec {
+            position: Vec2::new(86.0, 100.0),
+            velocity: Vec2::ZERO,
+            damage: 10.0,
+            hit_limit: None,
+            ..ProjectileSpec::default()
+        })
+        .unwrap();
+        gap.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert!(gap.virus(core).unwrap().shield < 10.0);
+    }
+
+    #[test]
+    fn ghost_is_untargetable_for_the_dash_and_becomes_vulnerable_on_rematerialization() {
+        let mut world = SimWorld::with_fx(33, false);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 350.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let ghost = world
+            .spawn_virus(VirusSpec::normal(VirusId::Ghost, Vec2::new(225.0, 300.0)))
+            .unwrap();
+        let idle = FrameInput {
+            pilots: [PilotInput {
+                fire: false,
+                ..PilotInput::default()
+            }; crate::MAX_SHIPS],
+            paused: false,
+        };
+        for _ in 0..19 {
+            world.step(idle);
+        }
+        assert!(world.virus(ghost).unwrap().phased);
+        let hit_points = world.virus(ghost).unwrap().hit_points;
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(ghost).unwrap().position,
+                velocity: Vec2::ZERO,
+                hit_limit: None,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(idle);
+        assert_eq!(world.virus(ghost).unwrap().hit_points, hit_points);
+        for _ in 0..72 {
+            world.step(idle);
+        }
+        assert!(!world.virus(ghost).unwrap().phased);
+        assert!(world.virus(ghost).unwrap().position.x.is_finite());
+        assert!(world.ship(ship).is_some());
+    }
+
+    #[test]
+    fn moving_while_brittle_frozen_breaks_the_ice_before_the_full_timer() {
+        let mut world = SimWorld::new(34);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 380.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        world.ships.frozen_ticks[ship.index()] = 66;
+        let before = world.ship(ship).unwrap().position;
+        let mut wiggle = FrameInput::default();
+        wiggle.pilots[0].movement = MoveIntent::Axis(Vec2::new(1.0, 0.0));
+        for _ in 0..11 {
+            world.step(wiggle);
+        }
+        assert_eq!(world.ships.frozen_ticks[ship.index()], 0);
+        assert!(world.ship(ship).unwrap().position.x > before.x);
+    }
+
+    #[test]
+    fn magnetic_pulse_never_closes_the_authored_ship_to_boss_safe_distance() {
+        let mut world = SimWorld::with_fx(39, false);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(220.0, 380.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let magnet = world
+            .spawn_virus(VirusSpec {
+                rank: EnemyRank::Boss,
+                position: Vec2::new(220.0, 200.0),
+                radius: 40.0,
+                ..VirusSpec::normal(VirusId::Magnet, Vec2::new(220.0, 200.0))
+            })
+            .unwrap();
+        for _ in 0..50 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        let distance = world
+            .ship(ship)
+            .unwrap()
+            .position
+            .distance(world.virus(magnet).unwrap().position);
+        assert!(distance >= 40.0 + 8.0 + 14.0 - 0.01);
+        assert!(distance < 180.0);
+    }
+
+    #[test]
+    fn track_uses_a_timed_projected_target_lead_for_its_aimed_shot() {
+        let mut world = SimWorld::with_fx(40, false);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(50.0, 300.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let tracker = world
+            .spawn_virus(VirusSpec::normal(VirusId::Track, Vec2::new(100.0, 230.0)))
+            .unwrap();
+        let mut input = FrameInput::default();
+        input.pilots[0].movement = MoveIntent::Axis(Vec2::new(1.0, 0.0));
+        for _ in 0..68 {
+            world.step(input);
+        }
+        assert_eq!(world.enemy_orbs.slots.len(), 1);
+        let velocity = world.enemy_orbs.velocity[0];
+        assert!(velocity.x > 0.0);
+        assert!(velocity.y > 0.0);
+        assert!((180.0..=300.0).contains(&velocity.length()));
+        let line_of_sight =
+            world.ship(ship).unwrap().position - world.virus(tracker).unwrap().position;
+        assert!(velocity.x * line_of_sight.y > velocity.y * line_of_sight.x);
+        assert!(world.virus(tracker).is_some());
+    }
+
+    #[test]
+    fn nanite_repair_heals_a_damaged_guard_and_acid_status_reduces_the_pulse() {
+        let mut world = SimWorld::with_fx(41, false);
+        let healer = world
+            .spawn_virus(VirusSpec::normal(VirusId::Healer, Vec2::new(200.0, 160.0)))
+            .unwrap();
+        let guard = world
+            .spawn_virus(VirusSpec {
+                hit_points: 20.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(210.0, 160.0))
+            })
+            .unwrap();
+        world.viruses.hit_points[guard.index()] = 10.0;
+        for _ in 0..58 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        let first = world.virus(guard).unwrap().hit_points;
+        assert!((first - 11.5).abs() < 0.001);
+
+        let acid_target = world
+            .spawn_virus(VirusSpec {
+                hit_points: 20.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(260.0, 160.0))
+            })
+            .unwrap();
+        world.viruses.hit_points[acid_target.index()] = 10.0;
+        let corrosion_control = world
+            .spawn_virus(VirusSpec {
+                hit_points: 20.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(400.0, 160.0))
+            })
+            .unwrap();
+        world.viruses.hit_points[corrosion_control.index()] = 10.0;
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(acid_target).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 0.01,
+                hit_limit: Some(1),
+                element: Some(Element::Corrosive),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(corrosion_control).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 0.01,
+                hit_limit: Some(1),
+                element: Some(Element::Corrosive),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(FrameInput {
+            pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+            paused: false,
+        });
+        let acid_start = world.virus(acid_target).unwrap().hit_points;
+        let control_start = world.virus(corrosion_control).unwrap().hit_points;
+        for _ in 0..15 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        let acid_heal = world.virus(acid_target).unwrap().hit_points - acid_start;
+        let control_change = world.virus(corrosion_control).unwrap().hit_points - control_start;
+        assert!(
+            (acid_heal - control_change - 0.45).abs() < 0.001,
+            "acid healing delta {acid_heal} versus corrosion-only delta {control_change}"
+        );
+        assert!(world.virus(healer).is_some());
+    }
+
+    #[test]
+    fn overdrive_clears_nearby_enemy_orbs_and_captures_warning_circles() {
+        let mut world = SimWorld::new(35);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(220.0, 360.0),
+                main_rate: 1,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let explosive = world
+            .spawn_virus(VirusSpec::normal(VirusId::Explode, Vec2::new(220.0, 350.0)))
+            .unwrap();
+        world
+            .spawn_projectile(ProjectileSpec {
+                position: world.virus(explosive).unwrap().position,
+                velocity: Vec2::ZERO,
+                damage: 40.0,
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.step(FrameInput {
+            pilots: [PilotInput {
+                fire: false,
+                ..PilotInput::default()
+            }; crate::MAX_SHIPS],
+            paused: false,
+        });
+        assert_eq!(world.death_spells.iter().flatten().count(), 1);
+        world
+            .spawn_enemy_orb(EnemyOrbSpec {
+                position: Vec2::new(220.0, 350.0),
+                velocity: Vec2::ZERO,
+                ..EnemyOrbSpec::default()
+            })
+            .unwrap();
+        world.ship_combat[ship.index()]
+            .overdrive_mut()
+            .charge(10_000);
+        let mut activate = FrameInput::default();
+        activate.pilots[0].fire = false;
+        activate.pilots[0].overdrive = true;
+        world.step(activate);
+        assert_eq!(world.death_spells.iter().flatten().count(), 0);
+        assert_eq!(world.enemy_orbs.slots.len(), 0);
+        assert!(world.ship_combat[ship.index()]
+            .overdrive()
+            .is_active(world.tick() - 1));
+        assert_eq!(world.overdrive_charge(ship), Some(0.2));
+    }
+
+    #[test]
+    fn summoner_guard_cap_blocks_recursive_boss_summoning() {
+        let mut world = SimWorld::with_fx(11, false);
+        let summoner = world
+            .spawn_virus(VirusSpec {
+                rank: crate::EnemyRank::Boss,
+                position: Vec2::new(200.0, 100.0),
+                ..VirusSpec::normal(VirusId::Summoner, Vec2::new(200.0, 100.0))
+            })
+            .unwrap();
+        for _ in 0..400 {
+            world.step(FrameInput {
+                pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
+                paused: false,
+            });
+        }
+        assert!(world.virus(summoner).is_some());
+        let summons = world
+            .viruses
+            .slots
+            .indices()
+            .iter()
+            .filter(|slot| world.viruses.rank[usize::from(**slot)] == crate::EnemyRank::MiniBoss)
+            .count();
+        assert_eq!(summons, 2);
+        assert_eq!(world.viruses.ability[summoner.index()].offspring_count, 2);
     }
 
     #[test]

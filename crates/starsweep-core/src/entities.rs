@@ -1,4 +1,5 @@
 use crate::hash::StateHasher;
+use crate::virus_behavior::{profile_for, AbilityKind, AbilityPhaseState, VirusAbilityState};
 use crate::{EntityId, FrameInput, MoveIntent, Slots, Vec2, ARENA_H, ARENA_W};
 use starsweep_combat::{
     resolve_hit, tick_target, CombatVitals, DamageOutcome, DamagePacket, ElementalStates,
@@ -85,6 +86,9 @@ pub struct VirusSpec {
     pub max_stagger: f64,
     pub armor: f64,
     pub contact_damage: f64,
+    pub split_level: u8,
+    pub lifespan_ticks: Option<u32>,
+    pub summon_gate: bool,
 }
 
 impl VirusSpec {
@@ -96,10 +100,17 @@ impl VirusSpec {
             velocity: Vec2::ZERO,
             radius: 16.0,
             hit_points: 30.0,
-            shield: 0.0,
+            shield: if matches!(kind, VirusId::Shield) {
+                20.0
+            } else {
+                0.0
+            },
             max_stagger: 0.0,
             armor: 0.0,
             contact_damage: 1.0,
+            split_level: 0,
+            lifespan_ticks: None,
+            summon_gate: false,
         }
     }
 }
@@ -109,6 +120,8 @@ pub struct VirusView {
     pub id: EntityId,
     pub kind: VirusId,
     pub rank: EnemyRank,
+    pub phased: bool,
+    pub summon_gate: bool,
     pub position: Vec2,
     pub velocity: Vec2,
     pub radius: f32,
@@ -116,12 +129,20 @@ pub struct VirusView {
     pub max_hit_points: f64,
     pub shield: f64,
     pub max_shield: f64,
+    pub over_shield: f64,
     pub stagger: f64,
     pub max_stagger: f64,
     pub break_ticks: u16,
     pub armor: f64,
     pub contact_damage: f64,
     pub statuses: ElementalStates,
+    pub ability_kind: AbilityKind,
+    pub ability_radius: f32,
+    pub ability_phase: AbilityPhaseState,
+    pub ability_ticks_remaining: u16,
+    pub ability_target: Vec2,
+    pub ability_dash_velocity: Vec2,
+    pub infected: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,7 +155,7 @@ pub(crate) struct ShipPool {
     pub(crate) slots: Slots<MAX_SHIPS>,
     pub(crate) current: Box<[Vec2]>,
     pub(crate) previous: Box<[Vec2]>,
-    velocity: Box<[Vec2]>,
+    pub(crate) velocity: Box<[Vec2]>,
     speed: Box<[f32]>,
     pub(crate) radius: Box<[f32]>,
     pub(crate) lives: Box<[u8]>,
@@ -146,12 +167,14 @@ pub(crate) struct ShipPool {
     stagger: Box<[f64]>,
     max_stagger: Box<[f64]>,
     break_ticks: Box<[u16]>,
-    statuses: Box<[ElementalStates]>,
+    pub(crate) statuses: Box<[ElementalStates]>,
     pilot: Box<[bool]>,
     pub(crate) main_stats: Box<[MainWeaponStats]>,
     fire_clocks: Box<[MainWeaponClock]>,
     pub(crate) fire_damage: Box<[f64]>,
     pub(crate) invincible_ticks: Box<[u16]>,
+    pub(crate) slow_ticks: Box<[u16]>,
+    pub(crate) frozen_ticks: Box<[u16]>,
 }
 
 impl ShipPool {
@@ -178,6 +201,8 @@ impl ShipPool {
             fire_clocks: vec![MainWeaponClock::default(); MAX_SHIPS].into_boxed_slice(),
             fire_damage: vec![0.0; MAX_SHIPS].into_boxed_slice(),
             invincible_ticks: vec![0; MAX_SHIPS].into_boxed_slice(),
+            slow_ticks: vec![0; MAX_SHIPS].into_boxed_slice(),
+            frozen_ticks: vec![0; MAX_SHIPS].into_boxed_slice(),
         }
     }
 
@@ -207,6 +232,8 @@ impl ShipPool {
         self.fire_clocks[index].reset();
         self.fire_damage[index] = self.main_stats[index].damage_multiplier;
         self.invincible_ticks[index] = 0;
+        self.slow_ticks[index] = 0;
+        self.frozen_ticks[index] = 0;
         Ok(id)
     }
 
@@ -217,13 +244,28 @@ impl ShipPool {
             if self.invincible_ticks[index] > 0 {
                 self.invincible_ticks[index] -= 1;
             }
+            let speed_factor = if self.frozen_ticks[index] > 0 {
+                let wiggling = !matches!(input.pilots[index].movement, MoveIntent::Hold);
+                self.frozen_ticks[index] =
+                    self.frozen_ticks[index].saturating_sub(if wiggling { 6 } else { 1 });
+                if self.frozen_ticks[index] == 0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            } else if self.slow_ticks[index] > 0 {
+                self.slow_ticks[index] -= 1;
+                0.55
+            } else {
+                1.0
+            };
             let PilotMove { direction, pointer } = move_for_ship(input, index);
             let position = self.current[index];
-            let desired = if let Some(target) = pointer {
+            let desired = (if let Some(target) = pointer {
                 (target - position).clamp_length(self.speed[index] * super::DT)
             } else {
                 direction.clamp_length(1.0) * self.speed[index] * super::DT
-            };
+            }) * speed_factor;
             self.current[index] = clamp_ship_position(position + desired, self.radius[index]);
             self.velocity[index] = (self.current[index] - position) * (1.0 / super::DT);
         }
@@ -288,6 +330,8 @@ impl ShipPool {
             self.fire_clocks[index].hash_into(|word| hash.word(word));
             hash.real(self.fire_damage[index]);
             hash.bytes(&self.invincible_ticks[index].to_le_bytes());
+            hash.bytes(&self.slow_ticks[index].to_le_bytes());
+            hash.bytes(&self.frozen_ticks[index].to_le_bytes());
         }
     }
 
@@ -329,7 +373,8 @@ pub(crate) struct VirusPool {
     pub(crate) slots: Slots<MAX_VIRUSES>,
     pub(crate) current: Box<[Vec2]>,
     pub(crate) previous: Box<[Vec2]>,
-    velocity: Box<[Vec2]>,
+    pub(crate) base_velocity: Box<[Vec2]>,
+    pub(crate) velocity: Box<[Vec2]>,
     pub(crate) radius: Box<[f32]>,
     pub(crate) hit_points: Box<[f64]>,
     pub(crate) max_hit_points: Box<[f64]>,
@@ -339,10 +384,21 @@ pub(crate) struct VirusPool {
     stagger: Box<[f64]>,
     max_stagger: Box<[f64]>,
     break_ticks: Box<[u16]>,
-    statuses: Box<[ElementalStates]>,
+    pub(crate) statuses: Box<[ElementalStates]>,
     pub(crate) contact_damage: Box<[f64]>,
-    kind: Box<[Option<VirusId>]>,
-    rank: Box<[EnemyRank]>,
+    pub(crate) damage_multiplier: Box<[f32]>,
+    pub(crate) kind: Box<[Option<VirusId>]>,
+    pub(crate) rank: Box<[EnemyRank]>,
+    pub(crate) ability: Box<[VirusAbilityState]>,
+    pub(crate) summon_parent: Box<[Option<EntityId>]>,
+    pub(crate) split_level: Box<[u8]>,
+    pub(crate) expires_at: Box<[Option<u64>]>,
+    pub(crate) summon_gate: Box<[bool]>,
+    pub(crate) summon_armed_at: Box<[Option<u64>]>,
+    pub(crate) over_shield: Box<[f64]>,
+    pub(crate) slow_ticks: Box<[u16]>,
+    pub(crate) frozen_ticks: Box<[u16]>,
+    pub(crate) infected: Box<[bool]>,
 }
 
 impl VirusPool {
@@ -351,6 +407,7 @@ impl VirusPool {
             slots: Slots::new(),
             current: vec![Vec2::ZERO; MAX_VIRUSES].into_boxed_slice(),
             previous: vec![Vec2::ZERO; MAX_VIRUSES].into_boxed_slice(),
+            base_velocity: vec![Vec2::ZERO; MAX_VIRUSES].into_boxed_slice(),
             velocity: vec![Vec2::ZERO; MAX_VIRUSES].into_boxed_slice(),
             radius: vec![0.0; MAX_VIRUSES].into_boxed_slice(),
             hit_points: vec![0.0; MAX_VIRUSES].into_boxed_slice(),
@@ -363,12 +420,31 @@ impl VirusPool {
             break_ticks: vec![0; MAX_VIRUSES].into_boxed_slice(),
             statuses: vec![ElementalStates::default(); MAX_VIRUSES].into_boxed_slice(),
             contact_damage: vec![0.0; MAX_VIRUSES].into_boxed_slice(),
+            damage_multiplier: vec![1.0; MAX_VIRUSES].into_boxed_slice(),
             kind: vec![None; MAX_VIRUSES].into_boxed_slice(),
             rank: vec![EnemyRank::Normal; MAX_VIRUSES].into_boxed_slice(),
+            ability: vec![VirusAbilityState::default(); MAX_VIRUSES].into_boxed_slice(),
+            summon_parent: vec![None; MAX_VIRUSES].into_boxed_slice(),
+            split_level: vec![0; MAX_VIRUSES].into_boxed_slice(),
+            expires_at: vec![None; MAX_VIRUSES].into_boxed_slice(),
+            summon_gate: vec![false; MAX_VIRUSES].into_boxed_slice(),
+            summon_armed_at: vec![None; MAX_VIRUSES].into_boxed_slice(),
+            over_shield: vec![0.0; MAX_VIRUSES].into_boxed_slice(),
+            slow_ticks: vec![0; MAX_VIRUSES].into_boxed_slice(),
+            frozen_ticks: vec![0; MAX_VIRUSES].into_boxed_slice(),
+            infected: vec![false; MAX_VIRUSES].into_boxed_slice(),
         }
     }
 
     pub(crate) fn spawn(&mut self, spec: VirusSpec) -> Result<EntityId, SpawnError> {
+        self.spawn_with_parent(spec, None)
+    }
+
+    pub(crate) fn spawn_with_parent(
+        &mut self,
+        spec: VirusSpec,
+        parent: Option<EntityId>,
+    ) -> Result<EntityId, SpawnError> {
         if !valid_virus(spec) {
             return Err(SpawnError::Invalid);
         }
@@ -376,6 +452,7 @@ impl VirusPool {
         let index = usize::from(id.index);
         self.current[index] = spec.position;
         self.previous[index] = spec.position;
+        self.base_velocity[index] = spec.velocity;
         self.velocity[index] = spec.velocity;
         self.radius[index] = spec.radius;
         self.hit_points[index] = spec.hit_points;
@@ -388,8 +465,25 @@ impl VirusPool {
         self.break_ticks[index] = 0;
         self.statuses[index] = ElementalStates::default();
         self.contact_damage[index] = spec.contact_damage;
+        self.damage_multiplier[index] = 1.0;
         self.kind[index] = Some(spec.kind);
         self.rank[index] = spec.rank;
+        self.ability[index] = VirusAbilityState::default();
+        self.ability[index].death_armed = spec.kind == VirusId::Split;
+        self.summon_parent[index] = parent;
+        self.split_level[index] = spec.split_level.min(4);
+        self.expires_at[index] = spec.lifespan_ticks.map(|duration| {
+            self.ability[index]
+                .last_tick
+                .unwrap_or(0)
+                .saturating_add(u64::from(duration))
+        });
+        self.summon_gate[index] = spec.summon_gate;
+        self.summon_armed_at[index] = None;
+        self.over_shield[index] = 0.0;
+        self.slow_ticks[index] = 0;
+        self.frozen_ticks[index] = 0;
+        self.infected[index] = false;
         Ok(id)
     }
 
@@ -397,7 +491,16 @@ impl VirusPool {
         for &slot in self.slots.indices() {
             let index = usize::from(slot);
             self.previous[index] = self.current[index];
-            self.current[index] += self.velocity[index] * super::DT;
+            let factor = if self.frozen_ticks[index] > 0 {
+                self.frozen_ticks[index] -= 1;
+                0.0
+            } else if self.slow_ticks[index] > 0 {
+                self.slow_ticks[index] -= 1;
+                0.55
+            } else {
+                1.0
+            };
+            self.current[index] += self.velocity[index] * (super::DT * factor);
         }
     }
 
@@ -406,10 +509,15 @@ impl VirusPool {
             return None;
         }
         let index = usize::from(id.index);
+        let kind = self.kind[index]?;
+        let ability_profile = profile_for(kind);
         Some(VirusView {
             id,
-            kind: self.kind[index]?,
+            kind,
             rank: self.rank[index],
+            phased: self.kind[index] == Some(VirusId::Ghost)
+                && self.ability[index].phase == AbilityPhaseState::Active,
+            summon_gate: self.summon_gate[index],
             position: self.current[index],
             velocity: self.velocity[index],
             radius: self.radius[index],
@@ -417,12 +525,20 @@ impl VirusPool {
             max_hit_points: self.max_hit_points[index],
             shield: self.shield[index],
             max_shield: self.max_shield[index],
+            over_shield: self.over_shield[index],
             stagger: self.stagger[index],
             max_stagger: self.max_stagger[index],
             break_ticks: self.break_ticks[index],
             armor: self.armor[index],
             contact_damage: self.contact_damage[index],
             statuses: self.statuses[index].clone(),
+            ability_kind: ability_profile.kind,
+            ability_radius: ability_profile.radius,
+            ability_phase: self.ability[index].phase,
+            ability_ticks_remaining: self.ability[index].timer_ticks,
+            ability_target: self.ability[index].target_position,
+            ability_dash_velocity: self.ability[index].dash_velocity,
+            infected: self.infected[index],
         })
     }
 
@@ -436,6 +552,7 @@ impl VirusPool {
             )]);
             hash.bytes(&[self.rank[index] as u8]);
             hash.point(self.current[index]);
+            hash.point(self.base_velocity[index]);
             hash.point(self.velocity[index]);
             hash.scalar(self.radius[index]);
             hash.real(self.hit_points[index]);
@@ -447,6 +564,18 @@ impl VirusPool {
             hash.real(self.max_stagger[index]);
             hash.bytes(&self.break_ticks[index].to_le_bytes());
             hash.real(self.contact_damage[index]);
+            hash.scalar(self.damage_multiplier[index]);
+            self.ability[index].hash_into(|word| hash.word(word));
+            hash.word(self.summon_parent[index].map_or(u64::MAX, |parent| {
+                (u64::from(parent.generation) << 16) | u64::from(parent.index)
+            }));
+            hash.bytes(&[self.split_level[index], u8::from(self.infected[index])]);
+            hash.word(self.expires_at[index].unwrap_or(u64::MAX));
+            hash.bytes(&[u8::from(self.summon_gate[index])]);
+            hash.word(self.summon_armed_at[index].unwrap_or(u64::MAX));
+            hash.real(self.over_shield[index]);
+            hash.bytes(&self.slow_ticks[index].to_le_bytes());
+            hash.bytes(&self.frozen_ticks[index].to_le_bytes());
             self.statuses[index].hash_into(|word| hash.word(word));
         }
     }
@@ -638,7 +767,10 @@ fn virus_kind_index(kind: VirusId) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{main_weapon_damage, EnemyRank, ShipPool, ShipSpec, VirusPool, VirusSpec};
+    use super::{
+        main_weapon_damage, AbilityKind, AbilityPhaseState, EnemyRank, ShipPool, ShipSpec,
+        VirusPool, VirusSpec,
+    };
     use crate::{FrameInput, MoveIntent, Vec2};
     use starsweep_content::VirusId;
 
@@ -879,13 +1011,28 @@ mod tests {
                 max_stagger: 5_000.0,
                 armor: 0.75,
                 contact_damage: 100.0,
+                split_level: 0,
+                lifespan_ticks: None,
+                summon_gate: false,
             })
             .unwrap();
+        viruses.ability[id.index()].phase = AbilityPhaseState::Telegraph;
+        viruses.ability[id.index()].timer_ticks = 48;
+        viruses.ability[id.index()].target_position = Vec2::new(210.0, 310.0);
+        viruses.ability[id.index()].dash_velocity = Vec2::new(180.0, -40.0);
+        viruses.infected[id.index()] = true;
         let view = viruses.view(id).unwrap();
         assert_eq!(view.rank, EnemyRank::Boss);
         assert_eq!(view.kind, VirusId::Summoner);
         assert_eq!(view.shield, 10_000.0);
         assert_eq!(view.max_stagger, 5_000.0);
         assert_eq!(view.velocity, Vec2::new(12.0, 5.0));
+        assert_eq!(view.ability_phase, AbilityPhaseState::Telegraph);
+        assert_eq!(view.ability_kind, AbilityKind::SummonGate);
+        assert_eq!(view.ability_radius, 90.0);
+        assert_eq!(view.ability_ticks_remaining, 48);
+        assert_eq!(view.ability_target, Vec2::new(210.0, 310.0));
+        assert_eq!(view.ability_dash_velocity, Vec2::new(180.0, -40.0));
+        assert!(view.infected);
     }
 }
