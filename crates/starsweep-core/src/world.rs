@@ -719,12 +719,64 @@ impl SimWorld {
         self.enemy_orbs.spawn(spec, self.tick)
     }
 
+    /// Visits active enemy projectiles for tactical perception.
+    pub fn for_each_enemy_orb(&self, mut visit: impl FnMut(crate::EnemyOrbSpec)) {
+        for &slot in self.enemy_orbs.slots.indices() {
+            let index = usize::from(slot);
+            visit(crate::EnemyOrbSpec {
+                position: self.enemy_orbs.current[index],
+                velocity: self.enemy_orbs.velocity[index],
+                radius: self.enemy_orbs.radius[index],
+                lifespan: None,
+                damage: self.enemy_orbs.damage[index],
+            });
+        }
+    }
+
+    /// Returns the generation-safe entity handle at a live ship slot index.
+    pub fn ship_id_at(&self, index: usize) -> Option<EntityId> {
+        self.ships.slots.id_at(index)
+    }
+
+    /// Returns the generation-safe entity handle at a live virus slot index.
+    pub fn virus_id_at(&self, index: usize) -> Option<EntityId> {
+        self.viruses.slots.id_at(index)
+    }
+
     pub fn ship(&self, id: EntityId) -> Option<crate::Ship> {
         self.ships.ship(id)
     }
 
+    /// Visits every live ship without allocating an intermediate snapshot.
+    pub fn for_each_ship(&self, mut visit: impl FnMut(crate::Ship)) {
+        for &index in self.ships.slots.indices() {
+            let id = self
+                .ships
+                .slots
+                .id_at(usize::from(index))
+                .expect("live ship slot has an ID");
+            if let Some(ship) = self.ships.ship(id) {
+                visit(ship);
+            }
+        }
+    }
+
     pub fn virus(&self, id: EntityId) -> Option<VirusView> {
         self.viruses.view(id)
+    }
+
+    /// Visits every live virus without allocating an intermediate snapshot.
+    pub fn for_each_virus(&self, mut visit: impl FnMut(VirusView)) {
+        for &index in self.viruses.slots.indices() {
+            let id = self
+                .viruses
+                .slots
+                .id_at(usize::from(index))
+                .expect("live virus slot has an ID");
+            if let Some(virus) = self.viruses.view(id) {
+                visit(virus);
+            }
+        }
     }
 
     /// Returns the live cinematic HUD snapshot for a registered Boss entity.

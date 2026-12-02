@@ -56,6 +56,10 @@ dependencies = [
 [[package]]
 name = "starsweep-ai"
 version = "3.0.0"
+dependencies = [
+ "starsweep-core",
+ "starsweep-math",
+]
 
 [[package]]
 name = "starsweep-boss"
@@ -117,6 +121,10 @@ version = "3.0.0"
 [[package]]
 name = "starsweep-replay"
 version = "3.0.0"
+dependencies = [
+ "starsweep-core",
+ "starsweep-math",
+]
 
 [[package]]
 name = "starsweep-roguelike"
