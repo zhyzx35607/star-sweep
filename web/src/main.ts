@@ -1,4 +1,11 @@
 import { audio } from './audio'
+import { migrateLegacySaves } from './save'
+
+try {
+  migrateLegacySaves(window.localStorage)
+} catch {
+  // Browsers can deny storage access in private or sandboxed contexts.
+}
 
 type RustGame = {
   set_pointer(x: number, y: number, active: boolean): void

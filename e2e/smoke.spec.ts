@@ -10,8 +10,14 @@ test('responsive StarSweep shell and studio controls load without browser errors
   page.on('console', message => {
     if (message.type() === 'error') errors.push(`${message.text()} ${message.location().url}`)
   })
+  await page.addInitScript(() => {
+    localStorage.setItem('star_sweep_slot', '1')
+    localStorage.setItem('virus_hunter_save_1', JSON.stringify({ saveVersion: 16, level: 23, coins: 700, power: 4 }))
+  })
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
+  const migrated = await page.evaluate(() => JSON.parse(localStorage.getItem('starsweep.v3.slot.1') ?? 'null'))
+  expect(migrated).toMatchObject({ schema: 3, level: 23, credits: 700, progression: { mainPower: 4 } })
   await expect(page.getByRole('heading', { name: /Hold the line/ })).toBeVisible()
   await expect(page.locator('#gameCanvas')).toBeVisible()
   await page.getByRole('button', { name: /Initialize simulation/ }).click()
