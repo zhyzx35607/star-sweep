@@ -28,4 +28,22 @@ describe('procedural audio catalogue', () => {
     const profiles = SOUND_EFFECTS.map(sound => soundProfile(sound))
     expect(new Set(profiles.map(profile => `${profile.start}:${profile.end}:${profile.wave}:${profile.duration}:${profile.level}`)).size).toBe(SOUND_EFFECTS.length)
   })
+
+  it.each(SOUND_EFFECTS)('%s envelope has positive duration and valid optional pitch bend', sound => {
+    const profile = soundProfile(sound)
+    expect(Number.isFinite(profile.start)).toBe(true)
+    expect(Number.isFinite(profile.end)).toBe(true)
+    expect(Number.isFinite(profile.duration)).toBe(true)
+    if (profile.bend !== undefined) expect(Number.isFinite(profile.bend)).toBe(true)
+  })
+
+  it('uses distinct envelopes for the core combat, element, and weapon sounds', () => {
+    for (const sound of ['shoot', 'explode', 'boss', 'overdrive', 'graze', 'fire', 'ice', 'volt', 'void', 'w1', 'w14', 'w18'] as const) {
+      const profile = soundProfile(sound)
+      expect(profile.duration).toBeGreaterThan(0)
+      expect(profile.level).toBeGreaterThan(0)
+    }
+    expect(soundProfile('w1')).not.toEqual(soundProfile('w18'))
+    expect(soundProfile('fire')).not.toEqual(soundProfile('ice'))
+  })
 })

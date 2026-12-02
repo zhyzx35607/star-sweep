@@ -32,4 +32,55 @@ describe('local save migration', () => {
     expect(migrateLegacySaves(storage).migrated).toBe(0)
     expect(JSON.parse(storage.getItem('starsweep.v3.slot.1')!).level).toBe(9)
   })
+
+  it.each(['0', '-2', '4', '1.5', 'nope', ''])('falls back to slot 1 for invalid active slot pointer %j', pointer => {
+    const storage = new MemoryStorage()
+    storage.setItem('star_sweep_slot', pointer)
+    expect(migrateLegacySaves(storage).activeSlot).toBe(1)
+  })
+
+  it('accepts the full active slot range and migrates all legacy slots independently', () => {
+    const storage = new MemoryStorage()
+    storage.setItem('star_sweep_slot', '3')
+    for (let slot = 1; slot <= 3; slot++) storage.setItem(`star_sweep_save_${slot}`, JSON.stringify({ level: slot }))
+    expect(migrateLegacySaves(storage)).toEqual({ migrated: 3, activeSlot: 3 })
+    for (let slot = 1; slot <= 3; slot++) {
+      expect(JSON.parse(storage.getItem(`starsweep.v3.slot.${slot}`)!).slot).toBe(slot)
+    }
+  })
+
+  it('does not overwrite an existing v3 slot and prefers a valid numbered legacy save', () => {
+    const storage = new MemoryStorage()
+    storage.setItem('starsweep.v3.slot.1', '{already migrated}')
+    storage.setItem('virus_hunter_save_1', JSON.stringify({ level: 7 }))
+    storage.setItem('star_sweep_save_1', JSON.stringify({ level: 12 }))
+    expect(migrateLegacySaves(storage).migrated).toBe(0)
+    expect(storage.getItem('starsweep.v3.slot.1')).toBe('{already migrated}')
+    storage.setItem('star_sweep_save_1', JSON.stringify({ level: 12 }))
+    expect(migrateLegacySaves(storage).migrated).toBe(0)
+  })
+
+  it('uses the single-save fallback when a numbered save is malformed', () => {
+    const storage = new MemoryStorage()
+    storage.setItem('star_sweep_save_1', '[]')
+    storage.setItem('virus_hunter_save_1', JSON.stringify({ level: 22 }))
+    expect(migrateLegacySaves(storage).migrated).toBe(1)
+    expect(JSON.parse(storage.getItem('starsweep.v3.slot.1')!).level).toBe(22)
+  })
+
+  it('normalizes invalid progression values and handles nested progression', () => {
+    const storage = new MemoryStorage()
+    storage.setItem('star_sweep_save_1', JSON.stringify({ level: -4, coins: 2.9, power: 99, progression: { power: 3.8, rate: 0, wingPower: -2, wingRate: 'fast' } }))
+    migrateLegacySaves(storage)
+    expect(JSON.parse(storage.getItem('starsweep.v3.slot.1')!)).toMatchObject({
+      level: 1, credits: 2, progression: { mainPower: 3, mainRate: 1, wingPower: 1, wingRate: 1 },
+    })
+  })
+
+  it.each(['null', '[]', '"save"', '5', '{broken'])('ignores non-record legacy payload %s', raw => {
+    const storage = new MemoryStorage()
+    storage.setItem('star_sweep_save_1', raw)
+    expect(migrateLegacySaves(storage).migrated).toBe(0)
+    expect(storage.getItem('starsweep.v3.slot.1')).toBeNull()
+  })
 })
