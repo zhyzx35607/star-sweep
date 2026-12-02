@@ -8,5 +8,11 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[dependencies]
+starsweep-core = { path = "../starsweep-core" }
+starsweep-math.workspace = true
+starsweep-content.workspace = true
+wasm-bindgen = "0.2"
+
 [lints]
 workspace = true

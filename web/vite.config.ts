@@ -5,7 +5,7 @@ export default defineConfig({
   root: resolve(__dirname),
   publicDir: resolve(__dirname, 'public'),
   build: {
-    outDir: resolve(__dirname, '../dist-web'),
+    outDir: resolve(__dirname, '../dist'),
     emptyOutDir: true,
     target: 'es2020',
   },
@@ -14,8 +14,6 @@ export default defineConfig({
     open: false,
   },
   resolve: {
-    alias: {
-      '@game': resolve(__dirname, '../miniprogram/game'),
-    },
+    alias: {},
   },
 })

@@ -1,188 +1,21 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <meta name="description" content="StarSweep: Deep Space Scavenger · 深空清道夫 — HTML5 Canvas 飞行射击网页版" />
-    <title>StarSweep · 深空清道夫</title>
-    <link rel="stylesheet" href="/src/style.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#070b1b" />
+    <meta name="description" content="StarSweep is a deterministic Rust-powered deep-space survival game." />
+    <title>StarSweep — Deep Space Survival</title>
   </head>
   <body>
-    <div id="app" class="app-shell">
-      <!-- 左侧战舰配置与成长面板（桌面端分栏 / 移动端可切换 Tab） -->
-      <aside class="hangar-pane" id="hangarPane">
-        <header class="brand-head">
-          <div class="brand-badge">STARSWEEP · HTML5 EDITION</div>
-          <h1>深空清道夫 <span class="sub">Deep Space Scavenger</span></h1>
-          <p class="tagline">300 主线关卡 + 无尽模式 · 21 种机制病毒 · 18 种副武器</p>
-        </header>
-
-        <section class="status-strip">
-          <div class="stat-pill">
-            <span class="label">当前关卡</span>
-            <strong id="hudLevel">L1 / 300</strong>
-          </div>
-          <div class="stat-pill gold">
-            <span class="label">可用金币</span>
-            <strong id="hudCoins">0</strong>
-          </div>
-          <div class="stat-pill cyan">
-            <span class="label">历史最高分</span>
-            <strong id="hudHighScore">0</strong>
-          </div>
-        </section>
-
-        <div class="mobile-tabs" id="mobileTabs">
-          <button type="button" class="tab-btn active" data-tab="hangar">战机整备</button>
-          <button type="button" class="tab-btn" data-tab="weapons">副武器 (18)</button>
-          <button type="button" class="tab-btn" data-tab="ency">病毒图鉴 (21)</button>
-          <button type="button" class="tab-btn" data-tab="scores">高分榜</button>
-        </div>
-
-        <div class="tab-panel active" data-panel="hangar">
-          <div class="card">
-            <div class="card-head">
-              <h2>主炮系统</h2>
-              <span class="mono-meta" id="mainSummary">伤害 10 · 射速 150ms · 1 发</span>
-            </div>
-            <div class="batch-bar">
-              <span>批量步长</span>
-              <div class="batch-group" id="batchGroup">
-                <button type="button" class="chip active" data-batch="1">×1</button>
-                <button type="button" class="chip" data-batch="5">×5</button>
-                <button type="button" class="chip" data-batch="10">×10</button>
-                <button type="button" class="chip" data-batch="25">×25</button>
-              </div>
-            </div>
-            <div class="upgrade-row">
-              <div>
-                <div class="up-title">主炮火力 <span class="lv" id="lvPower">Lv.1</span></div>
-                <div class="up-sub">提升单发基础伤害</div>
-              </div>
-              <button type="button" class="btn-upgrade" id="btnUpPower">升级</button>
-            </div>
-            <div class="upgrade-row">
-              <div>
-                <div class="up-title">主炮射速 <span class="lv" id="lvRate">Lv.1</span></div>
-                <div class="up-sub">提高弹道数与开火频率</div>
-              </div>
-              <button type="button" class="btn-upgrade" id="btnUpRate">升级</button>
-            </div>
-            <div class="upgrade-row">
-              <div>
-                <div class="up-title">机体护盾生命 <span class="lv" id="lvLife">1</span></div>
-                <div class="up-sub">每局可承受额外撞击次数</div>
-              </div>
-              <button type="button" class="btn-upgrade" id="btnUpLife">升级</button>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <h2>副武器共享线</h2>
-              <span class="mono-meta" id="activeWingLabel">未解锁</span>
-            </div>
-            <div class="upgrade-row">
-              <div>
-                <div class="up-title">副武伤害线 <span class="lv" id="lvWingPower">Lv.1</span></div>
-                <div class="up-sub">全库 18 把副武器同步提升输出</div>
-              </div>
-              <button type="button" class="btn-upgrade" id="btnUpWPower">升级</button>
-            </div>
-            <div class="upgrade-row">
-              <div>
-                <div class="up-title">副武强度线 <span class="lv" id="lvWingRate">Lv.1</span></div>
-                <div class="up-sub">优化冷却、范围、持续与机制参数</div>
-              </div>
-              <button type="button" class="btn-upgrade" id="btnUpWRate">升级</button>
-            </div>
-          </div>
-
-          <div class="card controls-card">
-            <div class="card-head">
-              <h2>作战设置 & 存档</h2>
-              <div class="slot-group" id="slotGroup">
-                <button type="button" class="chip active" data-slot="1">槽位 1</button>
-                <button type="button" class="chip" data-slot="2">槽位 2</button>
-                <button type="button" class="chip" data-slot="3">槽位 3</button>
-              </div>
-            </div>
-            <div class="toggle-grid">
-              <label class="toggle-item"><input type="checkbox" id="chkAutopilot" /> <span>AI 自动驾驶</span></label>
-              <label class="toggle-item"><input type="checkbox" id="chkCoop" /> <span>双人 AI 协同</span></label>
-              <label class="toggle-item"><input type="checkbox" id="chkAutoNext" /> <span>通关自动下一关</span></label>
-              <label class="toggle-item"><input type="checkbox" id="chkMuted" /> <span>静音合成音效</span></label>
-              <label class="toggle-item"><input type="checkbox" id="chkCheat" /> <span>沙盒测试资金</span></label>
-            </div>
-            <div class="action-row">
-              <button type="button" class="btn-ghost" id="btnRefund">重置升级返还金币</button>
-              <button type="button" class="btn-danger" id="btnResetSlot">清空当前槽位</button>
-            </div>
-            <div class="key-hint">
-              操控：鼠标 / 触屏拖拽战机，或键盘 <kbd>WASD</kbd> / <kbd>方向键</kbd> 移动，<kbd>Space</kbd> 暂停
-            </div>
-          </div>
-        </div>
-
-        <div class="tab-panel" data-panel="weapons">
-          <div class="card">
-            <div class="card-head">
-              <h2>副武器库（18 种机制）</h2>
-              <span class="mono-meta" id="wingUnlockMeta">已解锁 0 / 18</span>
-            </div>
-            <div class="weapon-grid" id="weaponGrid"></div>
-          </div>
-        </div>
-
-        <div class="tab-panel" data-panel="ency">
-          <div class="card">
-            <div class="card-head">
-              <h2>机制病毒图鉴（21 种）</h2>
-              <span class="mono-meta" id="encyUnlockMeta">已收录 1 / 21</span>
-            </div>
-            <div class="ency-grid" id="encyGrid"></div>
-          </div>
-        </div>
-
-        <div class="tab-panel" data-panel="scores">
-          <div class="card">
-            <div class="card-head">
-              <h2>本地高分榜（LocalStorage）</h2>
-              <button type="button" class="btn-ghost small" id="btnClearScores">清空榜单</button>
-            </div>
-            <ol class="score-list" id="scoreList"></ol>
-          </div>
-        </div>
-      </aside>
-
-      <!-- 右侧 HTML5 Canvas 主战场 -->
-      <main class="stage-pane">
-        <div class="stage-toolbar">
-          <div class="stage-title" id="stageTitle">待命出击 · 第 1 关</div>
-          <div class="stage-actions">
-            <button type="button" class="btn-primary" id="btnLaunch">开始战斗</button>
-            <button type="button" class="btn-ghost" id="btnPause" disabled>暂停</button>
-            <button type="button" class="btn-ghost" id="btnAbort" disabled>撤退结算</button>
-          </div>
-        </div>
-
-        <div class="canvas-frame" id="canvasFrame">
-          <canvas id="gameCanvas"></canvas>
-
-          <div class="canvas-overlay" id="overlayPanel">
-            <div class="overlay-card" id="overlayCard">
-              <div class="overlay-badge">STARSWEEP ENGINE</div>
-              <h2 id="overlayTitle">准备出击</h2>
-              <p id="overlayDesc">拖拽鼠标/手指或使用方向键控制战机，主武器与副武器全自动开火。</p>
-              <div class="overlay-metrics" id="overlayMetrics"></div>
-              <div class="overlay-btns" id="overlayBtns">
-                <button type="button" class="btn-primary large" id="btnOverlayStart">出击第 1 关</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </main>
-    </div>
+    <main class="layout">
+      <header class="masthead"><a class="wordmark" href="#">STAR<span>SWEEP</span></a><div class="status"><i></i><span id="status">SIMULATION STANDBY</span></div><button id="studioToggle" class="quiet">STUDIO</button></header>
+      <section class="hero"><div class="copy"><p class="eyebrow">DEEP SPACE · SURVIVAL PROTOCOL 03</p><h1>Hold the line<br /><em>against the void.</em></h1><p class="intro">A deterministic, fixed-tick action simulation. Pilot the Rust core directly from your browser.</p><div class="actions"><button id="start" class="launch">Initialize simulation <span>↗</span></button><label class="volume">AUDIO <input id="volume" type="range" min="0" max="100" value="35" /></label></div><div class="readout" id="score">AWAITING CORE INITIALIZATION</div></div>
+        <div class="viewport"><div class="viewport-head"><span>LIVE ARENA</span><span>450 × 800</span></div><canvas id="gameCanvas" aria-label="StarSweep live simulation"></canvas><div class="viewport-foot"><span>MOVE · POINTER</span><span>OVERDRIVE · SPACE</span></div></div></section>
+      <section class="lower"><div><span class="index">01 / CORE</span><h2>One simulation.<br />Every mode.</h2><p>Campaign, sandbox, and encounter tooling share the deterministic Rust runtime.</p></div><div><span class="index">02 / SYSTEMS</span><h2>12 Rust crates<br />working in concert.</h2><p>Fixed-tick combat, authored bosses, elemental reactions, squad tactics, and replay protocols.</p></div><div><span class="index">03 / BUILD</span><h2>Open-source<br />deep-space craft.</h2><p>Build the WebAssembly runtime with wasm-pack, then launch a local encounter.</p></div></section>
+      <aside id="studio" class="studio" hidden><div class="studio-head"><div><span class="index">LIVE TOOLING</span><h2>Encounter Studio</h2></div><span class="live-indicator">● CONNECTED TO RUST CORE</span></div><p>Spawn a content-defined virus directly into the active simulation.</p><div class="studio-controls"><label>SPECIES<select id="virusKind"><option value="0">Normal</option><option value="1">Fast</option><option value="7">Vampire</option><option value="12">Reflector</option><option value="20">Summoner</option></select></label><button id="addVirus" class="quiet">SPAWN INTO ARENA ↗</button></div></aside>
+      <footer><span>STARSWEEP · RUST / WEBASSEMBLY</span><span>DETERMINISTIC BY DESIGN</span></footer>
+    </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
