@@ -120,6 +120,13 @@ impl BossEncounters {
         Some(owner)
     }
 
+    pub(crate) fn active_owners(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.active.iter().flatten().map(|instance| EntityId {
+            index: instance.instance_id as u16,
+            generation: (instance.instance_id >> 16) as u16,
+        })
+    }
+
     pub(crate) fn retire(&mut self, owner: EntityId) {
         let index = owner.index();
         if self.owners.get(index).copied().flatten() != Some(owner) {
@@ -419,6 +426,27 @@ mod tests {
                 Some(BossInstance::new(BossId::Titan02, packed_instance_id(late))),
                 None,
             ]
+        );
+    }
+
+    #[test]
+    fn active_owner_iteration_tracks_registration_retirement_and_generations() {
+        let mut encounters = BossEncounters::new();
+        let first = owner(7, 2);
+        let second = owner(3, 9);
+        assert!(encounters.register(first, BossId::Apex01));
+        assert!(encounters.register(second, BossId::Titan02));
+        assert_eq!(
+            encounters.active_owners().collect::<Vec<_>>(),
+            vec![first, second]
+        );
+
+        encounters.retire(first);
+        assert_eq!(encounters.active_owners().collect::<Vec<_>>(), vec![second]);
+        assert!(encounters.register(owner(7, 3), BossId::Apex01));
+        assert_eq!(
+            encounters.active_owners().collect::<Vec<_>>(),
+            vec![owner(7, 3), second]
         );
     }
 

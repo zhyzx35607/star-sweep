@@ -4674,10 +4674,8 @@ impl SimWorld {
                     collision = Some((global_time, ProjectileTarget::Body(id)));
                 }
             });
-            for owner_slot in 0..MAX_VIRUSES {
-                let Some(owner) = self.bosses.owner(owner_slot) else {
-                    continue;
-                };
+            for owner in self.bosses.active_owners() {
+                let owner_slot = owner.index();
                 if recent.blocked(owner, self.tick, HIT_COOLDOWN_TICKS)
                     || self
                         .bosses
