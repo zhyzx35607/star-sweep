@@ -1,4 +1,5 @@
 import { audio } from './audio'
+import { describeVirus, populateVirusCatalog } from './encyclopedia'
 import { migrateLegacySaves } from './save'
 
 try {
@@ -31,6 +32,8 @@ const status = document.querySelector<HTMLElement>('#status')!
 const score = document.querySelector<HTMLElement>('#score')!
 const startButton = document.querySelector<HTMLButtonElement>('#start')!
 const studio = document.querySelector<HTMLElement>('#studio')!
+const virusKind = document.querySelector<HTMLSelectElement>('#virusKind')!
+const virusDescription = document.querySelector<HTMLElement>('#virusDescription')!
 const gameUrl = new URL('wasm-pkg/starsweep_wasm.js', document.baseURI).href
 const renderPoints = new Float32Array(513 * 5)
 
@@ -156,7 +159,14 @@ document.addEventListener('keydown', event => { if (event.code === 'Space') { ov
 document.addEventListener('keyup', event => { if (event.code === 'Space') { overdrive = false; game?.set_overdrive(false) } })
 startButton.addEventListener('click', () => void launch())
 document.querySelector<HTMLButtonElement>('#studioToggle')!.addEventListener('click', () => studio.hidden = !studio.hidden)
-document.querySelector<HTMLButtonElement>('#addVirus')!.addEventListener('click', () => { game?.spawn_demo_virus(Number((document.querySelector<HTMLSelectElement>('#virusKind')!).value), 80 + Math.random() * 290, 90); status.textContent = 'STUDIO · VIRUS SPAWNED INTO LIVE SIMULATION' })
+populateVirusCatalog(virusKind)
+virusKind.addEventListener('change', () => { virusDescription.textContent = describeVirus(Number(virusKind.value)) })
+virusDescription.textContent = describeVirus(Number(virusKind.value))
+document.querySelector<HTMLButtonElement>('#addVirus')!.addEventListener('click', () => {
+  const species = Number(virusKind.value)
+  if (game?.spawn_demo_virus(species, 80 + Math.random() * 290, 90)) status.textContent = `ENCYCLOPEDIA · ${virusKind.selectedOptions[0]?.textContent?.split(' · ')[1] ?? 'VIRUS'} SPAWNED IN LIVE RUST SIMULATION`
+  else status.textContent = 'START THE SIMULATION BEFORE SPAWNING A SPECIES'
+})
 document.querySelector<HTMLInputElement>('#volume')!.addEventListener('input', event => audio.setVolume(Number((event.target as HTMLInputElement).value) / 100))
 document.querySelector<HTMLInputElement>('#musicVolume')!.addEventListener('input', event => audio.setMusicVolume(Number((event.target as HTMLInputElement).value) / 100))
 document.querySelector<HTMLInputElement>('#effectsVolume')!.addEventListener('input', event => audio.setEffectsVolume(Number((event.target as HTMLInputElement).value) / 100))
