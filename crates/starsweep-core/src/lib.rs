@@ -23,9 +23,13 @@ pub use input::{FrameInput, MoveIntent, PilotInput};
 pub use ordnance::{EnemyOrbSpec, ProjectileSpec, MAX_ENEMY_ORBS, MAX_PROJECTILES};
 pub use sandbox::VirusSandbox;
 pub use slots::{EntityId, Slots};
+pub use starsweep_combat::{
+    AreaKind, FieldKind, FusionId, WeaponEvent, WeaponFrame, WeaponState, WeaponTarget,
+};
+pub use starsweep_content::WeaponId;
 pub use starsweep_director::{DirectorEvent, DirectorState, RunMode, TickEvents};
 pub use virus_behavior::{AbilityKind as VirusAbilityKind, AbilityPhaseState as VirusAbilityPhase};
 pub use world::boss_encounter::{BossHud, BossPartView};
-pub use world::{SimWorld, TickResult};
+pub use world::{CombatBuffKind, SimWorld, TickResult};
 
 pub use starsweep_math::{Vec2, ARENA_H, ARENA_W};

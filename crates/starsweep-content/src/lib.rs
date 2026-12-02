@@ -6,8 +6,9 @@
 mod ids;
 mod specs;
 mod validation;
+mod weapons;
 
-pub use ids::{BossId, FormationFamily, FormationId, SectorId, VirusId, VirusRole};
+pub use ids::{BossId, FormationFamily, FormationId, SectorId, VirusId, VirusRole, WeaponId};
 pub use specs::VIRUS_UNLOCK_SPEC as VIRUS_SPECS;
 pub use specs::{
     boss_at_level, boss_spec, formation_spec, sector_for_level, sector_spec, virus_spec, BossSpec,
@@ -15,6 +16,11 @@ pub use specs::{
     VIRUS_UNLOCK_SPEC,
 };
 pub use validation::{validate_content_records, validate_static_content, Catalog, ValidationError};
+pub use weapons::{
+    validate_weapon_catalog, weapon_spec, EvolutionKind, EvolutionSpec, WeaponAction,
+    WeaponCatalogError, WeaponRole, WeaponSpec, ALL_ELEMENT_BITS, ELEMENT_CORROSIVE, ELEMENT_CRYO,
+    ELEMENT_GRAVITY, ELEMENT_RADIANT, ELEMENT_THERMAL, ELEMENT_VOLT, WEAPON_SPECS,
+};
 
 #[cfg(test)]
 mod tests;

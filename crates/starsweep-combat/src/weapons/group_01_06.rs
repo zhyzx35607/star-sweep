@@ -1,0 +1,235 @@
+use starsweep_content::{WeaponAction, WeaponSpec};
+
+use super::{
+    element_for, normalized_aim, primary_target, AreaKind, FieldKind, WeaponEmission, WeaponEvent,
+    WeaponFrame, WeaponState,
+};
+use crate::Vec2;
+
+pub(super) fn emit(
+    spec: WeaponSpec,
+    frame: WeaponFrame,
+    damage: f64,
+    state: &mut WeaponState,
+    out: &mut WeaponEmission,
+) {
+    let aim = normalized_aim(frame);
+    let element = element_for(spec);
+    match spec.action {
+        WeaponAction::Ricochet => {
+            let evolved = frame.evolution_unlocked;
+            if evolved {
+                state.ricochets = 0;
+            }
+            let _ = out.push(WeaponEvent::Projectile {
+                weapon: spec.id,
+                owner: frame.owner,
+                position: frame.position + aim * 14.0,
+                velocity: aim * spec.projectile_speed,
+                homing_target: None,
+                radius: spec.radius * if frame.rate_level >= 32 { 1.18 } else { 1.0 },
+                damage,
+                element,
+                penetration: 0,
+                wall_bounces: None,
+                homing_turn_permille: 0,
+                lifespan_ticks: None,
+                ricochet_split_every: if evolved { 6 } else { 0 },
+                ricochet_child_damage_permille: 80,
+            });
+            if evolved && frame.rate_level >= 32 {
+                let _ = out.push(WeaponEvent::Area {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    kind: AreaKind::ChainArc,
+                    center: frame.position,
+                    aim,
+                    radius: 36.0,
+                    damage: damage * 0.08,
+                    element,
+                    duration_ticks: 6,
+                    stagger: 0.0,
+                });
+            }
+        }
+        WeaponAction::FlameCone => {
+            let _ = out.push(WeaponEvent::Area {
+                weapon: spec.id,
+                owner: frame.owner,
+                kind: AreaKind::FlameCone,
+                center: frame.position,
+                aim,
+                radius: spec.range.min(220.0),
+                damage: damage * 0.28,
+                element,
+                duration_ticks: if frame.evolution_unlocked { 48 } else { 30 },
+                stagger: damage * 0.15,
+            });
+            if frame.evolution_unlocked && state.heat_permille >= 900 {
+                let _ = out.push(WeaponEvent::Area {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    kind: AreaKind::Explosion,
+                    center: frame.position + aim * spec.range.min(150.0),
+                    aim,
+                    radius: 58.0,
+                    damage: damage * 1.4,
+                    element,
+                    duration_ticks: 1,
+                    stagger: damage * 0.5,
+                });
+                state.heat_permille = 0;
+            } else {
+                state.heat_permille = state.heat_permille.saturating_add(120).min(1_000);
+            }
+        }
+        WeaponAction::Beam => {
+            let width = spec.radius * if frame.evolution_unlocked { 2.0 } else { 1.0 };
+            let end = frame.position + aim * spec.range;
+            let _ = out.push(WeaponEvent::Beam {
+                weapon: spec.id,
+                owner: frame.owner,
+                start: frame.position,
+                end,
+                width,
+                damage,
+                element,
+                penetration: 255,
+            });
+            if frame.evolution_unlocked {
+                let perpendicular = Vec2::new(-aim.y, aim.x);
+                for side in [-1.0_f32, 1.0] {
+                    let offset = perpendicular * (width * 1.6 * side);
+                    let _ = out.push(WeaponEvent::Beam {
+                        weapon: spec.id,
+                        owner: frame.owner,
+                        start: frame.position + offset,
+                        end: end + offset,
+                        width: width * 0.5,
+                        damage: damage * 0.44,
+                        element,
+                        penetration: 255,
+                    });
+                }
+            }
+        }
+        WeaponAction::HomingMissile => {
+            let target = primary_target(frame)
+                .map_or(frame.position + aim * spec.range, |target| {
+                    target.position + target.velocity * 0.18
+                });
+            let direction = (target - frame.position).normalized();
+            let missile_count: u8 = if frame.evolution_unlocked { 2 } else { 1 };
+            for missile in 0..missile_count {
+                let side = if missile == 0 { -1.0 } else { 1.0 };
+                let offset = Vec2::new(-direction.y, direction.x) * (side * 7.0);
+                let _ = out.push(WeaponEvent::Projectile {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    position: frame.position + offset,
+                    velocity: direction * spec.projectile_speed,
+                    homing_target: Some(target),
+                    radius: spec.radius,
+                    damage: damage / f64::from(missile_count),
+                    element,
+                    penetration: 0,
+                    wall_bounces: Some(0),
+                    homing_turn_permille: 320,
+                    lifespan_ticks: Some(180),
+                    ricochet_split_every: 0,
+                    ricochet_child_damage_permille: 0,
+                });
+            }
+            if frame.evolution_unlocked {
+                let _ = out.push(WeaponEvent::Area {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    kind: AreaKind::Explosion,
+                    center: target,
+                    aim: direction,
+                    radius: 42.0,
+                    damage: damage * 0.28,
+                    element,
+                    duration_ticks: 1,
+                    stagger: damage * 0.35,
+                });
+            }
+        }
+        WeaponAction::OrbitDrones => {
+            state.orbit_phase = state.orbit_phase.wrapping_add(1);
+            let _ = out.push(WeaponEvent::Field {
+                weapon: spec.id,
+                owner: frame.owner,
+                kind: FieldKind::OrbitDrones,
+                start: frame.position,
+                end: frame.position + aim * spec.range.min(170.0),
+                radius: spec.radius,
+                duration_ticks: 48,
+                magnitude_permille: if frame.evolution_unlocked {
+                    8_000
+                } else {
+                    4_000
+                },
+                element,
+            });
+            let drones: u8 = if frame.evolution_unlocked { 8 } else { 4 };
+            for drone in 0..drones {
+                let phase = drone as f32 / f32::from(drones);
+                let radial = Vec2::new(1.0 - phase * 2.0, (phase - 0.5) * 1.2).normalized();
+                let _ = out.push(WeaponEvent::Projectile {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    position: frame.position + radial * 44.0,
+                    velocity: aim * spec.projectile_speed,
+                    homing_target: primary_target(frame).map(|target| target.position),
+                    radius: 3.0,
+                    damage: damage * 0.18,
+                    element,
+                    penetration: 0,
+                    wall_bounces: Some(0),
+                    homing_turn_permille: 180,
+                    lifespan_ticks: Some(90),
+                    ricochet_split_every: 0,
+                    ricochet_child_damage_permille: 0,
+                });
+            }
+        }
+        WeaponAction::VanguardStrike => {
+            if let Some(target) = primary_target(frame) {
+                let direction =
+                    (target.position + target.velocity * 0.12 - frame.position).normalized();
+                let _ = out.push(WeaponEvent::Projectile {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    position: frame.position,
+                    velocity: direction * spec.projectile_speed,
+                    homing_target: Some(target.position + target.velocity * 0.12),
+                    radius: spec.radius,
+                    damage: damage * if target.rank >= 2 { 1.3 } else { 1.0 },
+                    element,
+                    penetration: 0,
+                    wall_bounces: Some(0),
+                    homing_turn_permille: 460,
+                    lifespan_ticks: Some(120),
+                    ricochet_split_every: 0,
+                    ricochet_child_damage_permille: 0,
+                });
+                if frame.evolution_unlocked {
+                    let _ = out.push(WeaponEvent::Area {
+                        weapon: spec.id,
+                        owner: frame.owner,
+                        kind: AreaKind::Shockwave,
+                        center: target.position,
+                        aim: direction,
+                        radius: 44.0,
+                        damage: damage * 0.35,
+                        element,
+                        duration_ticks: 1,
+                        stagger: damage,
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}

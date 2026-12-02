@@ -216,7 +216,10 @@ pub struct ElementalStates {
     slots: [StatusSlot; 6],
     reaction_ready_at: [u64; 6],
     superconduct_until: u64,
+    acid_exposed_until: u64,
+    acid_damage_multiplier_permille: u16,
     healing_reduced_until: u64,
+    healing_reduction_permille: u16,
     last_processed_tick: Option<u64>,
     last_break_tick: Option<u64>,
 }
@@ -326,6 +329,7 @@ impl ElementalStates {
                     event.shield_damage = hit_damage * 3.0;
                     self.healing_reduced_until =
                         tick.saturating_add(u64::from(event.duration_ticks));
+                    self.healing_reduction_permille = self.healing_reduction_permille.max(500);
                 }
                 ReactionKind::SingularitySpread => {
                     event.radius = 160.0;
@@ -436,6 +440,7 @@ impl ElementalStates {
     }
 
     pub fn damage_multiplier(&self, kind: super::DamageKind, tick: u64) -> f64 {
+        let mut multiplier = 1.0;
         if tick < self.superconduct_until
             && matches!(
                 kind,
@@ -444,18 +449,38 @@ impl ElementalStates {
                     | super::DamageKind::MainWeapon
             )
         {
-            1.35
+            multiplier *= 1.35;
+        }
+        if tick < self.acid_exposed_until {
+            multiplier *= f64::from(self.acid_damage_multiplier_permille.max(1_000)) / 1_000.0;
+        }
+        multiplier
+    }
+
+    pub fn healing_multiplier(&self, tick: u64) -> f64 {
+        if tick < self.healing_reduced_until {
+            f64::from(1_000_u16.saturating_sub(self.healing_reduction_permille)) / 1_000.0
         } else {
             1.0
         }
     }
 
-    pub fn healing_multiplier(&self, tick: u64) -> f64 {
-        if tick < self.healing_reduced_until {
-            0.5
-        } else {
-            1.0
+    /// Extends a bounded healing-debuff window and keeps the strongest reduction.
+    pub fn reduce_healing(&mut self, until_tick: u64, reduction_permille: u16) {
+        if until_tick > self.healing_reduced_until {
+            self.healing_reduced_until = until_tick;
         }
+        self.healing_reduction_permille = self
+            .healing_reduction_permille
+            .max(reduction_permille.min(900));
+    }
+
+    /// Acid pools expose a target to every damage source for the authored window.
+    pub fn expose_to_acid(&mut self, until_tick: u64, damage_multiplier_permille: u16) {
+        self.acid_exposed_until = self.acid_exposed_until.max(until_tick);
+        self.acid_damage_multiplier_permille = self
+            .acid_damage_multiplier_permille
+            .max(damage_multiplier_permille.clamp(1_000, 2_000));
     }
 
     pub fn reaction_ready_at(&self, kind: ReactionKind) -> u64 {
@@ -470,7 +495,10 @@ impl ElementalStates {
             write(ready_at);
         }
         write(self.superconduct_until);
+        write(self.acid_exposed_until);
+        write(u64::from(self.acid_damage_multiplier_permille));
         write(self.healing_reduced_until);
+        write(u64::from(self.healing_reduction_permille));
         write(u64::from(self.last_processed_tick.is_some()));
         write(self.last_processed_tick.unwrap_or_default());
         write(u64::from(self.last_break_tick.is_some()));

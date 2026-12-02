@@ -9,9 +9,11 @@ pub const MAX_ENEMY_ORBS: usize = 1_024;
 
 const MAX_ORDNANCE_SPEED: f32 = 6_000.0;
 const MAX_ORDNANCE_RADIUS: f32 = 32.0;
+const MAX_PLAYER_PROJECTILE_DAMAGE: f64 = 1.0e100;
+const MAX_ENEMY_ORB_DAMAGE: f64 = 100_000.0;
 const BOSS_LANE_CLEARANCE: f32 = 0.5;
-const HOMING_TURN_SIN: f32 = 0.039_989_334;
-const HOMING_TURN_COS: f32 = 0.999_200_1;
+#[cfg(test)]
+const HOMING_TURN_SIN: f32 = 0.022_048;
 const DELAYED_BURST_DELAY: u64 = 18;
 const DELAYED_BURST_RAMP: u64 = 24;
 
@@ -27,6 +29,11 @@ pub struct ProjectileSpec {
     pub wall_bounces: Option<u16>,
     pub armor_piercing: bool,
     pub lifespan: Option<u32>,
+    pub homing_target: Option<Vec2>,
+    pub homing_turn_permille: u16,
+    pub ricochet_split_every: u8,
+    pub ricochet_child_damage_permille: u16,
+    pub weapon_id: Option<u8>,
 }
 
 impl Default for ProjectileSpec {
@@ -42,6 +49,11 @@ impl Default for ProjectileSpec {
             wall_bounces: Some(0),
             armor_piercing: false,
             lifespan: Some(120),
+            homing_target: None,
+            homing_turn_permille: 0,
+            ricochet_split_every: 0,
+            ricochet_child_damage_permille: 0,
+            weapon_id: None,
         }
     }
 }
@@ -146,10 +158,18 @@ pub(crate) struct Shot {
     pub(crate) expires_at: Option<u64>,
     pub(crate) element: Option<Element>,
     pub(crate) armor_piercing: bool,
+    pub(crate) homing_target: Option<Vec2>,
+    pub(crate) homing_turn_permille: u16,
     pub(crate) owner: u8,
     pub(crate) hit_limit: Option<u8>,
     pub(crate) hit_count: u32,
     pub(crate) bounces: Option<u16>,
+    pub(crate) ricochet_split_every: u8,
+    pub(crate) ricochet_child_damage_permille: u16,
+    pub(crate) ricochet_bounces_total: u32,
+    pub(crate) ricochet_splits_done: u32,
+    pub(crate) ricochet_damage_permille: u16,
+    pub(crate) weapon_id: u8,
     pub(crate) recent: RecentHits,
 }
 
@@ -185,6 +205,7 @@ impl ProjectilePool {
             || usize::from(spec.owner) >= MAX_SHIPS
             || !spec.damage.is_finite()
             || spec.damage <= 0.0
+            || spec.damage > MAX_PLAYER_PROJECTILE_DAMAGE
             || spec.hit_limit == Some(0)
             || spec.wall_bounces.is_some_and(|bounces| bounces != 0)
                 && outside_walls(spec.position, spec.radius)
@@ -204,10 +225,18 @@ impl ProjectilePool {
                 .map(|lifespan| tick.saturating_add(u64::from(lifespan))),
             element: spec.element,
             armor_piercing: spec.armor_piercing,
+            homing_target: spec.homing_target.filter(|target| target.is_finite()),
+            homing_turn_permille: spec.homing_turn_permille.min(500),
             owner: spec.owner,
             hit_limit: spec.hit_limit,
             hit_count: 0,
             bounces: spec.wall_bounces,
+            ricochet_split_every: spec.ricochet_split_every.min(32),
+            ricochet_child_damage_permille: spec.ricochet_child_damage_permille.min(1_000),
+            ricochet_bounces_total: 0,
+            ricochet_splits_done: 0,
+            ricochet_damage_permille: 1_000,
+            weapon_id: spec.weapon_id.unwrap_or(u8::MAX),
             recent: RecentHits::default(),
         };
         self.traces[slot] = Trace::default();
@@ -219,17 +248,35 @@ impl ProjectilePool {
             let slot = usize::from(slot);
             let start = self.current[slot];
             self.previous[slot] = start;
-            let velocity = &mut self.velocity[slot];
+            let mut velocity = self.velocity[slot];
+            if let Some(target) = self.shots[slot].homing_target {
+                velocity = home_toward(
+                    velocity,
+                    target - start,
+                    self.shots[slot].homing_turn_permille,
+                );
+            }
             let bounces = &mut self.shots[slot].bounces;
+            let bounces_total = &mut self.shots[slot].ricochet_bounces_total;
+            let ricochet_damage = &mut self.shots[slot].ricochet_damage_permille;
             let trace = &mut self.traces[slot];
             trace.len = 0;
             self.current[slot] = if *bounces == Some(0) {
-                let end = start + *velocity * DT;
+                let end = start + velocity * DT;
                 trace.push(start, end, 0.0, 1.0);
                 end
             } else {
-                ricochet_trace(start, velocity, self.radius[slot], bounces, trace)
+                ricochet_trace(
+                    start,
+                    &mut velocity,
+                    self.radius[slot],
+                    bounces,
+                    bounces_total,
+                    ricochet_damage,
+                    trace,
+                )
             };
+            self.velocity[slot] = velocity;
         }
     }
 
@@ -256,9 +303,18 @@ impl ProjectilePool {
                 shot.owner,
                 shot.hit_limit.unwrap_or(u8::MAX),
                 u8::from(shot.armor_piercing),
+                shot.homing_turn_permille as u8,
             ]);
+            hash.bytes(&[u8::from(shot.homing_target.is_some())]);
+            hash.point(shot.homing_target.unwrap_or(Vec2::ZERO));
             hash.word(u64::from(shot.hit_count));
             hash.word(u64::from(shot.bounces.unwrap_or(u16::MAX)));
+            hash.bytes(&[shot.ricochet_split_every]);
+            hash.bytes(&shot.ricochet_child_damage_permille.to_le_bytes());
+            hash.word(u64::from(shot.ricochet_bounces_total));
+            hash.word(u64::from(shot.ricochet_splits_done));
+            hash.bytes(&shot.ricochet_damage_permille.to_le_bytes());
+            hash.bytes(&[shot.weapon_id]);
             hash.bytes(&[shot.element.map_or(0, |element| element as u8 + 1)]);
             shot.recent.write_state(hash);
         }
@@ -273,6 +329,7 @@ pub(crate) struct EnemyOrbPool {
     pub(crate) radius: Box<[f32]>,
     expires_at: Box<[Option<u64>]>,
     pub(crate) slow_ticks: Box<[u16]>,
+    pub(crate) slow_speed_permille: Box<[u16]>,
     pub(crate) damage: Box<[f64]>,
     boss_tags: Box<[Option<BossOrbTag>]>,
     boss_entries: Box<[EntityId]>,
@@ -289,6 +346,7 @@ impl EnemyOrbPool {
             radius: vec![0.0; MAX_ENEMY_ORBS].into_boxed_slice(),
             expires_at: vec![None; MAX_ENEMY_ORBS].into_boxed_slice(),
             slow_ticks: vec![0; MAX_ENEMY_ORBS].into_boxed_slice(),
+            slow_speed_permille: vec![550; MAX_ENEMY_ORBS].into_boxed_slice(),
             damage: vec![0.0; MAX_ENEMY_ORBS].into_boxed_slice(),
             boss_tags: vec![None; MAX_ENEMY_ORBS].into_boxed_slice(),
             boss_entries: vec![
@@ -307,7 +365,7 @@ impl EnemyOrbPool {
         if !valid_ordnance(spec.position, spec.velocity, spec.radius, spec.lifespan) {
             return Err(SpawnError::Invalid);
         }
-        if !spec.damage.is_finite() || spec.damage <= 0.0 || spec.damage > 100_000.0 {
+        if !spec.damage.is_finite() || spec.damage <= 0.0 || spec.damage > MAX_ENEMY_ORB_DAMAGE {
             return Err(SpawnError::Invalid);
         }
         let id = self.slots.insert().ok_or(SpawnError::Capacity)?;
@@ -321,6 +379,7 @@ impl EnemyOrbPool {
             .map(|lifespan| tick.saturating_add(u64::from(lifespan)));
         self.damage[slot] = spec.damage;
         self.slow_ticks[slot] = 0;
+        self.slow_speed_permille[slot] = 550;
         self.boss_tags[slot] = None;
         Ok(id)
     }
@@ -337,7 +396,7 @@ impl EnemyOrbPool {
         if !valid_ordnance(spec.position, spec.velocity, spec.radius, spec.lifespan)
             || !spec.damage.is_finite()
             || spec.damage <= 0.0
-            || spec.damage > 100_000.0
+            || spec.damage > MAX_ENEMY_ORB_DAMAGE
             || !valid_safe_lane(lane)
         {
             return Err(SpawnError::Invalid);
@@ -358,6 +417,7 @@ impl EnemyOrbPool {
             .map(|lifespan| tick.saturating_add(u64::from(lifespan)));
         self.damage[slot] = spec.damage;
         self.slow_ticks[slot] = 0;
+        self.slow_speed_permille[slot] = 550;
         self.boss_tags[slot] = Some(BossOrbTag {
             id,
             owner,
@@ -377,8 +437,9 @@ impl EnemyOrbPool {
             self.previous[slot] = self.current[slot];
             let factor = if self.slow_ticks[slot] > 0 {
                 self.slow_ticks[slot] -= 1;
-                0.55
+                f32::from(self.slow_speed_permille[slot]) / 1_000.0
             } else {
+                self.slow_speed_permille[slot] = 550;
                 1.0
             };
             self.current[slot] += self.velocity[slot] * (DT * factor);
@@ -441,7 +502,7 @@ impl EnemyOrbPool {
             let mut velocity = previous_velocity;
             match tag.pattern {
                 PatternKind::HomingOrbs if target.is_finite() => {
-                    velocity = home_toward(velocity, target - self.previous[slot]);
+                    velocity = home_toward(velocity, target - self.previous[slot], 63);
                 }
                 PatternKind::GravityArc if target.is_finite() => {
                     let horizontal = (target.x - self.previous[slot].x).clamp(-260.0, 260.0);
@@ -563,6 +624,14 @@ impl EnemyOrbPool {
         orb_right < left || orb_left > right
     }
 
+    pub(crate) fn is_boss_orb(&self, slot: usize) -> bool {
+        self.boss_tags
+            .get(slot)
+            .copied()
+            .flatten()
+            .is_some_and(|tag| self.slots.id_at(slot) == Some(tag.id))
+    }
+
     pub(crate) fn intersect_boss_lanes(&self, left: &mut f32, right: &mut f32) {
         for &id in &self.boss_entries[..self.boss_count] {
             let slot = usize::from(id.index);
@@ -592,6 +661,7 @@ impl EnemyOrbPool {
             hash.word(self.expires_at[slot].unwrap_or(u64::MAX));
             hash.real(self.damage[slot]);
             hash.bytes(&self.slow_ticks[slot].to_le_bytes());
+            hash.bytes(&self.slow_speed_permille[slot].to_le_bytes());
             match self.boss_tags[slot] {
                 Some(tag) if self.slots.id_at(slot) == Some(tag.id) => {
                     hash.bytes(&[1, tag.pattern as u8]);
@@ -683,14 +753,17 @@ fn motion_scale(displacement: Vec2, velocity: Vec2) -> f32 {
     }
 }
 
-fn home_toward(velocity: Vec2, target_delta: Vec2) -> Vec2 {
+fn home_toward(velocity: Vec2, target_delta: Vec2, turn_permille: u16) -> Vec2 {
     let speed = velocity.length();
     let direction = velocity.normalized();
     let desired = target_delta.normalized();
     if speed == 0.0 || direction == Vec2::ZERO || desired == Vec2::ZERO {
         return velocity;
     }
-    let steered = if direction.dot(desired) >= HOMING_TURN_COS {
+    let angle = f32::from(turn_permille.min(500)) * 0.000_35;
+    let turn_sin = angle - angle * angle * angle / 6.0;
+    let turn_cos = 1.0 - angle * angle * 0.5;
+    let steered = if direction.dot(desired) >= turn_cos {
         desired
     } else {
         let turn_sign = if direction.cross(desired) < 0.0 {
@@ -699,8 +772,8 @@ fn home_toward(velocity: Vec2, target_delta: Vec2) -> Vec2 {
             1.0
         };
         Vec2::new(
-            HOMING_TURN_COS * direction.x - turn_sign * HOMING_TURN_SIN * direction.y,
-            turn_sign * HOMING_TURN_SIN * direction.x + HOMING_TURN_COS * direction.y,
+            turn_cos * direction.x - turn_sign * turn_sin * direction.y,
+            turn_sign * turn_sin * direction.x + turn_cos * direction.y,
         )
         .normalized()
     };
@@ -808,6 +881,8 @@ fn ricochet_trace(
     velocity: &mut Vec2,
     radius: f32,
     bounces: &mut Option<u16>,
+    bounces_total: &mut u32,
+    ricochet_damage: &mut u16,
     trace: &mut Trace,
 ) -> Vec2 {
     let mut time = 0.0;
@@ -842,6 +917,8 @@ fn ricochet_trace(
         if let Some(remaining) = bounces {
             *remaining -= 1;
         }
+        *bounces_total = bounces_total.saturating_add(1);
+        *ricochet_damage = (u32::from(*ricochet_damage) * 850 / 1_000).max(80) as u16;
     }
     let end = start + *velocity * (DT * (1.0 - time));
     trace.push(start, end, time, 1.0);
@@ -959,12 +1036,16 @@ mod tests {
     fn wall_overshoot_becomes_a_second_collision_leg() {
         let mut velocity = Vec2::new(600.0, 0.0);
         let mut remaining = Some(1);
+        let mut bounce_total = 0;
+        let mut ricochet_damage = 1_000;
         let mut trace = Trace::default();
         let end = ricochet_trace(
             Vec2::new(442.0, 60.0),
             &mut velocity,
             3.0,
             &mut remaining,
+            &mut bounce_total,
+            &mut ricochet_damage,
             &mut trace,
         );
         assert_eq!(trace.legs().len(), 2);
@@ -972,22 +1053,60 @@ mod tests {
         assert_eq!(velocity.x, -600.0);
         assert!((end.x - 442.0).abs() < 0.001);
         assert_eq!(remaining, Some(0));
+        assert_eq!(bounce_total, 1);
+        assert_eq!(ricochet_damage, 850);
     }
 
     #[test]
     fn corner_reflects_both_axes_as_one_bounce() {
         let mut velocity = Vec2::new(600.0, 600.0);
         let mut remaining = Some(2);
+        let mut bounce_total = 0;
+        let mut ricochet_damage = 1_000;
         let end = ricochet_trace(
             Vec2::new(442.0, 792.0),
             &mut velocity,
             3.0,
             &mut remaining,
+            &mut bounce_total,
+            &mut ricochet_damage,
             &mut Trace::default(),
         );
         assert_eq!(remaining, Some(1));
         assert_eq!(velocity, Vec2::new(-600.0, -600.0));
         assert!((end - Vec2::new(442.0, 792.0)).length() < 0.001);
+    }
+
+    #[test]
+    fn eternal_w1_orb_damage_decays_to_eight_percent_then_stays_alive_and_finite() {
+        let mut pool = ProjectilePool::new();
+        let id = pool
+            .spawn(
+                ProjectileSpec {
+                    position: Vec2::new(225.0, 400.0),
+                    velocity: Vec2::new(6_000.0, 0.0),
+                    damage: 500.0,
+                    wall_bounces: None,
+                    hit_limit: None,
+                    lifespan: None,
+                    ricochet_split_every: 0,
+                    ricochet_child_damage_permille: 80,
+                    weapon_id: Some(starsweep_content::WeaponId::W01Ricochet as u8),
+                    ..ProjectileSpec::default()
+                },
+                0,
+            )
+            .unwrap();
+        for _ in 0..900 {
+            pool.step();
+        }
+        let slot = usize::from(id.index);
+        assert_eq!(pool.shots[slot].ricochet_damage_permille, 80);
+        assert_eq!(pool.shots[slot].bounces, None);
+        assert!(pool.shots[slot].expires_at.is_none());
+        assert!(pool.slots.contains(id));
+        assert!(pool.current[slot].is_finite());
+        assert!(pool.velocity[slot].is_finite());
     }
 
     fn test_lane() -> SafeLane {
