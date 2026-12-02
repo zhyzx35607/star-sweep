@@ -24,7 +24,7 @@ Requirements are Rust stable with `wasm32-unknown-unknown`, `wasm-pack`, and Nod
 
 ```sh
 npm ci
-wasm-pack build crates/starsweep-wasm --target web --release --out-dir ../../web/src/wasm-pkg
+wasm-pack build crates/starsweep-wasm --target web --release --out-dir ../../web/public/wasm-pkg
 npm run dev
 ```
 

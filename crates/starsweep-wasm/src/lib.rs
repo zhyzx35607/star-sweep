@@ -7,6 +7,12 @@ const SHIP_FLOATS: usize = 8;
 const VIRUS_FLOATS: usize = 10;
 const MAX_RENDER_VIRUSES: usize = 512;
 
+/// Returns the linear memory backing the packed render snapshot.
+#[wasm_bindgen]
+pub fn linear_memory() -> JsValue {
+    wasm_bindgen::memory()
+}
+
 /// Owns the authoritative simulation and exposes packed render data without JSON serialization.
 #[wasm_bindgen]
 pub struct WasmGame {
@@ -60,8 +66,9 @@ impl WasmGame {
             overdrive: self.overdrive,
         };
         self.world.step(input);
-        self.refresh_render_data();
-        self.world.state_hash()
+        let state_hash = self.world.state_hash();
+        self.refresh_render_data(state_hash);
+        state_hash
     }
 
     /// Float layout: tick, hash-low, ship-count, virus-count, then packed ship and virus rows.
@@ -98,18 +105,16 @@ impl WasmGame {
 }
 
 impl WasmGame {
-    fn refresh_render_data(&mut self) {
+    fn refresh_render_data(&mut self, state_hash: u64) {
         let ship = self.world.ship(self.pilot);
         self.render[0] = self.world.tick() as f32;
-        self.render[1] = self.world.state_hash() as u32 as f32;
+        self.render[1] = state_hash as u32 as f32;
         self.render[2] = u8::from(ship.is_some()) as f32;
-        let mut viruses = Vec::with_capacity(MAX_RENDER_VIRUSES);
-        self.world.for_each_virus(|virus| viruses.push(virus));
-        let count = viruses.len().min(MAX_RENDER_VIRUSES);
-        self.render[3] = count as f32;
+        let render = &mut self.render;
+        let mut count = 0;
         let mut offset = 8;
         if let Some(ship) = ship {
-            self.render[offset..offset + SHIP_FLOATS].copy_from_slice(&[
+            render[offset..offset + SHIP_FLOATS].copy_from_slice(&[
                 ship.position.x,
                 ship.position.y,
                 ship.velocity.x,
@@ -121,14 +126,17 @@ impl WasmGame {
             ]);
         }
         offset += SHIP_FLOATS;
-        for virus in viruses.into_iter().take(count) {
+        self.world.for_each_virus(|virus| {
+            if count >= MAX_RENDER_VIRUSES {
+                return;
+            }
             let rank = match virus.rank {
                 EnemyRank::Normal => 0.0,
                 EnemyRank::Elite => 1.0,
                 EnemyRank::MiniBoss => 2.0,
                 EnemyRank::Boss => 3.0,
             };
-            self.render[offset..offset + VIRUS_FLOATS].copy_from_slice(&[
+            render[offset..offset + VIRUS_FLOATS].copy_from_slice(&[
                 virus.position.x,
                 virus.position.y,
                 virus.velocity.x,
@@ -141,6 +149,8 @@ impl WasmGame {
                 virus.stagger as f32,
             ]);
             offset += VIRUS_FLOATS;
-        }
+            count += 1;
+        });
+        render[3] = count as f32;
     }
 }

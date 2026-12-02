@@ -24,7 +24,7 @@ starsweep-core ─ starsweep-replay ─ starsweep-wasm ─ WebGL2 客户端
 
 ```sh
 npm ci
-wasm-pack build crates/starsweep-wasm --target web --release --out-dir ../../web/src/wasm-pkg
+wasm-pack build crates/starsweep-wasm --target web --release --out-dir ../../web/public/wasm-pkg
 npm run dev
 ```
 

@@ -11,7 +11,11 @@ type RustGame = {
   spawn_demo_virus(species: number, x: number, y: number): boolean
 }
 
-type WasmModule = { default: () => Promise<void>; WasmGame: new (seed: number) => RustGame }
+type WasmModule = {
+  default: () => Promise<void>
+  linear_memory: () => WebAssembly.Memory
+  WasmGame: new (seed: number) => RustGame
+}
 
 const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')!
 const ctx = canvas.getContext('webgl2', { alpha: false, antialias: true })
@@ -20,7 +24,8 @@ const status = document.querySelector<HTMLElement>('#status')!
 const score = document.querySelector<HTMLElement>('#score')!
 const startButton = document.querySelector<HTMLButtonElement>('#start')!
 const studio = document.querySelector<HTMLElement>('#studio')!
-const gameUrl = './wasm-pkg/starsweep_wasm.js'
+const gameUrl = new URL('wasm-pkg/starsweep_wasm.js', document.baseURI).href
+const renderPoints = new Float32Array(513 * 5)
 
 let game: RustGame | null = null
 let data: Float32Array | null = null
@@ -53,6 +58,7 @@ function createPipeline(gl: WebGL2RenderingContext): void {
   glBuffer = gl.createBuffer()
   gl.useProgram(glProgram)
   gl.bindBuffer(gl.ARRAY_BUFFER, glBuffer)
+  gl.bufferData(gl.ARRAY_BUFFER, renderPoints.byteLength, gl.DYNAMIC_DRAW)
   const position = gl.getAttribLocation(glProgram, 'position')
   const tint = gl.getAttribLocation(glProgram, 'tint')
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 20, 0)
@@ -72,18 +78,27 @@ function draw(): void {
   if (!data) return
   const gl = ctx
   if (gl && glProgram && glBuffer) {
-    const points: number[] = []
-    const add = (x: number, y: number, r: number, g: number, b: number) => points.push(x / 225 - 1, 1 - y / 400, r, g, b)
-    add(data[8], data[9], 0.25, 0.95, 0.86)
+    let pointCount = 1
+    renderPoints[0] = data[8] / 225 - 1
+    renderPoints[1] = 1 - data[9] / 400
+    renderPoints[2] = 0.25
+    renderPoints[3] = 0.95
+    renderPoints[4] = 0.86
     const count = Math.min(512, data[3])
     for (let i = 0, offset = 16; i < count; i++, offset += 10) {
       const boss = data[offset + 7] > 1
-      add(data[offset], data[offset + 1], boss ? 1 : 0.95, boss ? 0.2 : 0.38, boss ? 0.45 : 0.75)
+      const pointOffset = pointCount * 5
+      renderPoints[pointOffset] = data[offset] / 225 - 1
+      renderPoints[pointOffset + 1] = 1 - data[offset + 1] / 400
+      renderPoints[pointOffset + 2] = boss ? 1 : 0.95
+      renderPoints[pointOffset + 3] = boss ? 0.2 : 0.38
+      renderPoints[pointOffset + 4] = boss ? 0.45 : 0.75
+      pointCount++
     }
     gl.clearColor(0.015, 0.025, 0.075, 1); gl.clear(gl.COLOR_BUFFER_BIT)
     gl.useProgram(glProgram); gl.bindBuffer(gl.ARRAY_BUFFER, glBuffer)
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(points), gl.DYNAMIC_DRAW)
-    gl.drawArrays(gl.POINTS, 0, points.length / 5)
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, renderPoints, 0, pointCount * 5)
+    gl.drawArrays(gl.POINTS, 0, pointCount)
   } else if (fallback) {
     fallback.fillStyle = '#05091c'; fallback.fillRect(0, 0, canvas.width, canvas.height)
     fallback.fillStyle = '#42f4dd'; fallback.beginPath(); fallback.arc(data[8] * canvas.width / 450, data[9] * canvas.height / 800, 9, 0, Math.PI * 2); fallback.fill()
@@ -113,7 +128,7 @@ async function launch(): Promise<void> {
     game = new module.WasmGame(20260417)
     game.spawn_demo_virus(0, 225, 160); game.spawn_demo_virus(7, 115, 240); game.spawn_demo_virus(12, 335, 220)
     game.set_pointer(pointer.x, pointer.y, true)
-    const wasmMemory = (module as WasmModule & { memory: WebAssembly.Memory }).memory
+    const wasmMemory = module.linear_memory()
     data = new Float32Array(wasmMemory.buffer, game.render_data_ptr(), game.render_data_len())
     status.textContent = 'RUST SIMULATION ONLINE · 60 HZ'
     running = true; previousFrame = performance.now(); requestAnimationFrame(frame)

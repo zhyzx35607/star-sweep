@@ -4,6 +4,7 @@ dist/
 target/
 pkg/
 web/src/wasm-pkg/
+web/public/wasm-pkg/
 playwright-report/
 test-results/
 .playwright/
