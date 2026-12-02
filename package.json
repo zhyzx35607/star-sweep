@@ -13,10 +13,6 @@
     "typecheck": "npm run typecheck:web",
     "test:e2e": "playwright test",
     "typecheck:web": "tsc -p web/tsconfig.json --noEmit",
-    "sim": "tsc -p tsconfig.sim.json && node .sim/tools/sim.js",
-    "sim:balance": "tsc -p tsconfig.sim.json && node .sim/tools/balance.js",
-    "check:balance": "tsc -p tsconfig.sim.json && node .sim/tools/balance.js quick",
-    "gen:audio": "tsc -p tsconfig.sim.json && node .sim/tools/gen_audio.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
