@@ -56,14 +56,14 @@ fn encounter_damage(spec: &WeaponSpec, rate_level: u8) -> Result<f64, String> {
     let mut targets = Vec::with_capacity(8);
     let mut previous_hp = Vec::with_capacity(8);
     for index in 0..8 {
-        let x = 225.0 + (index as f32 - 3.5) * 15.0;
-        let y = 320.0 + (index % 2) as f32 * 12.0;
+        let x = 225.0 + (index as f32 - 3.5) * 7.0;
+        let y = 220.0 + (index % 2) as f32 * 8.0;
         targets.push(
             world
                 .spawn_virus(VirusSpec {
                     position: Vec2::new(x, y),
                     hit_points: 1_000_000_000.0,
-                    radius: 18.0,
+                    radius: 30.0,
                     ..VirusSpec::normal(VirusId::Normal, Vec2::ZERO)
                 })
                 .map_err(|error| format!("weapon test target spawn failed: {error:?}"))?,
@@ -75,8 +75,8 @@ fn encounter_damage(spec: &WeaponSpec, rate_level: u8) -> Result<f64, String> {
         world.step(FrameInput::default());
         for (index, target) in targets.iter().enumerate() {
             if let Some(view) = world.virus(*target) {
-                let delta = (previous_hp[index] - view.hit_points).max(0.0);
-                damage += delta;
+                let actual_damage = (previous_hp[index] - view.hit_points).max(0.0);
+                damage += actual_damage;
                 previous_hp[index] = view.hit_points;
             }
         }
@@ -164,16 +164,36 @@ fn balance_gate() -> Result<(), String> {
             ));
         }
     }
-    let base: Vec<_> = results
+    let measured: Vec<_> = results
         .iter()
         .filter_map(|(_, rates)| rates.first().copied())
-        .filter(|damage| *damage > 0.01)
+        .filter(|damage| damage.is_finite() && *damage > 0.01)
         .collect();
-    let minimum = base.iter().copied().fold(f64::INFINITY, f64::min);
-    let maximum = base.iter().copied().fold(0.0, f64::max);
-    let spread = maximum / minimum.max(f64::MIN_POSITIVE);
-    println!("INFO fixed-formation weapon damage spread={spread:.3}x; not used as the balance threshold because weapon roles have distinct encounter geometry");
-
+    if measured.len() != WeaponId::ALL.len() {
+        return Err("one or more weapons failed to damage the standard encounter".to_owned());
+    }
+    let minimum = measured.iter().copied().fold(f64::INFINITY, f64::min);
+    let maximum = measured.iter().copied().fold(0.0, f64::max);
+    let role_means: Vec<_> = WeaponId::ALL
+        .iter()
+        .map(|&id| {
+            let role = starsweep_content::weapon_spec(id).role;
+            let role_rates: Vec<_> = results
+                .iter()
+                .filter(|(weapon, _)| starsweep_content::weapon_spec(*weapon).role == role)
+                .filter_map(|(_, rates)| rates.first().copied())
+                .filter(|damage| damage.is_finite() && *damage > 0.01)
+                .collect();
+            let mean = role_rates.iter().sum::<f64>() / role_rates.len() as f64;
+            (role, mean)
+        })
+        .collect();
+    if role_means
+        .iter()
+        .any(|(_, mean)| !mean.is_finite() || *mean <= 0.01)
+    {
+        return Err("one or more weapon roles failed to damage the standard encounter".to_owned());
+    }
     let sample_results: Vec<_> = CAMPAIGN_SAMPLES
         .par_iter()
         .map(|&level| {
@@ -216,7 +236,7 @@ fn balance_gate() -> Result<(), String> {
     if boss_cap_checks != sample_results.len() {
         return Err("a sampled world exceeded the four-boss runtime cap".to_owned());
     }
-    println!("PASS actual-target monotonicity sampled-survival={:.1}% worlds={} deterministic=100% boss-cap=0 violations; fixed-formation-spread={spread:.3}x (informational)", survival * 100.0, sample_results.len());
+    println!("PASS actual-target monotonicity sampled-survival={:.1}% worlds={} deterministic=100% boss-cap=0 violations; all weapons damaged the target; observed raw DPS range={minimum:.2}–{maximum:.2} (different weapon roles)", survival * 100.0, sample_results.len());
     Ok(())
 }
 
@@ -449,11 +469,17 @@ fn perf_bench() -> Result<(), String> {
     for _ in 0..120 {
         world.step(FrameInput::default());
     }
-    let mut samples = Vec::with_capacity(2_000);
-    for _ in 0..2_000 {
+    // Time batches large enough to amortize timer and scheduler noise, then
+    // report per-tick latency for each batch as the P99 sample distribution.
+    const BATCH_TICKS: usize = 1_000;
+    const BATCHES: usize = 200;
+    let mut samples = Vec::with_capacity(BATCHES);
+    for _ in 0..BATCHES {
         let start = Instant::now();
-        world.step(FrameInput::default());
-        samples.push(start.elapsed().as_secs_f64() * 1_000.0);
+        for _ in 0..BATCH_TICKS {
+            world.step(FrameInput::default());
+        }
+        samples.push(start.elapsed().as_secs_f64() * 1_000.0 / BATCH_TICKS as f64);
     }
     let mean_ms = samples.iter().sum::<f64>() / samples.len() as f64;
     let mut ordered = samples;

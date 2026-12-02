@@ -3911,8 +3911,24 @@ impl SimWorld {
                     stagger,
                     ..
                 } => {
+                    let tick_scale = match kind {
+                        AreaKind::FlameCone
+                        | AreaKind::AcidPool
+                        | AreaKind::TimeDome
+                        | AreaKind::SawArc
+                        | AreaKind::Singularity
+                        | AreaKind::NuclearZone => 0.12,
+                        _ => 1.0,
+                    };
                     self.resolve_weapon_area(
-                        owner, kind, center, aim, radius, damage, element, stagger,
+                        owner,
+                        kind,
+                        center,
+                        aim,
+                        radius,
+                        damage * tick_scale,
+                        element,
+                        stagger * tick_scale,
                     );
                     let _ = duration_ticks;
                 }

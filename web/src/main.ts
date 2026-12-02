@@ -122,6 +122,7 @@ function frame(time: number): void {
 async function launch(): Promise<void> {
   startButton.disabled = true
   try {
+    audio.setScene('combat')
     audio.unlock()
     const module = await import(/* @vite-ignore */ gameUrl) as WasmModule
     await module.default()
@@ -132,7 +133,7 @@ async function launch(): Promise<void> {
     data = new Float32Array(wasmMemory.buffer, game.render_data_ptr(), game.render_data_len())
     status.textContent = 'RUST SIMULATION ONLINE · 60 HZ'
     running = true; previousFrame = performance.now(); requestAnimationFrame(frame)
-    audio.setMuted(false); audio.play('shoot')
+    audio.play('shoot')
   } catch (error) {
     status.textContent = `Build the Rust runtime with wasm-pack to launch · ${String(error)}`
   } finally { startButton.disabled = false }
@@ -150,6 +151,13 @@ startButton.addEventListener('click', () => void launch())
 document.querySelector<HTMLButtonElement>('#studioToggle')!.addEventListener('click', () => studio.hidden = !studio.hidden)
 document.querySelector<HTMLButtonElement>('#addVirus')!.addEventListener('click', () => { game?.spawn_demo_virus(Number((document.querySelector<HTMLSelectElement>('#virusKind')!).value), 80 + Math.random() * 290, 90); status.textContent = 'STUDIO · VIRUS SPAWNED INTO LIVE SIMULATION' })
 document.querySelector<HTMLInputElement>('#volume')!.addEventListener('input', event => audio.setVolume(Number((event.target as HTMLInputElement).value) / 100))
+document.querySelector<HTMLInputElement>('#musicVolume')!.addEventListener('input', event => audio.setMusicVolume(Number((event.target as HTMLInputElement).value) / 100))
+document.querySelector<HTMLInputElement>('#effectsVolume')!.addEventListener('input', event => audio.setEffectsVolume(Number((event.target as HTMLInputElement).value) / 100))
+document.querySelector<HTMLButtonElement>('#mute')!.addEventListener('click', event => {
+  const button = event.currentTarget as HTMLButtonElement
+  const muted = button.getAttribute('aria-pressed') !== 'true'
+  button.setAttribute('aria-pressed', String(muted)); button.textContent = muted ? 'UNMUTE' : 'MUTE'; audio.setMuted(muted)
+})
 if (ctx) createPipeline(ctx)
 window.addEventListener('resize', resize)
 resize()

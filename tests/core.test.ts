@@ -221,3 +221,16 @@ describe('StarSweep 核心数值、生成与碰撞测试', () => {
     expect(res.coins).toBeGreaterThanOrEqual(0)
   })
 })
+
+describe('逐武器逐等级的实战数值回归', () => {
+  const checkpoints = [1, 5, 10, 20, 36]
+  const cases = WINGMAN_DEFS.flatMap(def => checkpoints.map(level => [def, level] as const))
+
+  it.each(cases)('%s remains finite and damaging at level %i', (def, level) => {
+    const params = resolveWingman(def, level, Math.min(level, 36))
+    const damage = def.edps(params)
+    expect(Number.isFinite(damage)).toBe(true)
+    expect(damage).toBeGreaterThan(0)
+    expect(Object.values(params).every(Number.isFinite)).toBe(true)
+  })
+})
