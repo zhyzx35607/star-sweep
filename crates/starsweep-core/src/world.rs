@@ -82,6 +82,11 @@ fn boss_instance_owner(instance: BossInstance) -> EntityId {
     }
 }
 
+fn combine_move_speed_permille(passive: u16, temporary: u16) -> u16 {
+    let combined = u32::from(passive) * u32::from(temporary) / 1_000;
+    combined.min(u32::from(u16::MAX)) as u16
+}
+
 fn effect_variant(effect: starsweep_boss::PartEffect) -> u8 {
     match effect {
         starsweep_boss::PartEffect::ReduceSpeed { .. } => 0,
@@ -424,6 +429,18 @@ fn apply_hook_to_weapon_event(
             *radius *= f32::from(hook.area_radius_permille) / 1_000.0;
         }
     }
+}
+
+fn crit_chance_with_combat_bonuses(
+    base_chance_permille: u16,
+    combo_bonus_basis_points: u16,
+    overdrive_multiplier_basis_points: u16,
+) -> u16 {
+    let combo_bonus_permille = u32::from(combo_bonus_basis_points) / 10;
+    let chance_with_combo = u32::from(base_chance_permille).saturating_add(combo_bonus_permille);
+    let chance_with_overdrive =
+        chance_with_combo.saturating_mul(u32::from(overdrive_multiplier_basis_points)) / 10_000;
+    chance_with_overdrive.min(1_000) as u16
 }
 
 const HIT_COOLDOWN_TICKS: u32 = 6;
@@ -1231,20 +1248,21 @@ impl SimWorld {
             } else {
                 1_000
             };
-            self.roguelike_build
+            let passive = self
+                .roguelike_build
                 .apply(starsweep_roguelike::HookContext {
                     event: starsweep_roguelike::HookEvent::Passive,
                     weapon: starsweep_roguelike::WeaponClass::Any,
                     player_health_permille,
                     ..starsweep_roguelike::HookContext::default()
                 })
-                .move_speed_permille
-                .saturating_mul(if self.tick < self.roguelike_move_speed_until[index] {
-                    self.roguelike_move_speed_permille[index]
-                } else {
-                    1_000
-                })
-                / 1_000
+                .move_speed_permille;
+            let temporary = if self.tick < self.roguelike_move_speed_until[index] {
+                self.roguelike_move_speed_permille[index]
+            } else {
+                1_000
+            };
+            combine_move_speed_permille(passive, temporary)
         });
         self.ships
             .move_all_with_speed_modifiers(&input, &move_speed_permille);
@@ -3482,19 +3500,19 @@ impl SimWorld {
                     });
                 let combo_crit = self.ship_combat[slot]
                     .combo()
-                    .critical_bonus_basis_points(self.tick)
-                    / 10;
-                hook.crit_chance_permille = hook
-                    .crit_chance_permille
-                    .saturating_add(combo_crit)
-                    .min(1_000);
+                    .critical_bonus_basis_points(self.tick);
+                let overdrive_activation = self.ship_combat[slot].overdrive().activation(self.tick);
+                hook.crit_chance_permille = crit_chance_with_combat_bonuses(
+                    hook.crit_chance_permille,
+                    combo_crit,
+                    overdrive_activation.map_or(10_000, |activation| {
+                        activation.critical_chance_multiplier_basis_points
+                    }),
+                );
                 hook.crit_damage_permille = hook.crit_damage_permille.max(2_000);
-                let overdrive_rate = self.ship_combat[slot]
-                    .overdrive()
-                    .activation(self.tick)
-                    .map_or(10_000_u32, |activation| {
-                        u32::from(activation.fire_rate_multiplier_basis_points)
-                    });
+                let overdrive_rate = overdrive_activation.map_or(10_000_u32, |activation| {
+                    u32::from(activation.fire_rate_multiplier_basis_points)
+                });
                 let rate_bonus = (overdrive_rate
                     * u32::from(self.ships.weapon_rate_buff_permille[slot])
                     / 1_000)
@@ -3580,10 +3598,8 @@ impl SimWorld {
             if self.ships.slots.id_at(ship).is_none() {
                 continue;
             }
-            let overdrive = self.ship_combat[ship]
-                .overdrive()
-                .activation(self.tick)
-                .is_some();
+            let overdrive_activation = self.ship_combat[ship].overdrive().activation(self.tick);
+            let overdrive = overdrive_activation.is_some();
             let combo_score = self.ship_combat[ship].combo().score();
             for slot in 0..2 {
                 let Some(weapon) = self.weapon_ids[ship][slot] else {
@@ -3599,7 +3615,7 @@ impl SimWorld {
                 if aim == Vec2::ZERO {
                     aim = Vec2::new(0.0, -1.0);
                 }
-                let hook = self
+                let mut hook = self
                     .roguelike_build
                     .apply(starsweep_roguelike::HookContext {
                         event: starsweep_roguelike::HookEvent::Shot,
@@ -3617,6 +3633,15 @@ impl SimWorld {
                         wall_bounces: u16::MAX,
                         ricochet_limit: None,
                     });
+                hook.crit_chance_permille = crit_chance_with_combat_bonuses(
+                    hook.crit_chance_permille,
+                    self.ship_combat[ship]
+                        .combo()
+                        .critical_bonus_basis_points(self.tick),
+                    overdrive_activation.map_or(10_000, |activation| {
+                        activation.critical_chance_multiplier_basis_points
+                    }),
+                );
                 self.apply_roguelike_resources(ship, hook);
                 let frame = WeaponFrame {
                     tick: self.tick,
@@ -3886,6 +3911,9 @@ impl SimWorld {
                         arc_count += 1;
                     }
                 });
+            if arc_count == MAX_ARCS_PER_TICK {
+                break;
+            }
         }
 
         for (left_slot, right_slot) in arcs.into_iter().take(arc_count) {
@@ -4527,37 +4555,54 @@ impl SimWorld {
     }
 
     fn refresh_w1_at_fusion_gates(&mut self) {
+        // Build the small set of active W7 gates once. The projectile pool can
+        // contain thousands of persistent W1 shots, so scanning all 128 effect
+        // slots from inside the per-projectile loop is needlessly quadratic in
+        // the number of W1 shots and effect capacity (most ticks have no gate).
+        let mut boost_gates = [(Vec2::ZERO, Vec2::ZERO, 0.0_f32); 128];
+        let mut boost_gate_count = 0;
+        for effect in self.active_weapon_effects.iter().flatten() {
+            if let WeaponEvent::Field {
+                weapon: WeaponId::W07BoostLine,
+                kind: FieldKind::BoostLine,
+                start,
+                end,
+                radius,
+                magnitude_permille,
+                ..
+            } = effect.event
+            {
+                if magnitude_permille > 1_500 {
+                    boost_gates[boost_gate_count] = (start, end, radius);
+                    boost_gate_count += 1;
+                }
+            }
+        }
+        if boost_gate_count == 0 {
+            return;
+        }
+
         for &slot in self.projectiles.slots.indices() {
             let index = usize::from(slot);
             if self.projectiles.shots[index].weapon_id != WeaponId::W01Ricochet as u8 {
                 continue;
             }
             let traces = self.projectiles.traces[index].legs();
-            let refreshed = self.active_weapon_effects.iter().flatten().any(|effect| {
-                let WeaponEvent::Field {
-                    weapon: WeaponId::W07BoostLine,
-                    kind: FieldKind::BoostLine,
-                    start: gate_start,
-                    end: gate_end,
-                    radius,
-                    magnitude_permille,
-                    ..
-                } = effect.event
-                else {
-                    return false;
-                };
-                if magnitude_permille <= 1_500 {
-                    return false;
-                }
-                traces.iter().any(|leg| {
-                    segments_intersect(leg.start, leg.end, gate_start, gate_end)
-                        || starsweep_math::distance_point_to_segment(
-                            leg.start, gate_start, gate_end,
-                        ) <= radius + self.projectiles.radius[index]
-                        || starsweep_math::distance_point_to_segment(leg.end, gate_start, gate_end)
-                            <= radius + self.projectiles.radius[index]
-                })
-            });
+            let projectile_radius = self.projectiles.radius[index];
+            let refreshed =
+                boost_gates[..boost_gate_count]
+                    .iter()
+                    .any(|&(gate_start, gate_end, radius)| {
+                        traces.iter().any(|leg| {
+                            segments_intersect(leg.start, leg.end, gate_start, gate_end)
+                                || starsweep_math::distance_point_to_segment(
+                                    leg.start, gate_start, gate_end,
+                                ) <= radius + projectile_radius
+                                || starsweep_math::distance_point_to_segment(
+                                    leg.end, gate_start, gate_end,
+                                ) <= radius + projectile_radius
+                        })
+                    });
             if refreshed {
                 self.projectiles.shots[index].ricochet_damage_permille = 1_000;
                 self.projectiles.velocity[index] = self.projectiles.velocity[index] * 1.08;
@@ -6520,8 +6565,8 @@ mod tests {
     use starsweep_content::{BossId, VirusId, BOSS_SPECS};
 
     use super::{
-        profile_for, species_index, AbilityPhaseState, FxKind, ProjectileTarget, SimWorld,
-        SweptCircleAabb, TickResult,
+        combine_move_speed_permille, crit_chance_with_combat_bonuses, profile_for, species_index,
+        AbilityPhaseState, FxKind, ProjectileTarget, SimWorld, SweptCircleAabb, TickResult,
     };
     use crate::{
         CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput,
@@ -6537,6 +6582,23 @@ mod tests {
             }; MAX_SHIPS],
             paused: false,
         }
+    }
+
+    #[test]
+    fn combo_and_overdrive_crit_bonuses_compose_and_remain_capped() {
+        // The 2,500bp SSS bonus adds 25 percentage points to the hook/relic
+        // chance; active overdrive then multiplies that combined chance by 1.5.
+        assert_eq!(crit_chance_with_combat_bonuses(200, 2_500, 10_000), 450);
+        assert_eq!(crit_chance_with_combat_bonuses(200, 2_500, 15_000), 675);
+        assert_eq!(crit_chance_with_combat_bonuses(900, 2_500, 15_000), 1_000);
+    }
+
+    #[test]
+    fn move_speed_modifiers_compound_without_u16_saturation_corrupting_the_default() {
+        assert_eq!(combine_move_speed_permille(1_000, 1_000), 1_000);
+        assert_eq!(combine_move_speed_permille(1_200, 1_500), 1_800);
+        assert_eq!(combine_move_speed_permille(600, 1_000), 600);
+        assert_eq!(combine_move_speed_permille(u16::MAX, u16::MAX), u16::MAX);
     }
 
     fn authored_boss_world(boss: BossId) -> (SimWorld, crate::EntityId) {
@@ -7162,6 +7224,59 @@ mod tests {
         assert!(world.projectiles.shots[parent_index].hit_limit.unwrap() >= 3);
         assert!((world.projectiles.shots[parent_index].damage - 13.5).abs() < 0.001);
         assert_eq!(world.boost_gate_mask[parent_index] & 0x80, 0x80);
+    }
+
+    #[test]
+    fn w1_refreshes_once_when_a_live_high_magnitude_boost_gate_crosses_its_trace() {
+        let mut world = SimWorld::new(0xB007_0003);
+        let ship = world.spawn_ship(ShipSpec::default()).unwrap();
+        let projectile = world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(100.0, 300.0),
+                velocity: Vec2::new(600.0, 0.0),
+                owner: ship.index as u8,
+                damage: 12.0,
+                wall_bounces: None,
+                lifespan: None,
+                weapon_id: Some(WeaponId::W01Ricochet as u8),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        let index = projectile.index();
+        world.projectiles.shots[index].ricochet_damage_permille = 500;
+        world.projectiles.step();
+        world.add_weapon_effect(WeaponEvent::Field {
+            weapon: WeaponId::W07BoostLine,
+            owner: ship.index as u8,
+            kind: FieldKind::BoostLine,
+            start: Vec2::new(105.0, 290.0),
+            end: Vec2::new(105.0, 310.0),
+            radius: 4.0,
+            duration_ticks: 12,
+            magnitude_permille: 1_501,
+            element: Some(Element::Radiant),
+        });
+        // A second qualifying gate must not apply the speed boost twice.
+        world.add_weapon_effect(WeaponEvent::Field {
+            weapon: WeaponId::W07BoostLine,
+            owner: ship.index as u8,
+            kind: FieldKind::BoostLine,
+            start: Vec2::new(105.0, 280.0),
+            end: Vec2::new(105.0, 320.0),
+            radius: 4.0,
+            duration_ticks: 12,
+            magnitude_permille: 2_000,
+            element: Some(Element::Radiant),
+        });
+
+        world.refresh_w1_at_fusion_gates();
+
+        assert_eq!(
+            world.projectiles.shots[index].ricochet_damage_permille,
+            1_000
+        );
+        assert!((world.projectiles.velocity[index].x - 648.0).abs() < 0.001);
+        assert_eq!(world.projectiles.velocity[index].y, 0.0);
     }
 
     #[test]

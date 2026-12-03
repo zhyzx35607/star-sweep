@@ -171,9 +171,24 @@ pub(super) fn emit(
             } else {
                 spec.radius.min(180.0)
             };
+            let duration_ticks = if frame.evolution_unlocked { 240 } else { 180 };
             // The evolved field's 150-permille magnitude is a runtime contract:
             // SimWorld accumulates damage dealt under this dome and releases it
             // as a shatter burst when the 240-tick field expires.
+            // The dome also deals a low, steady cryo pulse so this control
+            // weapon contributes real combat damage while its slow is active.
+            let _ = out.push(WeaponEvent::Area {
+                weapon: spec.id,
+                owner: frame.owner,
+                kind: AreaKind::TimeDome,
+                center: target,
+                aim,
+                radius: dome_radius,
+                damage: damage * 0.6,
+                element,
+                duration_ticks,
+                stagger: damage * 0.25,
+            });
             let _ = out.push(WeaponEvent::Field {
                 weapon: spec.id,
                 owner: frame.owner,
@@ -181,7 +196,7 @@ pub(super) fn emit(
                 start: target,
                 end: target,
                 radius: dome_radius,
-                duration_ticks: if frame.evolution_unlocked { 240 } else { 180 },
+                duration_ticks,
                 magnitude_permille: if frame.evolution_unlocked { 150 } else { 400 },
                 element,
             });
@@ -497,6 +512,15 @@ mod tests {
                 kind: AreaKind::Explosion,
                 ..
             }
+        )));
+        assert!(output.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Area {
+                kind: AreaKind::TimeDome,
+                damage,
+                duration_ticks: 240,
+                ..
+            } if damage > 0.0
         )));
     }
 
