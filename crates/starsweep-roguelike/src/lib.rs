@@ -1907,12 +1907,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        card_spec, draft_cards, relic_spec, BuildError, CardId, HookCondition, HookContext,
-        HookEffect, HookEvent, HookOutcome, HookStat, Rarity, RelicId, RelicTag, RoguelikeBuild,
-        WeaponClass, CAMPAIGN_RELIC_SLOTS, CARD_COUNT, CARD_SPECS, DRAFT_CHOICE_COUNT,
-        MAX_BONUS_COUNT, MAX_CRIT_CHANCE_PERMILLE, MAX_CRIT_DAMAGE_PERMILLE, MAX_DAMAGE_PERMILLE,
-        MAX_DAMAGE_REDUCTION_PERMILLE, MAX_FIRE_RATE_PERMILLE, MAX_REROLL_BONUS,
-        MAX_RESOURCE_BONUS, MAX_UTILITY_MULTIPLIER_PERMILLE, MIN_DAMAGE_PERMILLE,
+        apply_effect, card_spec, draft_cards, effect_matches, relic_spec, BuildError, CardId,
+        HookCondition, HookContext, HookEffect, HookEvent, HookOutcome, HookStat, Rarity, RelicId,
+        RelicTag, RoguelikeBuild, WeaponClass, CAMPAIGN_RELIC_SLOTS, CARD_COUNT, CARD_SPECS,
+        DRAFT_CHOICE_COUNT, MAX_BONUS_COUNT, MAX_CRIT_CHANCE_PERMILLE, MAX_CRIT_DAMAGE_PERMILLE,
+        MAX_DAMAGE_PERMILLE, MAX_DAMAGE_REDUCTION_PERMILLE, MAX_FIRE_RATE_PERMILLE,
+        MAX_REROLL_BONUS, MAX_RESOURCE_BONUS, MAX_UTILITY_MULTIPLIER_PERMILLE, MIN_DAMAGE_PERMILLE,
         MIN_FIRE_RATE_PERMILLE, MIN_UTILITY_MULTIPLIER_PERMILLE, RELIC_COUNT, RELIC_SPECS,
         SET_BONUSES,
     };
@@ -2172,6 +2172,53 @@ mod tests {
             SET_BONUSES.iter().filter(|bonus| bonus.pieces == 6).count(),
             6
         );
+    }
+
+    #[test]
+    fn every_relic_tag_set_bonus_activates_at_its_declared_piece_count() {
+        for bonus in SET_BONUSES {
+            let tagged_relics = RELIC_SPECS
+                .iter()
+                .filter(|spec| spec.tag == bonus.tag)
+                .map(|spec| spec.id)
+                .collect::<Vec<_>>();
+            assert!(usize::from(bonus.pieces) <= tagged_relics.len());
+
+            let mut below_threshold = RoguelikeBuild::endless(0x5E7_B0A5);
+            for relic in tagged_relics.iter().take(usize::from(bonus.pieces) - 1) {
+                below_threshold.acquire_relic(*relic, 1).unwrap();
+            }
+            assert_eq!(
+                below_threshold.relic_set_pieces(bonus.tag),
+                u16::from(bonus.pieces - 1)
+            );
+
+            let context = matching_context(bonus.effect);
+            let before = below_threshold.apply(context);
+            let threshold_relic = tagged_relics[usize::from(bonus.pieces) - 1];
+            let threshold_effect = relic_spec(threshold_relic).effect;
+            let mut expected = before;
+            if effect_matches(threshold_effect, context) {
+                apply_effect(&mut expected, threshold_effect, 1);
+            }
+            apply_effect(&mut expected, bonus.effect, 1);
+
+            below_threshold.acquire_relic(threshold_relic, 1).unwrap();
+            assert_eq!(
+                below_threshold.relic_set_pieces(bonus.tag),
+                u16::from(bonus.pieces),
+                "{}-piece {:?} set did not reach its threshold",
+                bonus.pieces,
+                bonus.tag
+            );
+            assert_eq!(
+                below_threshold.apply(context),
+                expected,
+                "{}-piece {:?} set bonus did not apply as authored",
+                bonus.pieces,
+                bonus.tag
+            );
+        }
     }
 
     #[test]
