@@ -282,6 +282,41 @@ mod tests {
     use super::{emit, AreaKind, WeaponEmission, WeaponEvent, WeaponFrame, WeaponState};
     use crate::{Vec2, WeaponTarget};
 
+    #[test]
+    fn quantum_marble_children_stay_low_damage_and_keep_eternal_ricochets() {
+        let output = super::super::tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W01Ricochet,
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        let projectile = output.iter().find_map(|event| match event {
+            WeaponEvent::Projectile {
+                damage,
+                wall_bounces,
+                lifespan_ticks,
+                ricochet_split_every,
+                ricochet_child_damage_permille,
+                ..
+            } => Some((
+                damage,
+                wall_bounces,
+                lifespan_ticks,
+                ricochet_split_every,
+                ricochet_child_damage_permille,
+            )),
+            _ => None,
+        });
+        assert_eq!(
+            projectile,
+            Some((12.0, None, None, 6, 80)),
+            "evolution adds six-bounce micro-balls without limiting parent lifetime or ricochets"
+        );
+    }
+
     fn flame_burst_count(state: &mut WeaponState, stacks: u8) -> usize {
         let mut targets = [None; crate::MAX_WEAPON_TARGETS];
         targets[0] = Some(WeaponTarget {

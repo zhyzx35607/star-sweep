@@ -257,17 +257,27 @@ pub(super) fn emit(
             // A 1,500-permille evolved bubble is a member of the linked crystal
             // matrix. SimWorld consumes the owner's linked bubbles on the first
             // pop and detonates each center once.
-            let _ = out.push(WeaponEvent::Field {
-                weapon: spec.id,
-                owner: frame.owner,
-                kind: FieldKind::Bubble,
-                start: target,
-                end: target,
-                radius: spec.radius.min(180.0),
-                duration_ticks: bubble_duration,
-                magnitude_permille: if frame.evolution_unlocked { 1_500 } else { 750 },
-                element,
-            });
+            let bubble_count = if frame.evolution_unlocked { 2 } else { 1 };
+            let bubble_spacing = Vec2::new(-aim.y, aim.x) * (spec.radius * 0.5);
+            for bubble in 0..bubble_count {
+                let offset = if bubble == 0 {
+                    Vec2::ZERO
+                } else {
+                    bubble_spacing
+                };
+                let center = target + offset;
+                let _ = out.push(WeaponEvent::Field {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    kind: FieldKind::Bubble,
+                    start: center,
+                    end: center,
+                    radius: spec.radius.min(180.0),
+                    duration_ticks: bubble_duration,
+                    magnitude_permille: if frame.evolution_unlocked { 1_500 } else { 750 },
+                    element,
+                });
+            }
         }
         _ => {}
     }
@@ -540,20 +550,35 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(output.iter().any(|event| matches!(
-            event,
-            WeaponEvent::Field {
-                weapon: WeaponId::W12Bubble,
-                owner: field_owner,
-                kind: FieldKind::Bubble,
-                start,
-                end,
-                radius: 54.0,
-                duration_ticks: 180,
-                magnitude_permille: 1_500,
-                ..
-            } if field_owner == owner && start == center && end == center
-        )));
+        let bubbles = output
+            .iter()
+            .filter_map(|event| match event {
+                WeaponEvent::Field {
+                    weapon: WeaponId::W12Bubble,
+                    owner: field_owner,
+                    kind: FieldKind::Bubble,
+                    start,
+                    end,
+                    radius,
+                    duration_ticks,
+                    magnitude_permille,
+                    ..
+                } if field_owner == owner => {
+                    Some((start, end, radius, duration_ticks, magnitude_permille))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(bubbles.len(), 2);
+        assert_eq!(
+            bubbles[0],
+            (center, center, 54.0, 180, 1_500),
+            "the evolved crystal matrix keeps one field on the aim point"
+        );
+        assert_eq!(bubbles[1].2, 54.0);
+        assert_eq!(bubbles[1].3, 180);
+        assert_eq!(bubbles[1].4, 1_500);
+        assert!((bubbles[1].0 - center).length() <= 27.0);
         assert!(!output.iter().any(|event| matches!(
             event,
             WeaponEvent::Area {
