@@ -585,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn w1_level_eleven_refraction_increases_speed_and_projectile_radius() {
+    fn w1_level_eleven_refraction_increases_radius_and_refracts_after_a_wall_bounce() {
         let mut state = WeaponState::default();
         let normal = tick_weapon(&mut state, WeaponFrame::default()).unwrap();
         let normal = normal
@@ -611,13 +611,20 @@ mod tests {
             .iter()
             .find_map(|event| match event {
                 WeaponEvent::Projectile {
-                    velocity, radius, ..
-                } => Some((velocity, radius)),
+                    velocity,
+                    radius,
+                    momentum_refraction,
+                    ..
+                } => Some((velocity, radius, momentum_refraction)),
                 _ => None,
             })
             .unwrap();
 
-        assert!((refracted.0.length() / normal.0.length() - 1.08).abs() < 0.001);
+        // Refraction accelerates the projectile only when it hits a wall.
+        // Applying the speed gain at spawn shortens its pre-bounce target
+        // overlap and can reduce real damage at this upgrade milestone.
+        assert!((refracted.0.length() / normal.0.length() - 1.0).abs() < 0.001);
+        assert!(refracted.2);
         assert!((refracted.1 / normal.1 - 1.12).abs() < 0.001);
     }
 

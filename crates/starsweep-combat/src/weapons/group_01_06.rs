@@ -27,9 +27,10 @@ pub(super) fn emit(
                 weapon: spec.id,
                 owner: frame.owner,
                 position: frame.position + aim * 14.0,
-                velocity: aim
-                    * spec.projectile_speed
-                    * if momentum_refraction { 1.08 } else { 1.0 },
+                // Momentum refraction is applied on wall contact in the core.
+                // Speeding the ball up before its first bounce shortens target
+                // overlap and made rate level 11 a real-DPS regression.
+                velocity: aim * spec.projectile_speed,
                 homing_target: if super_ball {
                     primary_target(frame).map(|target| target.position + target.velocity * 0.12)
                 } else {
