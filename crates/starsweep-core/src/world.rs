@@ -3660,7 +3660,11 @@ impl SimWorld {
                         .min(4_000) as u16,
                     slot_damage_permille: if slot == 0 { 1_000 } else { 650 },
                     overdrive,
-                    evolution_unlocked: self.weapon_evolved[ship][slot],
+                    // Overdrive temporarily activates each equipped weapon's
+                    // evolution. The persistent unlock remains unchanged, so
+                    // later shots return to their normal form when the window
+                    // expires.
+                    evolution_unlocked: self.weapon_evolved[ship][slot] || overdrive,
                     fusion: self.weapon_fusions[ship],
                     fusion_partner: self.weapon_ids[ship][1 - slot],
                 };
@@ -9218,6 +9222,63 @@ mod tests {
             overdriven.step(fire);
         }
         assert_eq!(overdriven.shots_fired(), 12);
+    }
+
+    #[test]
+    fn overdrive_temporarily_activates_weapon_evolutions_without_unlocking_them() {
+        const TARGET_HEALTH: f64 = 1_000_000.0;
+        let mut baseline = SimWorld::new(0x0DD0_0001);
+        let mut overdriven = SimWorld::new(0x0DD0_0001);
+        let baseline_ship = baseline.spawn_ship(ShipSpec::default()).unwrap();
+        let overdrive_ship = overdriven.spawn_ship(ShipSpec::default()).unwrap();
+        let target_spec = VirusSpec {
+            position: Vec2::new(225.0, 320.0),
+            hit_points: TARGET_HEALTH,
+            ..VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 320.0))
+        };
+        let baseline_target = baseline.spawn_virus(target_spec).unwrap();
+        let overdrive_target = overdriven.spawn_virus(target_spec).unwrap();
+        assert!(baseline.configure_weapon_loadout(
+            baseline_ship,
+            WeaponId::W03Laser,
+            None,
+            [false, false],
+        ));
+        assert!(overdriven.configure_weapon_loadout(
+            overdrive_ship,
+            WeaponId::W03Laser,
+            None,
+            [false, false],
+        ));
+        overdriven.ship_combat[overdrive_ship.index()]
+            .overdrive_mut()
+            .charge(10_000);
+
+        baseline.step(idle_frame());
+        let mut activation = idle_frame();
+        activation.pilots[overdrive_ship.index()].overdrive = true;
+        overdriven.step(activation);
+
+        let baseline_damage = TARGET_HEALTH - baseline.virus(baseline_target).unwrap().hit_points;
+        let overdrive_damage =
+            TARGET_HEALTH - overdriven.virus(overdrive_target).unwrap().hit_points;
+        assert!(baseline_damage > 0.0);
+        // W3's evolution adds two side beams. Overdrive's 1.5x damage alone
+        // would stay below this threshold, so this also proves the evolved
+        // attack reached the real beam resolver.
+        assert!(overdrive_damage > baseline_damage * 2.0);
+        assert!(!overdriven.weapon_evolved[overdrive_ship.index()][0]);
+        assert!(overdriven.weapon_states[overdrive_ship.index()][0].active_evolution);
+
+        for _ in 1..300 {
+            overdriven.step(idle_frame());
+        }
+        assert!(!overdriven.ship_combat[overdrive_ship.index()]
+            .overdrive()
+            .is_active(overdriven.tick));
+        overdriven.step(idle_frame());
+        assert!(!overdriven.weapon_evolved[overdrive_ship.index()][0]);
+        assert!(!overdriven.weapon_states[overdrive_ship.index()][0].active_evolution);
     }
 
     #[test]
