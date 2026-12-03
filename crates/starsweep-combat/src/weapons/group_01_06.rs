@@ -57,11 +57,18 @@ pub(super) fn emit(
             });
         }
         WeaponAction::FlameCone => {
-            state.heat_permille = state.heat_permille.saturating_sub(120);
             let burn_target = primary_target(frame);
-            let five_burn_stacks = frame.evolution_unlocked
-                && state.heat_permille == 0
-                && burn_target.is_some_and(|target| target.thermal_stacks() >= 5);
+            let burn_stacks = burn_target.map_or(0, |target| target.thermal_stacks());
+            // `heat_permille` is a burst latch for the flame evolution. Keep it
+            // latched while the target remains at five stacks so a capped DoT
+            // cannot retrigger an explosion every few weapon activations.
+            // The next burst is armed only after the target has fallen below
+            // the threshold and builds a fresh five-stack burn.
+            if !frame.evolution_unlocked || burn_stacks < 5 {
+                state.heat_permille = 0;
+            }
+            let five_burn_stacks =
+                frame.evolution_unlocked && state.heat_permille == 0 && burn_stacks >= 5;
             let _ = out.push(WeaponEvent::Area {
                 weapon: spec.id,
                 owner: frame.owner,
@@ -265,5 +272,59 @@ pub(super) fn emit(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use starsweep_content::{weapon_spec, WeaponId};
+
+    use super::{emit, AreaKind, WeaponEmission, WeaponEvent, WeaponFrame, WeaponState};
+    use crate::{Vec2, WeaponTarget};
+
+    fn flame_burst_count(state: &mut WeaponState, stacks: u8) -> usize {
+        let mut targets = [None; crate::MAX_WEAPON_TARGETS];
+        targets[0] = Some(WeaponTarget {
+            position: Vec2::new(220.0, 300.0),
+            hit_points: 1_000.0,
+            flags: u16::from(stacks) << 3,
+            ..WeaponTarget::default()
+        });
+        let mut output = WeaponEmission::default();
+        emit(
+            *weapon_spec(WeaponId::W02Flame),
+            WeaponFrame {
+                weapon: WeaponId::W02Flame,
+                targets,
+                target_count: 1,
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+            100.0,
+            state,
+            &mut output,
+        );
+        output
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    WeaponEvent::Area {
+                        kind: AreaKind::Explosion,
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn evolved_flame_burst_requires_a_fresh_five_stack_threshold() {
+        let mut state = WeaponState::default();
+        assert_eq!(flame_burst_count(&mut state, 4), 0);
+        assert_eq!(flame_burst_count(&mut state, 5), 1);
+        assert_eq!(flame_burst_count(&mut state, 5), 0);
+        assert_eq!(flame_burst_count(&mut state, 4), 0);
+        assert_eq!(flame_burst_count(&mut state, 5), 1);
     }
 }

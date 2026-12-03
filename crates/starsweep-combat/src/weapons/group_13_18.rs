@@ -159,6 +159,7 @@ pub(super) fn emit(
         }
         WeaponAction::ChainLightning => {
             let mut previous = frame.position;
+            let mut previous_target = None;
             let count = usize::from(spec.targets.min(8)).min(usize::from(frame.target_count));
             for index in 0..count {
                 let Some(target) = frame.targets[index] else {
@@ -174,7 +175,23 @@ pub(super) fn emit(
                     element,
                     penetration: 1,
                 });
+                if frame.evolution_unlocked {
+                    if let Some(from) = previous_target {
+                        let _ = out.push(WeaponEvent::Field {
+                            weapon: spec.id,
+                            owner: frame.owner,
+                            kind: FieldKind::TeslaNet,
+                            start: from,
+                            end: target.position,
+                            radius: 10.0,
+                            duration_ticks: 180,
+                            magnitude_permille: 1_000,
+                            element: Some(crate::Element::Volt),
+                        });
+                    }
+                }
                 previous = target.position;
+                previous_target = Some(target.position);
             }
             if frame.evolution_unlocked && count > 2 {
                 let first = frame.targets[0].map(|target| target.position);
@@ -254,30 +271,49 @@ pub(super) fn emit(
                     penetration: 255,
                 });
             }
-            let pulse_count: u8 = if frame.evolution_unlocked { 3 } else { 1 };
-            for stage in 0..pulse_count {
+            if frame.evolution_unlocked {
+                // Keep the irradiated ground effect distinct from the three
+                // authored delayed shockwave stages below.
                 let _ = out.push(WeaponEvent::Area {
                     weapon: spec.id,
                     owner: frame.owner,
                     kind: AreaKind::NuclearZone,
                     center: target,
                     aim,
-                    radius: if frame.evolution_unlocked {
-                        radius * (0.45 + f32::from(stage) * 0.22)
-                    } else {
-                        radius
-                    },
-                    damage: if frame.evolution_unlocked {
-                        damage * (0.35 + f64::from(stage) * 0.12)
-                    } else {
-                        damage * 0.35
-                    },
+                    radius,
+                    damage: damage * 0.24,
                     element,
-                    duration_ticks: if frame.evolution_unlocked {
-                        30 + u16::from(stage) * 12
-                    } else {
-                        180
-                    },
+                    duration_ticks: 90,
+                    stagger: damage * 0.55,
+                });
+                for (delay_ticks, radius_permille, damage_permille) in
+                    [(18, 450, 350), (36, 670, 470), (54, 890, 590)]
+                {
+                    let _ = out.push(WeaponEvent::DelayedArea {
+                        weapon: spec.id,
+                        owner: frame.owner,
+                        delay_ticks,
+                        kind: AreaKind::Shockwave,
+                        center: target,
+                        aim,
+                        radius: radius * radius_permille as f32 / 1_000.0,
+                        damage: damage * f64::from(damage_permille) / 1_000.0,
+                        element,
+                        duration_ticks: 1,
+                        stagger: damage * 0.55,
+                    });
+                }
+            } else {
+                let _ = out.push(WeaponEvent::Area {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    kind: AreaKind::NuclearZone,
+                    center: target,
+                    aim,
+                    radius,
+                    damage: damage * 0.35,
+                    element,
+                    duration_ticks: 180,
                     stagger: damage * 0.55,
                 });
             }
@@ -460,14 +496,43 @@ mod tests {
                 target_positions[0].unwrap().position
             )
         );
-        assert!(!output.iter().any(|event| matches!(
-            event,
-            WeaponEvent::Field {
-                weapon: WeaponId::W16ChainLightning,
-                kind: FieldKind::TeslaNet,
-                ..
-            }
-        )));
+        let network = output
+            .iter()
+            .filter_map(|event| match event {
+                WeaponEvent::Field {
+                    weapon: WeaponId::W16ChainLightning,
+                    kind: FieldKind::TeslaNet,
+                    start,
+                    end,
+                    radius,
+                    duration_ticks,
+                    magnitude_permille,
+                    element,
+                    ..
+                } => Some((
+                    start,
+                    end,
+                    radius,
+                    duration_ticks,
+                    magnitude_permille,
+                    element,
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(network.len(), 2);
+        assert_eq!(network[0].0, target_positions[0].unwrap().position);
+        assert_eq!(network[0].1, target_positions[1].unwrap().position);
+        assert_eq!(network[1].0, target_positions[1].unwrap().position);
+        assert_eq!(network[1].1, target_positions[2].unwrap().position);
+        assert!(network
+            .iter()
+            .all(|(_, _, radius, duration, magnitude, element)| {
+                *radius == 10.0
+                    && *duration == 180
+                    && *magnitude == 1_000
+                    && *element == Some(crate::Element::Volt)
+            }));
     }
 
     #[test]
@@ -493,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn nuclear_evolution_adds_the_three_stage_strike_without_triggering_a_fusion() {
+    fn nuclear_evolution_adds_sequential_pulses_and_radiation_without_triggering_a_fusion() {
         let base = live_emission(
             WeaponId::W18Nuke,
             WeaponFrame {
@@ -511,7 +576,7 @@ mod tests {
                 ..WeaponFrame::default()
             },
         );
-        let area_count = |output: &WeaponEmission| {
+        let immediate_area_count = |output: &WeaponEmission| {
             output
                 .iter()
                 .filter(|event| {
@@ -525,8 +590,35 @@ mod tests {
                 })
                 .count()
         };
-        assert_eq!(area_count(&base), 1);
-        assert_eq!(area_count(&evolved), 3);
+        assert_eq!(immediate_area_count(&base), 1);
+        assert_eq!(immediate_area_count(&evolved), 1);
+        let pulses = evolved
+            .iter()
+            .filter_map(|event| match event {
+                WeaponEvent::DelayedArea {
+                    delay_ticks,
+                    kind,
+                    radius,
+                    damage,
+                    duration_ticks,
+                    stagger,
+                    ..
+                } => Some((delay_ticks, kind, radius, damage, duration_ticks, stagger)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pulses.len(), 3);
+        assert_eq!(
+            pulses.iter().map(|pulse| pulse.0).collect::<Vec<_>>(),
+            [18, 36, 54]
+        );
+        assert!(pulses.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(pulses.iter().all(|pulse| pulse.1 == AreaKind::Shockwave));
+        assert!(pulses.iter().all(|pulse| pulse.4 == 1));
+        assert!(pulses.iter().all(|pulse| pulse.5 > 0.0));
+        assert!(pulses
+            .windows(2)
+            .all(|pair| { pair[0].2 < pair[1].2 && pair[0].3 < pair[1].3 }));
         assert!(!base.iter().any(|event| matches!(
             event,
             WeaponEvent::Beam {

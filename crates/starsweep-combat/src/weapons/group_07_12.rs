@@ -171,6 +171,9 @@ pub(super) fn emit(
             } else {
                 spec.radius.min(180.0)
             };
+            // The evolved field's 150-permille magnitude is a runtime contract:
+            // SimWorld accumulates damage dealt under this dome and releases it
+            // as a shatter burst when the 240-tick field expires.
             let _ = out.push(WeaponEvent::Field {
                 weapon: spec.id,
                 owner: frame.owner,
@@ -236,6 +239,9 @@ pub(super) fn emit(
                 lightning_on_kill: false,
             });
             let bubble_duration = if frame.evolution_unlocked { 180 } else { 120 };
+            // A 1,500-permille evolved bubble is a member of the linked crystal
+            // matrix. SimWorld consumes the owner's linked bubbles on the first
+            // pop and detonates each center once.
             let _ = out.push(WeaponEvent::Field {
                 weapon: spec.id,
                 owner: frame.owner,
@@ -457,11 +463,15 @@ mod tests {
 
     #[test]
     fn evolved_time_dome_waits_for_runtime_expiry_instead_of_detonating_on_cast() {
+        let owner = 3;
+        let position = Vec2::new(225.0, 650.0);
+        let center = Vec2::new(225.0, 530.0);
         let output = tick_weapon(
             &mut WeaponState::default(),
             WeaponFrame {
                 weapon: WeaponId::W10TimeField,
-                position: Vec2::new(225.0, 650.0),
+                owner,
+                position,
                 evolution_unlocked: true,
                 ..WeaponFrame::default()
             },
@@ -470,12 +480,16 @@ mod tests {
         assert!(output.iter().any(|event| matches!(
             event,
             WeaponEvent::Field {
+                weapon: WeaponId::W10TimeField,
+                owner: field_owner,
                 kind: FieldKind::TimeSlow,
+                start,
+                end,
                 radius: 180.0,
                 duration_ticks: 240,
                 magnitude_permille: 150,
                 ..
-            }
+            } if field_owner == owner && start == center && end == center
         )));
         assert!(!output.iter().any(|event| matches!(
             event,
@@ -488,11 +502,15 @@ mod tests {
 
     #[test]
     fn bubble_trap_field_persists_without_a_preimpact_explosion() {
+        let owner = 5;
+        let position = Vec2::new(225.0, 650.0);
+        let center = Vec2::new(225.0, 150.0);
         let output = tick_weapon(
             &mut WeaponState::default(),
             WeaponFrame {
                 weapon: WeaponId::W12Bubble,
-                position: Vec2::new(225.0, 650.0),
+                owner,
+                position,
                 evolution_unlocked: true,
                 ..WeaponFrame::default()
             },
@@ -501,11 +519,16 @@ mod tests {
         assert!(output.iter().any(|event| matches!(
             event,
             WeaponEvent::Field {
+                weapon: WeaponId::W12Bubble,
+                owner: field_owner,
                 kind: FieldKind::Bubble,
+                start,
+                end,
+                radius: 54.0,
                 duration_ticks: 180,
                 magnitude_permille: 1_500,
                 ..
-            }
+            } if field_owner == owner && start == center && end == center
         )));
         assert!(!output.iter().any(|event| matches!(
             event,

@@ -178,6 +178,20 @@ pub enum WeaponEvent {
         duration_ticks: u16,
         stagger: f64,
     },
+    /// A one-shot area that becomes active only after its authoritative tick delay.
+    DelayedArea {
+        weapon: WeaponId,
+        owner: u8,
+        delay_ticks: u16,
+        kind: AreaKind,
+        center: Vec2,
+        aim: Vec2,
+        radius: f32,
+        damage: f64,
+        element: Option<Element>,
+        duration_ticks: u16,
+        stagger: f64,
+    },
     Field {
         weapon: WeaponId,
         owner: u8,
@@ -225,6 +239,7 @@ impl WeaponEvent {
             Self::Projectile { weapon, .. }
             | Self::Beam { weapon, .. }
             | Self::Area { weapon, .. }
+            | Self::DelayedArea { weapon, .. }
             | Self::Field { weapon, .. }
             | Self::Shield { weapon, .. }
             | Self::Nuke { weapon, .. } => weapon,
