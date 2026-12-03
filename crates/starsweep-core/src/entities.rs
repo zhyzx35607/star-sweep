@@ -262,7 +262,16 @@ impl ShipPool {
         Ok(id)
     }
 
+    #[cfg(test)]
     pub(crate) fn move_all(&mut self, input: &FrameInput) {
+        self.move_all_with_speed_modifiers(input, &[1_000; MAX_SHIPS]);
+    }
+
+    pub(crate) fn move_all_with_speed_modifiers(
+        &mut self,
+        input: &FrameInput,
+        speed_permille: &[u16; MAX_SHIPS],
+    ) {
         for &slot in self.slots.indices() {
             let index = usize::from(slot);
             self.previous[index] = self.current[index];
@@ -286,10 +295,11 @@ impl ShipPool {
             };
             let PilotMove { direction, pointer } = move_for_ship(input, index);
             let position = self.current[index];
+            let effective_speed = self.speed[index] * f32::from(speed_permille[index]) / 1_000.0;
             let desired = (if let Some(target) = pointer {
-                (target - position).clamp_length(self.speed[index] * super::DT)
+                (target - position).clamp_length(effective_speed * super::DT)
             } else {
-                direction.clamp_length(1.0) * self.speed[index] * super::DT
+                direction.clamp_length(1.0) * effective_speed * super::DT
             }) * speed_factor;
             self.current[index] = clamp_ship_position(position + desired, self.radius[index]);
             self.velocity[index] = (self.current[index] - position) * (1.0 / super::DT);

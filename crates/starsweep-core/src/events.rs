@@ -30,6 +30,7 @@ pub enum FxKind {
     BossFinisher,
     BossSynergy,
     BossOrbConverted,
+    RicochetArc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

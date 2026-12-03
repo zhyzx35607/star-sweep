@@ -13,16 +13,17 @@ mod slots;
 mod virus_behavior;
 mod world;
 
-pub use boss_attacks::{BossAttackStage, BossAttackView};
+pub use boss_attacks::{BossAttackGeometry, BossAttackStage, BossAttackView};
 pub use clock::{now_ms, FixedStepAccumulator, DT, MAX_CATCHUP_TICKS, TICK_HZ};
 pub use entities::{
     EnemyRank, Ship, ShipSpec, SpawnError, VirusSpec, VirusView, MAX_SHIPS, MAX_VIRUSES,
 };
 pub use events::{FxEvent, FxKind, MAX_FX_EVENTS};
 pub use input::{FrameInput, MoveIntent, PilotInput};
-pub use ordnance::{EnemyOrbSpec, ProjectileSpec, MAX_ENEMY_ORBS, MAX_PROJECTILES};
+pub use ordnance::{EnemyOrbSpec, ProjectileSpec, ProjectileView, MAX_ENEMY_ORBS, MAX_PROJECTILES};
 pub use sandbox::VirusSandbox;
 pub use slots::{EntityId, Slots};
+pub use starsweep_boss::PartEffect;
 pub use starsweep_combat::{
     AreaKind, FieldKind, FusionId, WeaponEvent, WeaponFrame, WeaponState, WeaponTarget,
 };

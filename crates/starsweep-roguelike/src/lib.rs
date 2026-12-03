@@ -1570,6 +1570,7 @@ pub enum BuildError {
     CampaignEquipmentOnly,
     EndlessRelicsOnly,
     CampaignSlotOutOfRange,
+    CampaignSlotLocked,
     DuplicateEquippedRelic,
 }
 
@@ -1578,6 +1579,7 @@ pub struct RoguelikeBuild {
     mode: RunMode,
     seed: u64,
     campaign_equipment: [Option<RelicId>; CAMPAIGN_RELIC_SLOTS],
+    campaign_relic_capacity: u8,
     endless_relic_stacks: [u8; RELIC_COUNT],
     card_stacks: [u8; CARD_COUNT],
 }
@@ -1589,6 +1591,7 @@ impl RoguelikeBuild {
             mode,
             seed,
             campaign_equipment: [None; CAMPAIGN_RELIC_SLOTS],
+            campaign_relic_capacity: 1,
             endless_relic_stacks: [0; RELIC_COUNT],
             card_stacks: [0; CARD_COUNT],
         }
@@ -1614,12 +1617,33 @@ impl RoguelikeBuild {
         self.campaign_equipment
     }
 
+    /// Returns the currently unlocked campaign loadout capacity.
+    #[must_use]
+    pub const fn campaign_relic_capacity(&self) -> u8 {
+        self.campaign_relic_capacity
+    }
+
+    /// Unlocks campaign relic slots through the requested capacity. Capacity
+    /// only increases and is bounded by the three authored equipment slots.
+    pub fn unlock_campaign_relic_slots(&mut self, capacity: u8) -> Result<u8, BuildError> {
+        if self.mode != RunMode::Campaign {
+            return Err(BuildError::CampaignEquipmentOnly);
+        }
+        self.campaign_relic_capacity = self
+            .campaign_relic_capacity
+            .max(capacity.max(1).min(CAMPAIGN_RELIC_SLOTS as u8));
+        Ok(self.campaign_relic_capacity)
+    }
+
     pub fn equip_campaign_relic(&mut self, slot: usize, relic: RelicId) -> Result<(), BuildError> {
         if self.mode != RunMode::Campaign {
             return Err(BuildError::CampaignEquipmentOnly);
         }
         if slot >= CAMPAIGN_RELIC_SLOTS {
             return Err(BuildError::CampaignSlotOutOfRange);
+        }
+        if slot >= usize::from(self.campaign_relic_capacity) {
+            return Err(BuildError::CampaignSlotLocked);
         }
         if self
             .campaign_equipment
@@ -1734,6 +1758,7 @@ impl RoguelikeBuild {
     pub fn write_state(&self, mut write: impl FnMut(u64)) {
         write(self.mode as u64);
         write(self.seed);
+        write(u64::from(self.campaign_relic_capacity));
         for relic in self.campaign_equipment {
             write(relic.map_or(u64::MAX, |id| id as u64));
         }
@@ -2055,6 +2080,7 @@ mod tests {
     fn relic_and_card_hooks_change_only_matching_events_and_conditions() {
         let mut build = RoguelikeBuild::campaign(7);
         build.equip_campaign_relic(0, RelicId::EmberLens).unwrap();
+        build.unlock_campaign_relic_slots(2).unwrap();
         build.equip_campaign_relic(1, RelicId::SiegePrimer).unwrap();
         build.acquire_card(CardId::Penetrator, 1);
 
@@ -2089,18 +2115,36 @@ mod tests {
     }
 
     #[test]
-    fn campaign_equipment_is_three_slots_and_endless_stacks_are_capped() {
+    fn campaign_relic_slots_unlock_sequentially_and_endless_stacks_are_capped() {
         let mut campaign = RoguelikeBuild::default();
+        assert_eq!(campaign.campaign_relic_capacity(), 1);
         campaign
             .equip_campaign_relic(0, RelicId::EmberLens)
             .unwrap();
+        assert_eq!(
+            campaign.equip_campaign_relic(1, RelicId::AegisLattice),
+            Err(BuildError::CampaignSlotLocked)
+        );
+        assert_eq!(campaign.unlock_campaign_relic_slots(2), Ok(2));
         campaign
             .equip_campaign_relic(1, RelicId::AegisLattice)
             .unwrap();
+        assert_eq!(
+            campaign.equip_campaign_relic(1, RelicId::EmberLens),
+            Err(BuildError::DuplicateEquippedRelic)
+        );
+        assert_eq!(
+            campaign.equip_campaign_relic(2, RelicId::Slipstream),
+            Err(BuildError::CampaignSlotLocked)
+        );
+        assert_eq!(campaign.unlock_campaign_relic_slots(3), Ok(3));
         campaign
             .equip_campaign_relic(2, RelicId::Slipstream)
             .unwrap();
         assert_eq!(campaign.campaign_equipment().len(), CAMPAIGN_RELIC_SLOTS);
+        assert_eq!(campaign.campaign_relic_capacity(), 3);
+        assert_eq!(campaign.unlock_campaign_relic_slots(1), Ok(3));
+        assert_eq!(campaign.unlock_campaign_relic_slots(u8::MAX), Ok(3));
         assert_eq!(
             campaign.equip_campaign_relic(3, RelicId::Payday),
             Err(BuildError::CampaignSlotOutOfRange)
@@ -2126,6 +2170,11 @@ mod tests {
             endless.equip_campaign_relic(0, RelicId::EmberLens),
             Err(BuildError::CampaignEquipmentOnly)
         );
+        assert_eq!(
+            endless.unlock_campaign_relic_slots(3),
+            Err(BuildError::CampaignEquipmentOnly)
+        );
+        assert_eq!(endless.campaign_relic_capacity(), 1);
     }
 
     #[test]

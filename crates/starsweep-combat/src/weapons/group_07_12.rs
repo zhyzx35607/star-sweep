@@ -2,7 +2,7 @@ use starsweep_content::WeaponAction;
 
 use super::{
     element_for, normalized_aim, primary_target, AreaKind, FieldKind, WeaponEmission, WeaponEvent,
-    WeaponFrame, WeaponState,
+    WeaponFrame, WeaponState, WEAPON_RATE_CADENCE_BASIS_POINTS, WEAPON_RATE_MAX,
 };
 use crate::Vec2;
 
@@ -20,7 +20,7 @@ pub(super) fn emit(
             let half_length = spec.range.min(700.0) * 0.5;
             let center = frame.position + aim * (half_length * 0.6);
             let perpendicular = Vec2::new(-aim.y, aim.x) * (spec.radius * 1.2);
-            let duration = if frame.evolution_unlocked { 270 } else { 240 };
+            let duration = weapon_cooldown_ticks(spec.cooldown_ticks, frame);
             for gate in 0..if frame.evolution_unlocked { 2 } else { 1 } {
                 let offset = if gate == 0 {
                     -perpendicular
@@ -53,10 +53,15 @@ pub(super) fn emit(
             });
         }
         WeaponAction::SawOrbit => {
-            state.orbit_phase = state.orbit_phase.wrapping_add(7);
+            let spin_step = 7_u8
+                .saturating_add((frame.rate_level.saturating_sub(1) / 4).min(8))
+                .saturating_add(if frame.overdrive { 5 } else { 0 });
+            state.orbit_phase = state.orbit_phase.wrapping_add(spin_step);
             let saw_count: u8 = if frame.evolution_unlocked { 3 } else { 1 };
+            let orbit_phase = f32::from(state.orbit_phase) * core::f32::consts::TAU / 256.0;
             for saw in 0..saw_count {
-                let phase = (f32::from(saw) - f32::from(saw_count - 1) * 0.5) * 0.8;
+                let phase =
+                    orbit_phase + core::f32::consts::TAU * f32::from(saw) / f32::from(saw_count);
                 let orbit = Vec2::new(phase.sin(), -phase.cos());
                 let center = frame.position + orbit * spec.range.min(90.0);
                 let _ = out.push(WeaponEvent::Area {
@@ -77,16 +82,19 @@ pub(super) fn emit(
                         owner: frame.owner,
                         position: center,
                         velocity: aim * spec.projectile_speed,
-                        homing_target: None,
+                        homing_target: Some(frame.position),
                         radius: 7.0,
                         damage: damage * 0.45,
                         element,
                         penetration: 1,
-                        wall_bounces: Some(2),
-                        homing_turn_permille: 0,
-                        lifespan_ticks: Some(144),
+                        wall_bounces: Some(0),
+                        homing_turn_permille: 260,
+                        lifespan_ticks: Some(180),
                         ricochet_split_every: 0,
                         ricochet_child_damage_permille: 0,
+                        momentum_refraction: false,
+                        impact_cluster: false,
+                        lightning_on_kill: false,
                     });
                 }
             }
@@ -107,7 +115,12 @@ pub(super) fn emit(
                 .map_or(frame.position + aim * spec.range, |target| {
                     target.position + target.velocity * 0.12
                 });
-            let pool_radius = spec.radius.min(180.0);
+            let pool_radius = if frame.evolution_unlocked {
+                (spec.radius * 1.35).min(180.0)
+            } else {
+                spec.radius.min(180.0)
+            };
+            let pool_duration = if frame.evolution_unlocked { 240 } else { 180 };
             let _ = out.push(WeaponEvent::Projectile {
                 weapon: spec.id,
                 owner: frame.owner,
@@ -123,6 +136,9 @@ pub(super) fn emit(
                 lifespan_ticks: Some(90),
                 ricochet_split_every: 0,
                 ricochet_child_damage_permille: 0,
+                momentum_refraction: false,
+                impact_cluster: false,
+                lightning_on_kill: false,
             });
             let _ = out.push(WeaponEvent::Area {
                 weapon: spec.id,
@@ -133,7 +149,7 @@ pub(super) fn emit(
                 radius: pool_radius,
                 damage: damage * 0.22,
                 element,
-                duration_ticks: 180,
+                duration_ticks: pool_duration,
                 stagger: damage * 0.4,
             });
             let _ = out.push(WeaponEvent::Field {
@@ -143,52 +159,29 @@ pub(super) fn emit(
                 start: target,
                 end: target,
                 radius: pool_radius,
-                duration_ticks: 180,
+                duration_ticks: pool_duration,
                 magnitude_permille: 700,
                 element,
             });
-            if frame.evolution_unlocked {
-                let _ = out.push(WeaponEvent::Area {
-                    weapon: spec.id,
-                    owner: frame.owner,
-                    kind: AreaKind::Explosion,
-                    center: target,
-                    aim,
-                    radius: (pool_radius * 1.35).min(180.0),
-                    damage: damage * 0.35,
-                    element,
-                    duration_ticks: 1,
-                    stagger: damage * 0.7,
-                });
-            }
         }
         WeaponAction::TimeField => {
             let target = primary_target(frame).map_or(frame.position + aim * 120.0, |t| t.position);
+            let dome_radius = if frame.evolution_unlocked {
+                180.0
+            } else {
+                spec.radius.min(180.0)
+            };
             let _ = out.push(WeaponEvent::Field {
                 weapon: spec.id,
                 owner: frame.owner,
                 kind: FieldKind::TimeSlow,
                 start: target,
                 end: target,
-                radius: spec.radius.min(180.0),
-                duration_ticks: 180,
+                radius: dome_radius,
+                duration_ticks: if frame.evolution_unlocked { 240 } else { 180 },
                 magnitude_permille: if frame.evolution_unlocked { 150 } else { 400 },
                 element,
             });
-            if frame.evolution_unlocked {
-                let _ = out.push(WeaponEvent::Area {
-                    weapon: spec.id,
-                    owner: frame.owner,
-                    kind: AreaKind::Explosion,
-                    center: target,
-                    aim,
-                    radius: spec.radius.min(180.0),
-                    damage: damage * 0.75,
-                    element,
-                    duration_ticks: 1,
-                    stagger: damage,
-                });
-            }
         }
         WeaponAction::InfernoTower => {
             state.heat_permille = state.heat_permille.saturating_add(120).min(1_000);
@@ -219,9 +212,6 @@ pub(super) fn emit(
                     penetration: 0,
                 });
             }
-            if frame.evolution_unlocked {
-                state.heat_permille = state.heat_permille.saturating_sub(250);
-            }
         }
         WeaponAction::BubbleTrap => {
             let target =
@@ -241,33 +231,22 @@ pub(super) fn emit(
                 lifespan_ticks: Some(150),
                 ricochet_split_every: 0,
                 ricochet_child_damage_permille: 0,
+                momentum_refraction: false,
+                impact_cluster: false,
+                lightning_on_kill: false,
             });
-            let _ = out.push(WeaponEvent::Area {
+            let bubble_duration = if frame.evolution_unlocked { 180 } else { 120 };
+            let _ = out.push(WeaponEvent::Field {
                 weapon: spec.id,
                 owner: frame.owner,
-                kind: AreaKind::Explosion,
-                center: target,
-                aim,
+                kind: FieldKind::Bubble,
+                start: target,
+                end: target,
                 radius: spec.radius.min(180.0),
-                damage: damage * 0.8,
+                duration_ticks: bubble_duration,
+                magnitude_permille: if frame.evolution_unlocked { 1_500 } else { 750 },
                 element,
-                duration_ticks: if frame.evolution_unlocked { 48 } else { 30 },
-                stagger: damage * if frame.evolution_unlocked { 1.5 } else { 0.75 },
             });
-            if frame.evolution_unlocked {
-                let _ = out.push(WeaponEvent::Area {
-                    weapon: spec.id,
-                    owner: frame.owner,
-                    kind: AreaKind::ChainArc,
-                    center: target,
-                    aim,
-                    radius: 110.0,
-                    damage: damage * 0.3,
-                    element: Some(crate::Element::Volt),
-                    duration_ticks: 1,
-                    stagger: damage * 0.5,
-                });
-            }
         }
         _ => {}
     }
@@ -279,5 +258,261 @@ fn normalized_orbit(vector: Vec2) -> Vec2 {
         Vec2::new(1.0, 0.0)
     } else {
         normalized
+    }
+}
+
+fn weapon_cooldown_ticks(base_ticks: u16, frame: WeaponFrame) -> u16 {
+    let rate = u32::from(frame.rate_level.clamp(1, WEAPON_RATE_MAX) - 1);
+    let cadence_bonus = u32::from(WEAPON_RATE_CADENCE_BASIS_POINTS) * rate / 10;
+    let rate_bonus = u32::from(frame.rate_buff_permille.clamp(500, 4_000)).saturating_sub(1_000);
+    let rate_permille = (1_000 + cadence_bonus + rate_bonus).min(4_000);
+    let cooldown = u32::from(base_ticks) * 1_000 / rate_permille.max(1);
+    let cooldown = cooldown.min(u32::from(u16::MAX - 1)) as u16 + 1;
+    if frame.overdrive {
+        (u32::from(cooldown) * 2 / 3).max(1) as u16
+    } else {
+        cooldown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tick_weapon;
+    use super::{
+        emit, weapon_cooldown_ticks, AreaKind, FieldKind, WeaponEmission, WeaponEvent, WeaponFrame,
+        WeaponState,
+    };
+    use crate::Vec2;
+    use starsweep_content::{weapon_spec, WeaponId};
+
+    #[test]
+    fn evolved_inferno_tower_accumulates_shared_heat_across_three_targets() {
+        let frame = WeaponFrame {
+            weapon: WeaponId::W11Inferno,
+            position: Vec2::new(225.0, 700.0),
+            target_count: 3,
+            targets: [
+                Some(super::super::WeaponTarget {
+                    position: Vec2::new(140.0, 240.0),
+                    ..super::super::WeaponTarget::default()
+                }),
+                Some(super::super::WeaponTarget {
+                    position: Vec2::new(225.0, 220.0),
+                    ..super::super::WeaponTarget::default()
+                }),
+                Some(super::super::WeaponTarget {
+                    position: Vec2::new(310.0, 240.0),
+                    ..super::super::WeaponTarget::default()
+                }),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+            evolution_unlocked: true,
+            ..WeaponFrame::default()
+        };
+        let mut state = WeaponState::default();
+        let mut prior_heat = 0;
+        let mut prior_beam_damage = 0.0;
+
+        for _ in 0..3 {
+            let mut output = WeaponEmission::default();
+            emit(
+                *weapon_spec(WeaponId::W11Inferno),
+                frame,
+                100.0,
+                &mut state,
+                &mut output,
+            );
+
+            assert_eq!(state.heat_permille, prior_heat + 120);
+            let beam_damage = output
+                .iter()
+                .filter_map(|event| match event {
+                    WeaponEvent::Beam { damage, .. } => Some(damage),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(beam_damage.len(), 3);
+            assert!(beam_damage.iter().all(|damage| *damage > prior_beam_damage));
+            prior_heat = state.heat_permille;
+            prior_beam_damage = beam_damage[0];
+        }
+    }
+
+    #[test]
+    fn evolved_saws_rotate_and_throw_homing_return_blades() {
+        let frame = WeaponFrame {
+            weapon: WeaponId::W08Saw,
+            position: Vec2::new(225.0, 650.0),
+            rate_level: 36,
+            overdrive: true,
+            evolution_unlocked: true,
+            ..WeaponFrame::default()
+        };
+        let mut state = WeaponState::default();
+        let mut first_centers = [Vec2::ZERO; 3];
+        for activation in 0..3 {
+            state.cooldown_ticks = 0;
+            let output = tick_weapon(&mut state, frame).unwrap();
+            let centers = output
+                .iter()
+                .filter_map(|event| match event {
+                    WeaponEvent::Area {
+                        kind: AreaKind::SawArc,
+                        center,
+                        ..
+                    } => Some(center),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(centers.len(), 3);
+            if activation == 0 {
+                first_centers.copy_from_slice(&centers);
+            }
+            if activation == 1 {
+                assert!(first_centers
+                    .iter()
+                    .zip(&centers)
+                    .all(|(previous, current)| (*previous - *current).length() > 1.0));
+            }
+            if activation == 2 {
+                let blade = output.iter().find_map(|event| match event {
+                    WeaponEvent::Projectile {
+                        homing_target,
+                        wall_bounces,
+                        homing_turn_permille,
+                        lifespan_ticks,
+                        ..
+                    } => Some((
+                        homing_target,
+                        wall_bounces,
+                        homing_turn_permille,
+                        lifespan_ticks,
+                    )),
+                    _ => None,
+                });
+                assert_eq!(blade, Some((Some(frame.position), Some(0), 260, Some(180))));
+            }
+        }
+        assert_eq!(state.orbit_phase, 60);
+    }
+
+    #[test]
+    fn boost_gate_duration_tracks_the_weapon_cooldown() {
+        let frame = WeaponFrame {
+            weapon: WeaponId::W07BoostLine,
+            rate_level: 36,
+            rate_buff_permille: 1_250,
+            overdrive: true,
+            evolution_unlocked: true,
+            ..WeaponFrame::default()
+        };
+        let mut state = WeaponState::default();
+        let output = tick_weapon(&mut state, frame).unwrap();
+        let duration = output.iter().find_map(|event| match event {
+            WeaponEvent::Field {
+                kind: FieldKind::BoostLine,
+                duration_ticks,
+                ..
+            } => Some(duration_ticks),
+            _ => None,
+        });
+        assert_eq!(duration, Some(state.cooldown_ticks));
+        assert_eq!(state.cooldown_ticks, weapon_cooldown_ticks(240, frame));
+    }
+
+    #[test]
+    fn acid_evolution_emits_a_larger_longer_persistent_pool_without_a_cast_explosion() {
+        let output = tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W09Acid,
+                position: Vec2::new(225.0, 700.0),
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        let pool = output.iter().find_map(|event| match event {
+            WeaponEvent::Area {
+                kind: AreaKind::AcidPool,
+                radius,
+                duration_ticks,
+                ..
+            } => Some((radius, duration_ticks)),
+            _ => None,
+        });
+        assert_eq!(pool, Some((91.8, 240)));
+        assert!(!output.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Area {
+                kind: AreaKind::Explosion,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn evolved_time_dome_waits_for_runtime_expiry_instead_of_detonating_on_cast() {
+        let output = tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W10TimeField,
+                position: Vec2::new(225.0, 650.0),
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        assert!(output.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Field {
+                kind: FieldKind::TimeSlow,
+                radius: 180.0,
+                duration_ticks: 240,
+                magnitude_permille: 150,
+                ..
+            }
+        )));
+        assert!(!output.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Area {
+                kind: AreaKind::Explosion,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn bubble_trap_field_persists_without_a_preimpact_explosion() {
+        let output = tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W12Bubble,
+                position: Vec2::new(225.0, 650.0),
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        assert!(output.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Field {
+                kind: FieldKind::Bubble,
+                duration_ticks: 180,
+                magnitude_permille: 1_500,
+                ..
+            }
+        )));
+        assert!(!output.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Area {
+                kind: AreaKind::Explosion,
+                ..
+            }
+        )));
     }
 }

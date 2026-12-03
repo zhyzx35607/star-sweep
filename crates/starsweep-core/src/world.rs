@@ -13,7 +13,7 @@ use starsweep_combat::{
 };
 use starsweep_combat::{
     DamageKind, DamagePacket, Element, GrazeContact, GrazeRing, MainRateMilestone, ReactionKind,
-    ShipCombat, StatusApplication,
+    ShipCombat, StatusApplication, GRAZE_RING_EXTRA_RADIUS,
 };
 use starsweep_director::{
     DirectorEvent, DirectorFrame, DirectorState, RunMode, SpawnDirector, SpawnKind, SpawnRequest,
@@ -93,6 +93,40 @@ fn effect_variant(effect: starsweep_boss::PartEffect) -> u8 {
     }
 }
 
+/// Conservative bounds for a circle moving along a segment. Coordinates are
+/// promoted before expansion so the broadphase cannot round a tangent contact
+/// inward; overlapping boxes still go through the exact swept-circle test.
+#[derive(Clone, Copy)]
+struct SweptCircleAabb {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl SweptCircleAabb {
+    fn new(start: Vec2, end: Vec2, radius: f32, extra_radius: f32) -> Self {
+        let padding = f64::from(radius.max(0.0)) + f64::from(extra_radius.max(0.0));
+        let start_x = f64::from(start.x);
+        let start_y = f64::from(start.y);
+        let end_x = f64::from(end.x);
+        let end_y = f64::from(end.y);
+        Self {
+            min_x: start_x.min(end_x) - padding,
+            min_y: start_y.min(end_y) - padding,
+            max_x: start_x.max(end_x) + padding,
+            max_y: start_y.max(end_y) + padding,
+        }
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.min_x <= other.max_x
+            && self.max_x >= other.min_x
+            && self.min_y <= other.max_y
+            && self.max_y >= other.min_y
+    }
+}
+
 fn segments_intersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     fn cross(left: Vec2, right: Vec2) -> f32 {
         left.x * right.y - left.y * right.x
@@ -125,6 +159,9 @@ fn hash_weapon_event(hash: &mut StateHasher, event: WeaponEvent) {
             lifespan_ticks,
             ricochet_split_every,
             ricochet_child_damage_permille,
+            momentum_refraction,
+            impact_cluster,
+            lightning_on_kill,
             ..
         } => {
             hash.bytes(&[
@@ -142,6 +179,11 @@ fn hash_weapon_event(hash: &mut StateHasher, event: WeaponEvent) {
             hash.word(u64::from(wall_bounces.unwrap_or(u16::MAX)));
             hash.word(u64::from(lifespan_ticks.unwrap_or(u32::MAX)));
             hash.bytes(&ricochet_child_damage_permille.to_le_bytes());
+            hash.bytes(&[
+                u8::from(momentum_refraction),
+                u8::from(impact_cluster),
+                u8::from(lightning_on_kill),
+            ]);
         }
         WeaponEvent::Beam {
             owner,
@@ -387,6 +429,7 @@ struct ActiveWeaponEffect {
     event: WeaponEvent,
     expires_at: u64,
     next_damage_at: u64,
+    accumulated_damage: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -456,7 +499,10 @@ pub struct SimWorld {
     projectiles: ProjectilePool,
     enemy_orbs: EnemyOrbPool,
     virus_grid: SpatialHashGrid<MAX_VIRUSES>,
+    ricochet_grid: SpatialHashGrid<MAX_PROJECTILES>,
     max_virus_radius: f32,
+    virus_bounds_min: Vec2,
+    virus_bounds_max: Vec2,
     fx: FxBuffer,
     ship_combat: Box<[ShipCombat]>,
     weapon_ids: Box<[[Option<WeaponId>; 2]; MAX_SHIPS]>,
@@ -464,7 +510,12 @@ pub struct SimWorld {
     weapon_evolved: Box<[[bool; 2]; MAX_SHIPS]>,
     weapon_fusions: Box<[Option<FusionId>; MAX_SHIPS]>,
     active_weapon_effects: Box<[Option<ActiveWeaponEffect>; 128]>,
+    boost_gate_generation: Box<[u16; MAX_PROJECTILES]>,
+    boost_gate_expiry: Box<[u64; MAX_PROJECTILES]>,
+    boost_gate_mask: Box<[u8; MAX_PROJECTILES]>,
     weapon_ward_charges: Box<[u8; MAX_SHIPS]>,
+    swarm_mark_until: Box<[u64; MAX_VIRUSES]>,
+    hunter_mark_until: Box<[u64; MAX_VIRUSES]>,
     nuke_launched: bool,
     nuke_damage_budgets: Box<[NukeDamageBudget; MAX_VIRUSES]>,
     nuke_active_until: u64,
@@ -476,6 +527,8 @@ pub struct SimWorld {
     credits: u64,
     score: u64,
     rerolls: u16,
+    roguelike_move_speed_permille: Box<[u16; MAX_SHIPS]>,
+    roguelike_move_speed_until: Box<[u64; MAX_SHIPS]>,
     death_spells: Box<[Option<DeathSpell>; MAX_DEATH_SPELLS]>,
     resonance_ready_at: Box<[u64; RESONANCE_CELLS]>,
     spore_clouds: Box<[Option<SporeCloud>; MAX_SPORE_CLOUDS]>,
@@ -501,7 +554,10 @@ impl SimWorld {
             projectiles: ProjectilePool::new(),
             enemy_orbs: EnemyOrbPool::new(),
             virus_grid: SpatialHashGrid::new(),
+            ricochet_grid: SpatialHashGrid::new(),
             max_virus_radius: 0.0,
+            virus_bounds_min: Vec2::ZERO,
+            virus_bounds_max: Vec2::ZERO,
             fx: FxBuffer::new(fx_enabled),
             ship_combat: vec![ShipCombat::default(); MAX_SHIPS].into_boxed_slice(),
             weapon_ids: Box::new([[None; 2]; MAX_SHIPS]),
@@ -509,7 +565,12 @@ impl SimWorld {
             weapon_evolved: Box::new([[false; 2]; MAX_SHIPS]),
             weapon_fusions: Box::new([None; MAX_SHIPS]),
             active_weapon_effects: Box::new([None; 128]),
+            boost_gate_generation: Box::new([u16::MAX; MAX_PROJECTILES]),
+            boost_gate_expiry: Box::new([0; MAX_PROJECTILES]),
+            boost_gate_mask: Box::new([0; MAX_PROJECTILES]),
             weapon_ward_charges: Box::new([0; MAX_SHIPS]),
+            swarm_mark_until: Box::new([0; MAX_VIRUSES]),
+            hunter_mark_until: Box::new([0; MAX_VIRUSES]),
             nuke_launched: false,
             nuke_damage_budgets: Box::new([NukeDamageBudget::default(); MAX_VIRUSES]),
             nuke_active_until: 0,
@@ -521,6 +582,8 @@ impl SimWorld {
             credits: 0,
             score: 0,
             rerolls: 0,
+            roguelike_move_speed_permille: Box::new([1_000; MAX_SHIPS]),
+            roguelike_move_speed_until: Box::new([0; MAX_SHIPS]),
             death_spells: Box::new([None; MAX_DEATH_SPELLS]),
             resonance_ready_at: Box::new([0; RESONANCE_CELLS]),
             spore_clouds: Box::new([None; MAX_SPORE_CLOUDS]),
@@ -623,6 +686,8 @@ impl SimWorld {
             return Err(SpawnError::Invalid);
         }
         let id = self.viruses.spawn(spec)?;
+        self.swarm_mark_until[id.index()] = 0;
+        self.hunter_mark_until[id.index()] = 0;
         if let Some(duration) = spec.lifespan_ticks {
             self.viruses.expires_at[id.index()] =
                 Some(self.tick.saturating_add(u64::from(duration)));
@@ -669,6 +734,8 @@ impl SimWorld {
         parent: EntityId,
     ) -> Result<EntityId, SpawnError> {
         let id = self.viruses.spawn_with_parent(spec, Some(parent))?;
+        self.swarm_mark_until[id.index()] = 0;
+        self.hunter_mark_until[id.index()] = 0;
         let lifetime = self.viruses.expires_at[id.index()];
         self.viruses.expires_at[id.index()] =
             lifetime.map(|duration| self.tick.saturating_add(duration));
@@ -685,6 +752,9 @@ impl SimWorld {
         if !self.viruses.slots.contains(id) {
             return false;
         }
+        self.spread_acid_pool_on_death(id);
+        self.swarm_mark_until[id.index()] = 0;
+        self.hunter_mark_until[id.index()] = 0;
         if self.viruses.rank[id.index()] == EnemyRank::Boss {
             self.retire_scripted_boss(id);
         }
@@ -711,8 +781,74 @@ impl SimWorld {
         true
     }
 
+    fn spread_acid_pool_on_death(&mut self, id: EntityId) {
+        let index = id.index();
+        if !self.viruses.statuses[index].is_active(Element::Corrosive, self.tick) {
+            return;
+        }
+        let position = self.viruses.current[index];
+        let mut source = None;
+        for active in self.active_weapon_effects.iter().flatten() {
+            let WeaponEvent::Area {
+                weapon: WeaponId::W09Acid,
+                owner,
+                kind: AreaKind::AcidPool,
+                center,
+                radius,
+                damage,
+                ..
+            } = active.event
+            else {
+                continue;
+            };
+            let reach = radius + self.viruses.radius[index];
+            if (position - center).length_squared() <= reach * reach {
+                source = Some((owner, radius, damage, active.expires_at));
+                break;
+            }
+        }
+        let Some((owner, radius, damage, expires_at)) = source else {
+            return;
+        };
+        let remaining = expires_at
+            .saturating_sub(self.tick)
+            .min(u64::from(u16::MAX));
+        if remaining == 0 {
+            return;
+        }
+        self.add_weapon_effect(WeaponEvent::Area {
+            weapon: WeaponId::W09Acid,
+            owner,
+            kind: AreaKind::AcidPool,
+            center: position,
+            aim: Vec2::new(0.0, -1.0),
+            radius: (radius * 0.6).clamp(24.0, 90.0),
+            damage: damage * 0.65,
+            element: Some(Element::Corrosive),
+            duration_ticks: remaining.max(1) as u16,
+            stagger: damage * 0.25,
+        });
+    }
+
     pub fn spawn_projectile(&mut self, spec: ProjectileSpec) -> Result<EntityId, SpawnError> {
         self.projectiles.spawn(spec, self.tick)
+    }
+
+    /// Visits active friendly projectiles using compact copied presentation data.
+    pub fn for_each_projectile(&self, mut visit: impl FnMut(crate::ProjectileView)) {
+        for &slot in self.projectiles.slots.indices() {
+            let index = usize::from(slot);
+            let shot = self.projectiles.shots[index];
+            visit(crate::ProjectileView {
+                previous_position: self.projectiles.previous[index],
+                position: self.projectiles.current[index],
+                velocity: self.projectiles.velocity[index],
+                radius: self.projectiles.radius[index],
+                owner: shot.owner,
+                weapon_id: (shot.weapon_id != u8::MAX).then_some(shot.weapon_id),
+                element: shot.element,
+            });
+        }
     }
 
     pub fn spawn_enemy_orb(&mut self, spec: EnemyOrbSpec) -> Result<EntityId, SpawnError> {
@@ -873,6 +1009,14 @@ impl SimWorld {
         self.roguelike_build.equip_campaign_relic(slot, relic)
     }
 
+    pub fn unlock_campaign_relic_slots(
+        &mut self,
+        requested_capacity: u8,
+    ) -> Result<u8, starsweep_roguelike::BuildError> {
+        self.roguelike_build
+            .unlock_campaign_relic_slots(requested_capacity)
+    }
+
     pub fn acquire_endless_relic(
         &mut self,
         relic: starsweep_roguelike::RelicId,
@@ -888,6 +1032,13 @@ impl SimWorld {
         let offers = self.roguelike_build.next_draft();
         self.draft_offers = Some(offers);
         offers
+    }
+
+    #[must_use]
+    pub const fn roguelike_draft_offers(
+        &self,
+    ) -> Option<[starsweep_roguelike::CardId; starsweep_roguelike::DRAFT_CHOICE_COUNT]> {
+        self.draft_offers
     }
 
     pub fn choose_roguelike_card(&mut self, card: starsweep_roguelike::CardId) -> u8 {
@@ -933,7 +1084,37 @@ impl SimWorld {
             }
         }
         self.ships.weapon_buff_until[index] = until;
+        let pickup = self
+            .roguelike_build
+            .apply(starsweep_roguelike::HookContext {
+                event: starsweep_roguelike::HookEvent::Pickup,
+                weapon: starsweep_roguelike::WeaponClass::Any,
+                player_health_permille: ((self.ships.hit_points[index]
+                    / self.ships.max_hit_points[index].max(1.0))
+                .clamp(0.0, 1.0)
+                    * 1_000.0) as u16,
+                ..starsweep_roguelike::HookContext::default()
+            });
+        self.apply_roguelike_resources(index, pickup);
         true
+    }
+
+    /// Returns the active pickup attraction multiplier for a ship. Pickup
+    /// entities use this value when checking collection range.
+    #[must_use]
+    pub fn pickup_radius_permille(&self, ship: EntityId) -> Option<u16> {
+        if !self.ships.slots.contains(ship) {
+            return None;
+        }
+        Some(
+            self.roguelike_build
+                .apply(starsweep_roguelike::HookContext {
+                    event: starsweep_roguelike::HookEvent::Pickup,
+                    weapon: starsweep_roguelike::WeaponClass::Any,
+                    ..starsweep_roguelike::HookContext::default()
+                })
+                .pickup_radius_permille,
+        )
     }
 
     fn tick_weapon_buff_durations(&mut self) {
@@ -942,6 +1123,10 @@ impl SimWorld {
             if self.tick >= self.ships.weapon_buff_until[index] {
                 self.ships.weapon_power_buff_permille[index] = 1_000;
                 self.ships.weapon_rate_buff_permille[index] = 1_000;
+            }
+            if self.tick >= self.roguelike_move_speed_until[index] {
+                self.roguelike_move_speed_permille[index] = 1_000;
+                self.roguelike_move_speed_until[index] = 0;
             }
         }
     }
@@ -1004,7 +1189,30 @@ impl SimWorld {
             self.nuke_damage_budgets.fill(NukeDamageBudget::default());
         }
         self.activate_overdrives(&input);
-        self.ships.move_all(&input);
+        let move_speed_permille = core::array::from_fn(|index| {
+            let player_health_permille = if self.ships.slots.id_at(index).is_some() {
+                (self.ships.hit_points[index] / self.ships.max_hit_points[index].max(1.0) * 1_000.0)
+                    .clamp(0.0, 1_000.0) as u16
+            } else {
+                1_000
+            };
+            self.roguelike_build
+                .apply(starsweep_roguelike::HookContext {
+                    event: starsweep_roguelike::HookEvent::Passive,
+                    weapon: starsweep_roguelike::WeaponClass::Any,
+                    player_health_permille,
+                    ..starsweep_roguelike::HookContext::default()
+                })
+                .move_speed_permille
+                .saturating_mul(if self.tick < self.roguelike_move_speed_until[index] {
+                    self.roguelike_move_speed_permille[index]
+                } else {
+                    1_000
+                })
+                / 1_000
+        });
+        self.ships
+            .move_all_with_speed_modifiers(&input, &move_speed_permille);
         self.tick_weapon_buff_durations();
         self.enemy_orbs.step();
         self.enemy_orbs.step_boss(
@@ -1025,6 +1233,7 @@ impl SimWorld {
         self.projectiles.step();
         self.refresh_w1_at_fusion_gates();
         self.spawn_weapon_ricochet_children();
+        self.resolve_w1_ricochet_arcs();
         self.rebuild_virus_grid();
         self.tick_actor_statuses();
         self.resolve_projectile_hits();
@@ -1071,6 +1280,10 @@ impl SimWorld {
                         1.2,
                         boss as u8,
                     );
+                    self.apply_roguelike_wave_hook(starsweep_roguelike::HookEvent::WaveStart);
+                    if self.draft_offers.is_none() {
+                        let _ = self.next_roguelike_draft();
+                    }
                 }
                 DirectorEvent::DebutHint {
                     virus,
@@ -1095,12 +1308,65 @@ impl SimWorld {
                     f32::from(act),
                     255,
                 ),
-                DirectorEvent::BeatChanged { .. }
-                | DirectorEvent::EmptyScreenFallback { .. }
+                DirectorEvent::BeatChanged { to, .. } => match to {
+                    starsweep_director::PacingBeat::Breather => {
+                        self.apply_roguelike_wave_hook(starsweep_roguelike::HookEvent::WaveClear);
+                        if self.draft_offers.is_none() {
+                            let _ = self.next_roguelike_draft();
+                        }
+                    }
+                    starsweep_director::PacingBeat::Climax => {
+                        self.apply_roguelike_wave_hook(starsweep_roguelike::HookEvent::WaveStart);
+                    }
+                    _ => {}
+                },
+                DirectorEvent::EmptyScreenFallback { .. }
                 | DirectorEvent::BossPressureWave { .. } => {}
             }
         }
+        if events.state().tick == 1 {
+            self.apply_roguelike_wave_hook(starsweep_roguelike::HookEvent::WaveStart);
+        }
         self.director_events = Some(events);
+    }
+
+    fn apply_roguelike_wave_hook(&mut self, event: starsweep_roguelike::HookEvent) {
+        let ship_count = self.ships.slots.len();
+        for ordinal in 0..ship_count {
+            let slot = self.ships.slots.indices()[ordinal];
+            let index = usize::from(slot);
+            let hook = self
+                .roguelike_build
+                .apply(starsweep_roguelike::HookContext {
+                    event,
+                    weapon: starsweep_roguelike::WeaponClass::Any,
+                    player_health_permille: ((self.ships.hit_points[index]
+                        / self.ships.max_hit_points[index].max(1.0))
+                    .clamp(0.0, 1.0)
+                        * 1_000.0) as u16,
+                    ..starsweep_roguelike::HookContext::default()
+                });
+            self.apply_roguelike_resources(index, hook);
+            if event == starsweep_roguelike::HookEvent::WaveStart && hook.fire_rate_permille > 1_000
+            {
+                if self.tick >= self.ships.weapon_buff_until[index] {
+                    self.ships.weapon_power_buff_permille[index] = 1_000;
+                    self.ships.weapon_rate_buff_permille[index] = 1_000;
+                }
+                self.ships.weapon_rate_buff_permille[index] = self.ships.weapon_rate_buff_permille
+                    [index]
+                    .max(hook.fire_rate_permille.min(3_000));
+                self.ships.weapon_buff_until[index] = self
+                    .tick
+                    .saturating_add(300)
+                    .max(self.ships.weapon_buff_until[index]);
+            }
+            if event == starsweep_roguelike::HookEvent::WaveClear {
+                self.score = self
+                    .score
+                    .saturating_add(100_u64.saturating_mul(u64::from(hook.score_permille)) / 1_000);
+            }
+        }
     }
 
     fn step_boss_encounters(&mut self) {
@@ -1794,6 +2060,10 @@ impl SimWorld {
         hash.word(self.credits);
         hash.word(self.score);
         hash.word(u64::from(self.rerolls));
+        for ship in 0..MAX_SHIPS {
+            hash.bytes(&self.roguelike_move_speed_permille[ship].to_le_bytes());
+            hash.word(self.roguelike_move_speed_until[ship]);
+        }
         match self.run_mode {
             None => hash.bytes(&[0]),
             Some(RunMode::Campaign { level }) => {
@@ -1877,6 +2147,8 @@ impl SimWorld {
             hash.scalar(self.viruses.damage_multiplier[index]);
             hash.bytes(&self.viruses.slow_ticks[index].to_le_bytes());
             hash.bytes(&self.viruses.frozen_ticks[index].to_le_bytes());
+            hash.word(self.swarm_mark_until[index]);
+            hash.word(self.hunter_mark_until[index]);
         }
         self.projectiles.write_state(&mut hash);
         self.enemy_orbs.write_state(&mut hash);
@@ -1913,12 +2185,19 @@ impl SimWorld {
             hash.bytes(&[1]);
             hash.word(effect.expires_at);
             hash.word(effect.next_damage_at);
+            hash.real(effect.accumulated_damage);
             hash_weapon_event(&mut hash, effect.event);
         }
         let active_effects = self.active_weapon_effects.iter().flatten().count();
         hash.word(active_effects as u64);
         for _ in active_effects..self.active_weapon_effects.len() {
             hash.bytes(&[0]);
+        }
+        for &slot in self.projectiles.slots.indices() {
+            let index = usize::from(slot);
+            hash.bytes(&self.boost_gate_generation[index].to_le_bytes());
+            hash.word(self.boost_gate_expiry[index]);
+            hash.bytes(&[self.boost_gate_mask[index]]);
         }
         for &slot in self.ships.slots.indices() {
             let index = usize::from(slot);
@@ -3142,7 +3421,7 @@ impl SimWorld {
         while ordinal < self.ships.slots.len() {
             let slot = usize::from(self.ships.slots.indices()[ordinal]);
             if input.pilots.get(slot).is_some_and(|pilot| pilot.fire) {
-                let targets = self.weapon_targets_for_ship(slot);
+                let targets = self.weapon_targets_for_ship(slot, None);
                 let mut hook = self
                     .roguelike_build
                     .apply(starsweep_roguelike::HookContext {
@@ -3264,7 +3543,6 @@ impl SimWorld {
             if self.ships.slots.id_at(ship).is_none() {
                 continue;
             }
-            let targets = self.weapon_targets_for_ship(ship);
             let overdrive = self.ship_combat[ship]
                 .overdrive()
                 .activation(self.tick)
@@ -3274,6 +3552,7 @@ impl SimWorld {
                 let Some(weapon) = self.weapon_ids[ship][slot] else {
                     continue;
                 };
+                let targets = self.weapon_targets_for_ship(ship, Some(weapon));
                 if weapon == WeaponId::W18Nuke && self.nuke_launched {
                     continue;
                 }
@@ -3320,11 +3599,7 @@ impl SimWorld {
                     slot_damage_permille: if slot == 0 { 1_000 } else { 650 },
                     overdrive,
                     evolution_unlocked: self.weapon_evolved[ship][slot],
-                    fusion: if slot == 0 {
-                        self.weapon_fusions[ship]
-                    } else {
-                        None
-                    },
+                    fusion: self.weapon_fusions[ship],
                     fusion_partner: self.weapon_ids[ship][1 - slot],
                 };
                 let Some(emission) = tick_weapon(&mut self.weapon_states[ship][slot], frame) else {
@@ -3368,13 +3643,28 @@ impl SimWorld {
         ship: usize,
         outcome: starsweep_roguelike::HookOutcome,
     ) {
+        if ship < MAX_SHIPS
+            && self.ships.slots.id_at(ship).is_some()
+            && outcome.move_speed_permille > 1_000
+        {
+            if self.tick >= self.roguelike_move_speed_until[ship] {
+                self.roguelike_move_speed_permille[ship] = 1_000;
+            }
+            self.roguelike_move_speed_permille[ship] = self.roguelike_move_speed_permille[ship]
+                .max(outcome.move_speed_permille.min(2_000));
+            self.roguelike_move_speed_until[ship] =
+                self.roguelike_move_speed_until[ship].max(self.tick.saturating_add(180));
+        }
         self.credits = self.credits.saturating_add(u64::from(outcome.credits));
         self.rerolls = self.rerolls.saturating_add(u16::from(outcome.rerolls));
         self.ships.shield[ship] =
             (self.ships.shield[ship] + f64::from(outcome.shield)).min(self.ships.max_shield[ship]);
         self.ships.hit_points[ship] = (self.ships.hit_points[ship] + f64::from(outcome.healing))
             .min(self.ships.max_hit_points[ship]);
-        let charge_multiplier = u32::from(outcome.overdrive_gain_permille.clamp(1_000, 4_000));
+        let charge_multiplier = (u32::from(outcome.overdrive_gain_permille.clamp(1_000, 4_000))
+            * u32::from(outcome.graze_reward_permille.clamp(250, 5_000))
+            / 1_000)
+            .clamp(1_000, 4_000);
         if charge_multiplier > 1_000 {
             let charge = ((charge_multiplier - 1_000) / 4).min(750) as u16;
             self.ship_combat[ship].overdrive_mut().charge(charge);
@@ -3474,6 +3764,9 @@ impl SimWorld {
                         lifespan: None,
                         ricochet_split_every: shot.ricochet_split_every,
                         ricochet_child_damage_permille: shot.ricochet_child_damage_permille,
+                        momentum_refraction: shot.momentum_refraction,
+                        impact_cluster: false,
+                        lightning_on_kill: false,
                         weapon_id: Some(shot.weapon_id),
                     },
                     self.tick,
@@ -3488,7 +3781,114 @@ impl SimWorld {
         }
     }
 
-    fn weapon_targets_for_ship(&self, ship: usize) -> [Option<WeaponTarget>; 8] {
+    fn resolve_w1_ricochet_arcs(&mut self) {
+        const ARC_DISTANCE: f32 = 110.0;
+        const MAX_ARCS_PER_TICK: usize = 32;
+
+        self.ricochet_grid.clear();
+        let mut eligible_projectiles = 0;
+        for &slot in self.projectiles.slots.indices() {
+            let index = usize::from(slot);
+            let shot = self.projectiles.shots[index];
+            let fusion_arcs =
+                self.weapon_fusions[usize::from(shot.owner)] == Some(FusionId::ArcBallLightning);
+            if shot.ricochet_split_every == 0 && !fusion_arcs {
+                continue;
+            }
+            let _ = self.ricochet_grid.insert_circle(
+                u32::from(slot),
+                self.projectiles.current[index],
+                self.projectiles.radius[index],
+            );
+            eligible_projectiles += 1;
+        }
+        if eligible_projectiles < 2 {
+            return;
+        }
+
+        let mut arcs = [(u16::MAX, u16::MAX); MAX_ARCS_PER_TICK];
+        let mut arc_count = 0;
+        let arc_distance_squared = ARC_DISTANCE * ARC_DISTANCE;
+        let projectiles = &self.projectiles;
+        for &slot in self.projectiles.slots.indices() {
+            let index = usize::from(slot);
+            let shot = projectiles.shots[index];
+            let fusion_arcs =
+                self.weapon_fusions[usize::from(shot.owner)] == Some(FusionId::ArcBallLightning);
+            if shot.ricochet_split_every == 0 && !fusion_arcs {
+                continue;
+            }
+            let position = projectiles.current[index];
+            self.ricochet_grid
+                .query_radius(position, ARC_DISTANCE, |other_slot| {
+                    if other_slot <= u32::from(slot) || arc_count == MAX_ARCS_PER_TICK {
+                        return;
+                    }
+                    let other_index = other_slot as usize;
+                    let other_shot = projectiles.shots[other_index];
+                    let other_fusion_arcs = self.weapon_fusions[usize::from(other_shot.owner)]
+                        == Some(FusionId::ArcBallLightning);
+                    if other_shot.ricochet_split_every == 0 && !other_fusion_arcs {
+                        return;
+                    }
+                    let previous_distance = (projectiles.previous[index]
+                        - projectiles.previous[other_index])
+                        .length_squared();
+                    let current_distance =
+                        (position - projectiles.current[other_index]).length_squared();
+                    let fusion_arc = self.weapon_fusions[usize::from(shot.owner)]
+                        == Some(FusionId::ArcBallLightning)
+                        || self.weapon_fusions[usize::from(other_shot.owner)]
+                            == Some(FusionId::ArcBallLightning);
+                    let crossed = previous_distance >= arc_distance_squared
+                        && current_distance < arc_distance_squared;
+                    let sustained =
+                        fusion_arc && current_distance < arc_distance_squared && self.tick % 6 == 0;
+                    if crossed || sustained {
+                        arcs[arc_count] = (slot, other_slot as u16);
+                        arc_count += 1;
+                    }
+                });
+        }
+
+        for (left_slot, right_slot) in arcs.into_iter().take(arc_count) {
+            let left_index = usize::from(left_slot);
+            let right_index = usize::from(right_slot);
+            let left = self.projectiles.current[left_index];
+            let right = self.projectiles.current[right_index];
+            let center = (left + right) * 0.5;
+            let left_shot = self.projectiles.shots[left_index];
+            let right_shot = self.projectiles.shots[right_index];
+            let damage = (left_shot.damage + right_shot.damage) * 0.04;
+            let owner = left_shot.owner.min(right_shot.owner);
+            let fusion_arc = self.weapon_fusions[usize::from(left_shot.owner)]
+                == Some(FusionId::ArcBallLightning)
+                || self.weapon_fusions[usize::from(right_shot.owner)]
+                    == Some(FusionId::ArcBallLightning);
+            self.resolve_weapon_area(
+                owner,
+                AreaKind::ChainArc,
+                center,
+                Vec2::new(0.0, -1.0),
+                24.0,
+                damage,
+                Some(if fusion_arc {
+                    Element::Volt
+                } else {
+                    Element::Radiant
+                }),
+                damage * 0.1,
+            );
+            self.fx
+                .push(FxKind::RicochetArc, center, (left - right).length(), 0);
+        }
+    }
+
+    fn weapon_targets_for_ship(
+        &self,
+        ship: usize,
+        weapon: Option<WeaponId>,
+    ) -> [Option<WeaponTarget>; 8] {
         let origin = self.ships.current[ship];
         let mut candidates = [(f32::INFINITY, None); 8];
         for &slot in self.viruses.slots.indices() {
@@ -3509,7 +3909,12 @@ impl SimWorld {
                 EnemyRank::MiniBoss => 0.55,
                 EnemyRank::Boss => 0.35,
             };
-            let score = distance * rank_weight;
+            let mark_priority = match weapon {
+                Some(WeaponId::W13Swarm) if self.swarm_mark_until[index] > self.tick => 0.25,
+                Some(WeaponId::W06Vanguard) if self.hunter_mark_until[index] > self.tick => 0.25,
+                _ => 1.0,
+            };
+            let score = distance * rank_weight * mark_priority;
             let view = WeaponTarget {
                 position: self.viruses.current[index],
                 velocity: self.viruses.velocity[index],
@@ -3522,7 +3927,9 @@ impl SimWorld {
                 },
                 flags: u16::from(self.viruses.shield[index] > 0.0)
                     | (u16::from(self.viruses.break_ticks[index] > 0) << 1)
-                    | (u16::from(self.viruses.kind[index] == Some(VirusId::Healer)) << 2),
+                    | (u16::from(self.viruses.kind[index] == Some(VirusId::Healer)) << 2)
+                    | (u16::from(self.viruses.statuses[index].slot(Element::Thermal).stacks())
+                        << 3),
             };
             let mut insertion = None;
             for (candidate, (candidate_score, _)) in candidates.iter().enumerate() {
@@ -3539,6 +3946,40 @@ impl SimWorld {
             }
         }
         core::array::from_fn(|index| candidates[index].1)
+    }
+
+    fn mark_nearest_virus(
+        &mut self,
+        position: Vec2,
+        radius: f32,
+        duration_ticks: u16,
+        hunter_mark: bool,
+    ) -> Option<EntityId> {
+        let radius_squared = radius * radius;
+        let mut nearest = None;
+        let mut nearest_distance = radius_squared;
+        for &slot in self.viruses.slots.indices() {
+            let index = usize::from(slot);
+            let distance = (self.viruses.current[index] - position).length_squared();
+            if distance <= radius_squared && (nearest.is_none() || distance < nearest_distance) {
+                nearest = self.viruses.slots.id_at(index);
+                nearest_distance = distance;
+            }
+        }
+        let target = nearest?;
+        let expiry = self.tick.saturating_add(u64::from(duration_ticks.max(1)));
+        if hunter_mark {
+            self.hunter_mark_until[target.index()] = expiry;
+        } else {
+            self.swarm_mark_until[target.index()] = expiry;
+        }
+        self.fx.push(
+            FxKind::Vulnerability,
+            self.viruses.current[target.index()],
+            8.0,
+            if hunter_mark { 6 } else { 13 },
+        );
+        Some(target)
     }
 
     fn apply_weapon_event(&mut self, event: WeaponEvent) {
@@ -3558,7 +3999,15 @@ impl SimWorld {
                 lifespan_ticks,
                 ricochet_split_every,
                 ricochet_child_damage_permille,
+                momentum_refraction,
+                impact_cluster,
+                lightning_on_kill,
             } => {
+                if weapon == WeaponId::W05Drones {
+                    if let Some(target) = homing_target {
+                        self.mark_nearest_virus(target, 48.0, 96, true);
+                    }
+                }
                 let boosted =
                     self.projectile_crosses_boost_line(position, position + velocity * 0.04);
                 let _ = self.projectiles.spawn(
@@ -3582,6 +4031,9 @@ impl SimWorld {
                         lifespan: lifespan_ticks,
                         ricochet_split_every,
                         ricochet_child_damage_permille,
+                        momentum_refraction,
+                        impact_cluster,
+                        lightning_on_kill,
                         weapon_id: Some(weapon as u8),
                     },
                     self.tick,
@@ -3773,19 +4225,100 @@ impl SimWorld {
         }
     }
 
-    fn add_weapon_effect(&mut self, event: WeaponEvent) {
-        let Some(slot) = self.active_weapon_effects.iter().position(Option::is_none) else {
-            return;
-        };
+    fn add_weapon_effect(&mut self, mut event: WeaponEvent) {
         let duration = match event {
             WeaponEvent::Area { duration_ticks, .. }
             | WeaponEvent::Field { duration_ticks, .. } => duration_ticks,
             _ => 1,
         };
+        let mut expires_at = self.tick.saturating_add(u64::from(duration.max(1)));
+
+        if let WeaponEvent::Area {
+            weapon: WeaponId::W09Acid,
+            owner,
+            kind: AreaKind::AcidPool,
+            center,
+            radius,
+            damage,
+            stagger,
+            ..
+        } = event
+        {
+            let mut pool_center = center;
+            let mut pool_radius = radius.min(180.0);
+            let mut pool_damage = damage;
+            let mut pool_stagger = stagger;
+            let mut merged_expiry = expires_at;
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for slot in 0..self.active_weapon_effects.len() {
+                    let Some(active) = self.active_weapon_effects[slot] else {
+                        continue;
+                    };
+                    let WeaponEvent::Area {
+                        weapon: WeaponId::W09Acid,
+                        owner: active_owner,
+                        kind: AreaKind::AcidPool,
+                        center: active_center,
+                        radius: active_radius,
+                        damage: active_damage,
+                        stagger: active_stagger,
+                        ..
+                    } = active.event
+                    else {
+                        continue;
+                    };
+                    let combined_radius = pool_radius + active_radius;
+                    if active_owner != owner
+                        || (pool_center - active_center).length_squared()
+                            > combined_radius * combined_radius
+                    {
+                        continue;
+                    }
+
+                    let pool_area = f64::from(pool_radius).powi(2);
+                    let active_area = f64::from(active_radius).powi(2);
+                    let total_area = (pool_area + active_area).max(1.0);
+                    let active_weight = (active_area / total_area) as f32;
+                    pool_center += (active_center - pool_center) * active_weight;
+                    pool_radius = total_area.sqrt().min(180.0) as f32;
+                    pool_damage = (pool_damage + active_damage)
+                        .min(f64::from(weapon_spec(WeaponId::W09Acid).base_damage) * 2.0);
+                    pool_stagger = (pool_stagger + active_stagger).min(pool_damage * 2.0);
+                    merged_expiry = merged_expiry.max(active.expires_at);
+                    self.active_weapon_effects[slot] = None;
+                    changed = true;
+                    break;
+                }
+            }
+
+            let remaining = merged_expiry
+                .saturating_sub(self.tick)
+                .min(u64::from(u16::MAX));
+            event = WeaponEvent::Area {
+                weapon: WeaponId::W09Acid,
+                owner,
+                kind: AreaKind::AcidPool,
+                center: pool_center,
+                aim: Vec2::new(0.0, -1.0),
+                radius: pool_radius,
+                damage: pool_damage,
+                element: Some(Element::Corrosive),
+                duration_ticks: remaining.max(1) as u16,
+                stagger: pool_stagger,
+            };
+            expires_at = merged_expiry;
+        }
+
+        let Some(slot) = self.active_weapon_effects.iter().position(Option::is_none) else {
+            return;
+        };
         self.active_weapon_effects[slot] = Some(ActiveWeaponEffect {
             event,
-            expires_at: self.tick.saturating_add(u64::from(duration.max(1))),
+            expires_at,
             next_damage_at: self.tick,
+            accumulated_damage: 0.0,
         });
     }
 
@@ -3986,6 +4519,29 @@ impl SimWorld {
                 }
             }
             FieldKind::BlackHole => {
+                if magnitude >= 1_400 {
+                    for &slot in self.projectiles.slots.indices() {
+                        let index = usize::from(slot);
+                        let shot = self.projectiles.shots[index];
+                        if shot.owner != owner || shot.weapon_id != WeaponId::W01Ricochet as u8 {
+                            continue;
+                        }
+                        let radial = self.projectiles.current[index] - start;
+                        if radial.length_squared() > radius * radius
+                            || radial.length_squared() <= 1.0
+                        {
+                            continue;
+                        }
+                        let inward = -radial.normalized();
+                        let mut tangent = Vec2::new(-inward.y, inward.x);
+                        if self.projectiles.velocity[index].dot(tangent) < 0.0 {
+                            tangent = -tangent;
+                        }
+                        let direction = (tangent * 0.85 + inward * 0.52).normalized();
+                        let speed = (self.projectiles.velocity[index].length() * 1.08).min(6_000.0);
+                        self.projectiles.velocity[index] = direction * speed;
+                    }
+                }
                 let mut ord = 0;
                 let mut captured = 0_u16;
                 while ord < self.enemy_orbs.slots.len() {
@@ -4294,19 +4850,8 @@ impl SimWorld {
         duration: u16,
     ) {
         let spec = fusion_spec(id);
-        let end = center + (target - center).clamp_length(spec.radius.max(1.0));
         match spec.effect {
-            FusionEffect::ArcBetweenRicochets => self.add_weapon_effect(WeaponEvent::Field {
-                weapon: id.trigger_weapon(),
-                owner,
-                kind: FieldKind::TeslaNet,
-                start: center,
-                end,
-                radius: spec.radius.min(110.0),
-                duration_ticks: duration.min(180),
-                magnitude_permille: 1_000,
-                element: Some(Element::Volt),
-            }),
+            FusionEffect::ArcBetweenRicochets => {}
             FusionEffect::ResetRicochetFalloff => self.add_weapon_effect(WeaponEvent::Field {
                 weapon: WeaponId::W07BoostLine,
                 owner,
@@ -4318,70 +4863,113 @@ impl SimWorld {
                 magnitude_permille: 2_000,
                 element: Some(Element::Radiant),
             }),
-            FusionEffect::IgniteAcidPool => self.resolve_weapon_area(
-                owner,
-                AreaKind::Explosion,
-                target,
-                Vec2::new(0.0, -1.0),
-                radius.min(180.0),
-                damage * 1.45,
-                Some(Element::Thermal),
-                damage,
-            ),
+            FusionEffect::IgniteAcidPool => {
+                let mut pools = [(Vec2::ZERO, 0.0_f32, 0.0_f64); 128];
+                let mut pool_count = 0;
+                for active in self.active_weapon_effects.iter().flatten() {
+                    let WeaponEvent::Area {
+                        weapon: WeaponId::W09Acid,
+                        kind: AreaKind::AcidPool,
+                        center: pool_center,
+                        radius: pool_radius,
+                        damage: pool_damage,
+                        ..
+                    } = active.event
+                    else {
+                        continue;
+                    };
+                    let reach = radius + pool_radius;
+                    if (pool_center - target).length_squared() <= reach * reach
+                        && pool_count < pools.len()
+                    {
+                        pools[pool_count] = (pool_center, pool_radius, pool_damage);
+                        pool_count += 1;
+                    }
+                }
+                for (pool_center, pool_radius, pool_damage) in pools.into_iter().take(pool_count) {
+                    self.resolve_weapon_area(
+                        owner,
+                        AreaKind::Explosion,
+                        pool_center,
+                        Vec2::new(0.0, -1.0),
+                        pool_radius.min(180.0),
+                        (pool_damage * 1.45 + damage).min(1.0e100),
+                        Some(Element::Thermal),
+                        damage,
+                    );
+                }
+            }
             FusionEffect::CrossBeamsOnBladeArc => {
+                let vertical_top = Vec2::new(target.x.clamp(18.0, ARENA_W - 18.0), 0.0);
+                let vertical_bottom = Vec2::new(vertical_top.x, ARENA_H);
+                let horizontal_left = Vec2::new(0.0, target.y.clamp(18.0, ARENA_H - 18.0));
+                let horizontal_right = Vec2::new(ARENA_W, horizontal_left.y);
                 self.resolve_weapon_beam(
                     id.trigger_weapon(),
                     owner,
-                    center,
-                    target,
+                    vertical_top,
+                    vertical_bottom,
                     18.0,
-                    damage,
+                    damage * 0.5,
                     Some(Element::Radiant),
                 );
                 self.resolve_weapon_beam(
                     id.trigger_weapon(),
                     owner,
-                    center,
-                    target,
+                    horizontal_left,
+                    horizontal_right,
                     18.0,
-                    damage,
+                    damage * 0.5,
                     Some(Element::Thermal),
                 );
             }
-            FusionEffect::MarkForSwarmFocus => self.add_weapon_effect(WeaponEvent::Field {
-                weapon: id.trigger_weapon(),
-                owner,
-                kind: FieldKind::TeslaNet,
-                start: target,
-                end: target,
-                radius: 56.0,
-                duration_ticks: duration.min(180),
-                magnitude_permille: 1_400,
-                element: Some(Element::Volt),
-            }),
-            FusionEffect::DetonateHunterMark => self.resolve_weapon_area(
-                owner,
-                AreaKind::ChainArc,
-                target,
-                Vec2::new(0.0, -1.0),
-                spec.radius.min(110.0),
-                damage * 1.65,
-                Some(Element::Volt),
-                damage * 1.4,
-            ),
-            FusionEffect::ClearOrbsAndExtendSaw => {
-                self.enemy_orbs.clear_all();
-                self.resolve_weapon_area(
+            FusionEffect::MarkForSwarmFocus => {
+                self.mark_nearest_virus(target, spec.radius, duration, false);
+                self.add_weapon_effect(WeaponEvent::Field {
+                    weapon: id.trigger_weapon(),
                     owner,
-                    AreaKind::SawArc,
-                    center,
-                    Vec2::new(0.0, -1.0),
-                    radius.min(160.0),
-                    damage,
-                    Some(Element::Radiant),
-                    damage,
-                );
+                    kind: FieldKind::TeslaNet,
+                    start: target,
+                    end: target,
+                    radius: 56.0,
+                    duration_ticks: duration.min(180),
+                    magnitude_permille: 1_400,
+                    element: Some(Element::Volt),
+                });
             }
+            FusionEffect::DetonateHunterMark => {
+                let marked_target = self
+                    .viruses
+                    .slots
+                    .indices()
+                    .iter()
+                    .map(|slot| usize::from(*slot))
+                    .filter(|index| {
+                        self.hunter_mark_until[*index] > self.tick
+                            && (self.viruses.current[*index] - target).length_squared()
+                                <= spec.radius * spec.radius
+                    })
+                    .min_by(|left, right| {
+                        (self.viruses.current[*left] - target)
+                            .length_squared()
+                            .total_cmp(&(self.viruses.current[*right] - target).length_squared())
+                    });
+                if let Some(index) = marked_target {
+                    let marked_position = self.viruses.current[index];
+                    self.hunter_mark_until[index] = 0;
+                    self.resolve_weapon_area(
+                        owner,
+                        AreaKind::ChainArc,
+                        marked_position,
+                        Vec2::new(0.0, -1.0),
+                        spec.radius.min(110.0),
+                        damage * 1.65,
+                        Some(Element::Volt),
+                        damage * 1.4,
+                    );
+                }
+            }
+            FusionEffect::ClearOrbsAndExtendSaw => {}
             FusionEffect::AmplifyOverlappingGravityFields => {
                 self.add_weapon_effect(WeaponEvent::Field {
                     weapon: WeaponId::W14BlackHole,
@@ -4407,11 +4995,16 @@ impl SimWorld {
                 });
             }
             FusionEffect::DoubleInfernoHeat => {
-                self.weapon_states[usize::from(owner)][0].heat_permille = self.weapon_states
-                    [usize::from(owner)][0]
-                    .heat_permille
-                    .saturating_mul(2)
-                    .min(1_000);
+                let owner_index = usize::from(owner);
+                for slot in 0..2 {
+                    if self.weapon_ids[owner_index][slot] == Some(WeaponId::W11Inferno) {
+                        self.weapon_states[owner_index][slot].heat_permille = self.weapon_states
+                            [owner_index][slot]
+                            .heat_permille
+                            .saturating_mul(2)
+                            .min(1_000);
+                    }
+                }
                 self.resolve_weapon_beam(
                     WeaponId::W11Inferno,
                     owner,
@@ -4422,16 +5015,43 @@ impl SimWorld {
                     Some(Element::Thermal),
                 );
             }
-            FusionEffect::ChargeBubbleWithLightning => self.resolve_weapon_area(
-                owner,
-                AreaKind::ChainArc,
-                target,
-                Vec2::new(0.0, -1.0),
-                spec.radius.min(120.0),
-                damage * 1.3,
-                Some(Element::Volt),
-                damage,
-            ),
+            FusionEffect::ChargeBubbleWithLightning => {
+                let mut bubbles = [Vec2::ZERO; 128];
+                let mut bubble_count = 0;
+                for slot in 0..self.active_weapon_effects.len() {
+                    let Some(active) = self.active_weapon_effects[slot] else {
+                        continue;
+                    };
+                    let WeaponEvent::Field {
+                        weapon: WeaponId::W12Bubble,
+                        kind: FieldKind::Bubble,
+                        start,
+                        radius: bubble_radius,
+                        ..
+                    } = active.event
+                    else {
+                        continue;
+                    };
+                    let reach = spec.radius + bubble_radius;
+                    if (start - target).length_squared() <= reach * reach {
+                        bubbles[bubble_count] = start;
+                        bubble_count += 1;
+                        self.active_weapon_effects[slot] = None;
+                    }
+                }
+                for bubble in bubbles.into_iter().take(bubble_count) {
+                    self.resolve_weapon_area(
+                        owner,
+                        AreaKind::ChainArc,
+                        bubble,
+                        Vec2::new(0.0, -1.0),
+                        spec.radius.min(120.0),
+                        damage * 1.3,
+                        Some(Element::Volt),
+                        damage,
+                    );
+                }
+            }
             FusionEffect::AccelerateRicochetAroundHole => {
                 self.add_weapon_effect(WeaponEvent::Field {
                     weapon: WeaponId::W14BlackHole,
@@ -4659,6 +5279,16 @@ impl SimWorld {
                     .hit_count
                     .saturating_add(1);
                 self.emit_damage_events(hit_position, outcome);
+                if self.projectiles.shots[bullet_index].impact_cluster {
+                    self.projectiles.shots[bullet_index].impact_cluster = false;
+                    self.spawn_missile_impact_cluster(
+                        boss_id,
+                        shot.owner,
+                        shot.damage,
+                        shot.element,
+                        hit_position,
+                    );
+                }
                 if let Some(target) = body_target {
                     self.apply_reaction_effects(target, shot.owner as usize, outcome.reactions);
                 }
@@ -4684,6 +5314,34 @@ impl SimWorld {
                         self.ship_combat[shot.owner as usize].record_kill(self.tick);
                         self.fx.push(FxKind::Destruction, virus_position, 1.0, 0);
                     }
+                    if shot.lightning_on_kill {
+                        let owner = usize::from(shot.owner);
+                        if owner < MAX_SHIPS {
+                            for slot in 0..2 {
+                                if self.weapon_ids[owner][slot] == Some(WeaponId::W06Vanguard)
+                                    && self.weapon_evolved[owner][slot]
+                                {
+                                    self.weapon_states[owner][slot].cooldown_ticks = 0;
+                                }
+                            }
+                        }
+                        self.fx.push(
+                            FxKind::Fire,
+                            virus_position,
+                            (shot.damage * 0.35).min(f32::MAX as f64) as f32,
+                            WeaponId::W16ChainLightning as u8,
+                        );
+                        self.resolve_weapon_area(
+                            shot.owner,
+                            AreaKind::Shockwave,
+                            virus_position,
+                            Vec2::new(0.0, -1.0),
+                            150.0,
+                            shot.damage * 0.35,
+                            Some(Element::Volt),
+                            shot.damage * 0.35,
+                        );
+                    }
                 } else {
                     self.ship_combat[shot.owner as usize].record_hit(self.tick);
                 }
@@ -4703,6 +5361,89 @@ impl SimWorld {
         }
     }
 
+    fn spawn_missile_impact_cluster(
+        &mut self,
+        primary_target: EntityId,
+        owner: u8,
+        damage: f64,
+        element: Option<Element>,
+        origin: Vec2,
+    ) {
+        const CLUSTER_COUNT: usize = 4;
+        const ACQUIRE_RADIUS_SQUARED: f32 = 360.0 * 360.0;
+        const FALLBACK_DIRECTIONS: [Vec2; CLUSTER_COUNT] = [
+            Vec2::new(0.0, -1.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, 1.0),
+            Vec2::new(-1.0, 0.0),
+        ];
+
+        let mut targets = [None; CLUSTER_COUNT];
+        let mut distances = [f32::INFINITY; CLUSTER_COUNT];
+        for &slot in self.viruses.slots.indices() {
+            let index = usize::from(slot);
+            let Some(id) = self.viruses.slots.id_at(index) else {
+                continue;
+            };
+            if id == primary_target {
+                continue;
+            }
+            let distance = (self.viruses.current[index] - origin).length_squared();
+            if distance > ACQUIRE_RADIUS_SQUARED {
+                continue;
+            }
+            for candidate in 0..CLUSTER_COUNT {
+                if distance < distances[candidate] {
+                    for shift in (candidate + 1..CLUSTER_COUNT).rev() {
+                        targets[shift] = targets[shift - 1];
+                        distances[shift] = distances[shift - 1];
+                    }
+                    targets[candidate] = Some(id);
+                    distances[candidate] = distance;
+                    break;
+                }
+            }
+        }
+
+        for (index, direction) in FALLBACK_DIRECTIONS.into_iter().enumerate() {
+            let homing_target = targets[index].map(|target| self.viruses.current[target.index()]);
+            let flight_direction = homing_target
+                .map(|target| (target - origin).normalized())
+                .filter(|direction| *direction != Vec2::ZERO)
+                .unwrap_or(direction);
+            let Ok(id) = self.projectiles.spawn(
+                ProjectileSpec {
+                    position: origin + flight_direction * 28.0,
+                    velocity: flight_direction * 520.0,
+                    radius: 2.8,
+                    owner,
+                    damage: (damage * 0.35).max(1.0),
+                    element,
+                    hit_limit: Some(1),
+                    wall_bounces: Some(0),
+                    armor_piercing: false,
+                    lifespan: Some(120),
+                    homing_target,
+                    homing_turn_permille: 110,
+                    ricochet_split_every: 0,
+                    ricochet_child_damage_permille: 0,
+                    momentum_refraction: false,
+                    impact_cluster: false,
+                    lightning_on_kill: false,
+                    weapon_id: Some(WeaponId::W04HomingMissile as u8),
+                },
+                self.tick,
+            ) else {
+                continue;
+            };
+            self.projectiles.shots[id.index()]
+                .recent
+                .record(primary_target, self.tick);
+            self.fx
+                .push(FxKind::Fire, origin, 0.35, WeaponId::W04HomingMissile as u8);
+        }
+    }
+
     fn first_projectile_contact(&mut self, bullet_index: usize) -> Option<(f32, ProjectileTarget)> {
         let shot = self.projectiles.shots[bullet_index];
         let radius = self.projectiles.radius[bullet_index];
@@ -4713,35 +5454,44 @@ impl SimWorld {
 
         for leg in traces {
             let query_bounds = swept_bounds(leg.start, leg.end, radius + self.max_virus_radius);
-            self.virus_grid.query_aabb(query_bounds, |slot| {
-                let Some(id) = viruses.slots.id_at(slot as usize) else {
-                    return;
-                };
-                if recent.blocked(id, self.tick, HIT_COOLDOWN_TICKS) {
-                    return;
-                }
-                let index = id.index();
-                if viruses.kind[index] == Some(VirusId::Ghost)
-                    && viruses.ability[index].phase == AbilityPhaseState::Active
-                {
-                    return;
-                }
-                let start_time = leg.time_start;
-                let end_time = leg.time_end;
-                let target_start = viruses.previous[index].lerp(viruses.current[index], start_time);
-                let target_end = viruses.previous[index].lerp(viruses.current[index], end_time);
-                let relative_start = leg.start - target_start;
-                let relative_end = leg.end - target_end;
-                let combined_radius = radius + viruses.radius[index];
-                let Some(time) = circle_contact_time(relative_start, relative_end, combined_radius)
-                else {
-                    return;
-                };
-                let global_time = start_time + (end_time - start_time) * time;
-                if collision.is_none_or(|(nearest, _)| global_time < nearest) {
-                    collision = Some((global_time, ProjectileTarget::Body(id)));
-                }
-            });
+            let overlaps_virus_bounds = !viruses.slots.is_empty()
+                && query_bounds.max.x >= self.virus_bounds_min.x
+                && query_bounds.min.x <= self.virus_bounds_max.x
+                && query_bounds.max.y >= self.virus_bounds_min.y
+                && query_bounds.min.y <= self.virus_bounds_max.y;
+            if overlaps_virus_bounds {
+                self.virus_grid.query_aabb(query_bounds, |slot| {
+                    let Some(id) = viruses.slots.id_at(slot as usize) else {
+                        return;
+                    };
+                    if recent.blocked(id, self.tick, HIT_COOLDOWN_TICKS) {
+                        return;
+                    }
+                    let index = id.index();
+                    if viruses.kind[index] == Some(VirusId::Ghost)
+                        && viruses.ability[index].phase == AbilityPhaseState::Active
+                    {
+                        return;
+                    }
+                    let start_time = leg.time_start;
+                    let end_time = leg.time_end;
+                    let target_start =
+                        viruses.previous[index].lerp(viruses.current[index], start_time);
+                    let target_end = viruses.previous[index].lerp(viruses.current[index], end_time);
+                    let relative_start = leg.start - target_start;
+                    let relative_end = leg.end - target_end;
+                    let combined_radius = radius + viruses.radius[index];
+                    let Some(time) =
+                        circle_contact_time(relative_start, relative_end, combined_radius)
+                    else {
+                        return;
+                    };
+                    let global_time = start_time + (end_time - start_time) * time;
+                    if collision.is_none_or(|(nearest, _)| global_time < nearest) {
+                        collision = Some((global_time, ProjectileTarget::Body(id)));
+                    }
+                });
+            }
             for owner in self.bosses.active_owners() {
                 let owner_slot = owner.index();
                 if recent.blocked(owner, self.tick, HIT_COOLDOWN_TICKS)
@@ -4918,6 +5668,9 @@ impl SimWorld {
         };
         let mut damage =
             shot.damage * ricochet_scale * f64::from(self.viruses.damage_multiplier[index]);
+        if shot.weapon_id == WeaponId::W13Swarm as u8 && self.swarm_mark_until[index] > self.tick {
+            damage *= 1.4;
+        }
         if let Some(runtime) = self.bosses.runtime(index) {
             damage *= f64::from(runtime.damage_multiplier_at(self.tick));
         }
@@ -5130,22 +5883,32 @@ impl SimWorld {
     fn rebuild_virus_grid(&mut self) {
         self.max_virus_radius = 0.0;
         let mut maximum_radius = 0.0_f32;
+        let mut minimum = Vec2::splat(f32::INFINITY);
+        let mut maximum = Vec2::splat(f32::NEG_INFINITY);
         let viruses = &self.viruses;
         let entries = viruses.slots.indices().iter().copied().map(|slot| {
             let index = usize::from(slot);
             let radius = viruses.radius[index];
             maximum_radius = maximum_radius.max(radius);
             let half_extent = Vec2::splat(radius);
+            let bounds_min = viruses.current[index] - half_extent;
+            let bounds_max = viruses.current[index] + half_extent;
+            minimum = minimum.component_min(bounds_min);
+            maximum = maximum.component_max(bounds_max);
             (
                 u32::from(slot),
-                starsweep_grid::Aabb::new(
-                    viruses.current[index] - half_extent,
-                    viruses.current[index] + half_extent,
-                ),
+                starsweep_grid::Aabb::new(bounds_min, bounds_max),
             )
         });
         let report = self.virus_grid.rebuild(entries);
         self.max_virus_radius = maximum_radius;
+        if viruses.slots.is_empty() {
+            self.virus_bounds_min = Vec2::ZERO;
+            self.virus_bounds_max = Vec2::ZERO;
+        } else {
+            self.virus_bounds_min = minimum;
+            self.virus_bounds_max = maximum;
+        }
         debug_assert_eq!(report.rejected, 0);
     }
 
@@ -5164,6 +5927,14 @@ impl SimWorld {
             }
 
             let mut hit_ship = None;
+            let orb_previous = self.enemy_orbs.previous[orb_index];
+            let orb_current = self.enemy_orbs.current[orb_index];
+            let orb_bounds = SweptCircleAabb::new(
+                orb_previous,
+                orb_current,
+                self.enemy_orbs.radius[orb_index],
+                0.0,
+            );
             for &ship_slot in self.ships.slots.indices() {
                 let ship_index = usize::from(ship_slot);
                 if self.enemy_orbs.protect_lane(
@@ -5174,12 +5945,23 @@ impl SimWorld {
                 ) {
                     continue;
                 }
+                let ship_previous = self.ships.previous[ship_index];
+                let ship_current = self.ships.current[ship_index];
+                let ship_bounds = SweptCircleAabb::new(
+                    ship_previous,
+                    ship_current,
+                    self.ships.radius[ship_index],
+                    GRAZE_RING_EXTRA_RADIUS,
+                );
+                if !ship_bounds.overlaps(orb_bounds) {
+                    continue;
+                }
                 let ship_id = self.ships.slots.id_at(ship_index).expect("live ship slot");
                 let contact = GrazeRing::new(self.ships.radius[ship_index]).classify_sweep(
-                    self.ships.previous[ship_index],
-                    self.ships.current[ship_index],
-                    self.enemy_orbs.previous[orb_index],
-                    self.enemy_orbs.current[orb_index],
+                    ship_previous,
+                    ship_current,
+                    orb_previous,
+                    orb_current,
                     self.enemy_orbs.radius[orb_index],
                 );
 
@@ -5248,12 +6030,26 @@ impl SimWorld {
                         Some(Element::Radiant),
                         80.0,
                     );
-                    let orb_id = self
-                        .enemy_orbs
-                        .slots
-                        .id_at(orb_index)
-                        .expect("ward-blocked hostile orb remains live");
-                    self.enemy_orbs.slots.remove(orb_id);
+                    if self.weapon_fusions[ship_index] == Some(FusionId::HolySawBastion) {
+                        self.enemy_orbs.clear_all();
+                        self.resolve_weapon_area(
+                            ship_index as u8,
+                            AreaKind::SawArc,
+                            self.ships.current[ship_index],
+                            Vec2::new(0.0, -1.0),
+                            104.0,
+                            self.ships.fire_damage[ship_index] * 1.6,
+                            Some(Element::Radiant),
+                            self.ships.fire_damage[ship_index],
+                        );
+                    } else {
+                        let orb_id = self
+                            .enemy_orbs
+                            .slots
+                            .id_at(orb_index)
+                            .expect("ward-blocked hostile orb remains live");
+                        self.enemy_orbs.slots.remove(orb_id);
+                    }
                     self.fx.push(
                         FxKind::ShieldBreak,
                         self.ships.current[ship_index],
@@ -5360,11 +6156,15 @@ impl SimWorld {
 mod tests {
     use starsweep_boss::patterns::PatternEmitter;
     use starsweep_boss::BossPhase;
-    use starsweep_combat::Element;
+    use starsweep_combat::{
+        AreaKind, Element, FieldKind, FusionId, GrazeContact, GrazeRing, WeaponEvent,
+        GRAZE_RING_EXTRA_RADIUS,
+    };
     use starsweep_content::{BossId, VirusId, BOSS_SPECS};
 
     use super::{
-        profile_for, species_index, AbilityPhaseState, ProjectileTarget, SimWorld, TickResult,
+        profile_for, species_index, AbilityPhaseState, FxKind, ProjectileTarget, SimWorld,
+        SweptCircleAabb, TickResult,
     };
     use crate::{
         CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput,
@@ -5699,7 +6499,12 @@ mod tests {
         let mut enemy_spec = VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 350.0));
         enemy_spec.hit_points = 10_000.0;
         let enemy = world.spawn_virus(enemy_spec).unwrap();
-        assert!(world.configure_weapon_loadout(ship, WeaponId::W15HolyWard, None, [false, false],));
+        assert!(world.configure_weapon_loadout(
+            ship,
+            WeaponId::W08Saw,
+            Some(WeaponId::W15HolyWard),
+            [false, false],
+        ));
         for _ in 0..2 {
             world.step(FrameInput::default());
         }
@@ -5718,6 +6523,7 @@ mod tests {
         let protected = world.ship(ship).unwrap();
         assert_eq!(protected.hit_points, 100.0);
         assert_eq!(world.weapon_ward_charges[ship.index()], 0);
+        assert!(world.enemy_orbs.slots.is_empty());
         assert!(world.virus(enemy).unwrap().hit_points < before);
     }
 
@@ -5793,6 +6599,298 @@ mod tests {
             Some(WeaponId::W04HomingMissile),
             [false, false],
         ));
+    }
+
+    #[test]
+    fn melt_armor_fusion_doubles_the_w11_state_in_its_actual_loadout_slot() {
+        let mut world = SimWorld::new(0xF051_0001);
+        let ship = world.spawn_ship(ShipSpec::default()).unwrap();
+        assert!(world.configure_weapon_loadout(
+            ship,
+            WeaponId::W09Acid,
+            Some(WeaponId::W11Inferno),
+            [false, false],
+        ));
+        world.weapon_states[ship.index()][0].heat_permille = 175;
+        world.weapon_states[ship.index()][1].heat_permille = 240;
+
+        world.apply_weapon_fusion(
+            FusionId::MeltArmorRay,
+            ship.index as u8,
+            Vec2::new(225.0, 700.0),
+            Vec2::new(225.0, 300.0),
+            12.0,
+            18.0,
+            120,
+        );
+
+        assert_eq!(world.weapon_states[ship.index()][0].heat_permille, 175);
+        assert_eq!(world.weapon_states[ship.index()][1].heat_permille, 480);
+    }
+
+    #[test]
+    fn swarm_focus_prioritizes_its_mark_and_increases_swarm_hit_damage() {
+        let mut world = SimWorld::new(0xF051_0002);
+        let ship = world.spawn_ship(ShipSpec::default()).unwrap();
+        let nearer = world
+            .spawn_virus(VirusSpec::normal(VirusId::Normal, Vec2::new(200.0, 300.0)))
+            .unwrap();
+        let marked = world
+            .spawn_virus(VirusSpec::normal(VirusId::Normal, Vec2::new(360.0, 300.0)))
+            .unwrap();
+        world.mark_nearest_virus(world.viruses.current[marked.index()], 82.0, 90, false);
+
+        let targets = world.weapon_targets_for_ship(ship.index(), Some(WeaponId::W13Swarm));
+        assert_eq!(
+            targets[0].unwrap().position,
+            world.viruses.current[marked.index()]
+        );
+        assert_ne!(
+            targets[0].unwrap().position,
+            world.viruses.current[nearer.index()]
+        );
+
+        let shot = world
+            .spawn_projectile(ProjectileSpec {
+                position: world.viruses.current[marked.index()],
+                velocity: Vec2::ZERO,
+                damage: 10.0,
+                owner: ship.index as u8,
+                hit_limit: None,
+                wall_bounces: Some(0),
+                lifespan: Some(20),
+                weapon_id: Some(WeaponId::W13Swarm as u8),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        let outcome = world.apply_virus_damage(shot.index(), marked);
+        assert!((outcome.health_damage - 14.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn acid_pool_fusion_ignites_the_existing_pool_and_keeps_its_corrosive_field() {
+        let mut world = SimWorld::new(0xF051_0003);
+        let target = world
+            .spawn_virus(VirusSpec {
+                hit_points: 1_000.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 300.0))
+            })
+            .unwrap();
+        world.add_weapon_effect(WeaponEvent::Area {
+            weapon: WeaponId::W09Acid,
+            owner: 0,
+            kind: AreaKind::AcidPool,
+            center: Vec2::new(225.0, 300.0),
+            aim: Vec2::new(0.0, -1.0),
+            radius: 42.0,
+            damage: 12.0,
+            element: Some(Element::Corrosive),
+            duration_ticks: 120,
+            stagger: 4.0,
+        });
+        let before = world.virus(target).unwrap().hit_points;
+
+        world.apply_weapon_fusion(
+            FusionId::VolatileMelt,
+            0,
+            Vec2::new(225.0, 700.0),
+            Vec2::new(225.0, 300.0),
+            20.0,
+            112.0,
+            54,
+        );
+
+        assert!(world.virus(target).unwrap().hit_points < before - 35.0);
+        assert!(world.active_weapon_effects.iter().flatten().any(|active| {
+            matches!(
+                active.event,
+                WeaponEvent::Area {
+                    weapon: WeaponId::W09Acid,
+                    kind: AreaKind::AcidPool,
+                    ..
+                }
+            )
+        }));
+    }
+
+    #[test]
+    fn orbital_slingshot_turns_and_accelerates_live_w1_projectiles() {
+        let mut world = SimWorld::new(0xF051_0004);
+        let ship = world.spawn_ship(ShipSpec::default()).unwrap();
+        assert!(world.configure_weapon_loadout(
+            ship,
+            WeaponId::W14BlackHole,
+            Some(WeaponId::W01Ricochet),
+            [false, false],
+        ));
+        let shot = world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(230.0, 300.0),
+                velocity: Vec2::new(100.0, 0.0),
+                owner: ship.index as u8,
+                wall_bounces: None,
+                hit_limit: None,
+                weapon_id: Some(WeaponId::W01Ricochet as u8),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        let old_velocity = world.projectiles.velocity[shot.index()];
+
+        world.apply_weapon_field(
+            ship.index as u8,
+            FieldKind::BlackHole,
+            Vec2::new(225.0, 300.0),
+            Vec2::ZERO,
+            132.0,
+            1_450,
+            Some(Element::Gravity),
+        );
+
+        let new_velocity = world.projectiles.velocity[shot.index()];
+        assert!(new_velocity.length() > old_velocity.length());
+        assert_ne!(new_velocity.normalized(), old_velocity.normalized());
+    }
+
+    #[test]
+    fn cross_blade_fusion_sweeps_perpendicular_beams_on_the_blade_trigger() {
+        let mut world = SimWorld::new(0xF051_0005);
+        let vertical_target = world
+            .spawn_virus(VirusSpec {
+                hit_points: 1_000.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 200.0))
+            })
+            .unwrap();
+        let horizontal_target = world
+            .spawn_virus(VirusSpec {
+                hit_points: 1_000.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(100.0, 320.0))
+            })
+            .unwrap();
+        let before = [
+            world.virus(vertical_target).unwrap().hit_points,
+            world.virus(horizontal_target).unwrap().hit_points,
+        ];
+
+        world.apply_weapon_fusion(
+            FusionId::CrossBladeVerdict,
+            0,
+            Vec2::new(60.0, 700.0),
+            Vec2::new(225.0, 320.0),
+            60.0,
+            36.0,
+            12,
+        );
+
+        assert!(world.virus(vertical_target).unwrap().hit_points < before[0]);
+        assert!(world.virus(horizontal_target).unwrap().hit_points < before[1]);
+    }
+
+    #[test]
+    fn hunter_mark_detonates_only_after_the_vanguard_trigger() {
+        let mut world = SimWorld::new(0xF051_0006);
+        let target = world
+            .spawn_virus(VirusSpec {
+                hit_points: 1_000.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 300.0))
+            })
+            .unwrap();
+        world.hunter_mark_until[target.index()] = 90;
+        let before = world.virus(target).unwrap().hit_points;
+
+        world.apply_weapon_fusion(
+            FusionId::HunterMarkNetwork,
+            0,
+            Vec2::new(225.0, 700.0),
+            Vec2::new(225.0, 300.0),
+            20.0,
+            64.0,
+            96,
+        );
+
+        assert_eq!(world.hunter_mark_until[target.index()], 0);
+        assert!(world.virus(target).unwrap().hit_points < before);
+    }
+
+    #[test]
+    fn chain_lightning_charges_and_consumes_a_nearby_bubble() {
+        let mut world = SimWorld::new(0xF051_0007);
+        let target = world
+            .spawn_virus(VirusSpec {
+                hit_points: 1_000.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 300.0))
+            })
+            .unwrap();
+        world.add_weapon_effect(WeaponEvent::Field {
+            weapon: WeaponId::W12Bubble,
+            owner: 0,
+            kind: FieldKind::Bubble,
+            start: Vec2::new(225.0, 300.0),
+            end: Vec2::new(225.0, 300.0),
+            radius: 48.0,
+            duration_ticks: 120,
+            magnitude_permille: 750,
+            element: Some(Element::Cryo),
+        });
+        let before = world.virus(target).unwrap().hit_points;
+
+        world.apply_weapon_fusion(
+            FusionId::ThunderCrystalChain,
+            0,
+            Vec2::new(225.0, 700.0),
+            Vec2::new(225.0, 300.0),
+            20.0,
+            96.0,
+            36,
+        );
+
+        assert!(world.virus(target).unwrap().hit_points < before);
+        assert!(!world.active_weapon_effects.iter().flatten().any(|active| {
+            matches!(
+                active.event,
+                WeaponEvent::Field {
+                    weapon: WeaponId::W12Bubble,
+                    kind: FieldKind::Bubble,
+                    ..
+                }
+            )
+        }));
+    }
+
+    #[test]
+    fn ricochet_pair_keeps_arcing_while_close_under_the_fusion() {
+        let mut world = SimWorld::new(0xF051_0008);
+        let ship = world.spawn_ship(ShipSpec::default()).unwrap();
+        assert!(world.configure_weapon_loadout(
+            ship,
+            WeaponId::W01Ricochet,
+            Some(WeaponId::W16ChainLightning),
+            [false, false],
+        ));
+        let target = world
+            .spawn_virus(VirusSpec {
+                hit_points: 1_000.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(105.0, 100.0))
+            })
+            .unwrap();
+        for x in [100.0, 110.0] {
+            world
+                .spawn_projectile(ProjectileSpec {
+                    position: Vec2::new(x, 100.0),
+                    velocity: Vec2::ZERO,
+                    damage: 100.0,
+                    owner: ship.index as u8,
+                    weapon_id: Some(WeaponId::W01Ricochet as u8),
+                    ..ProjectileSpec::default()
+                })
+                .unwrap();
+        }
+        world.tick = 6;
+        world.resolve_w1_ricochet_arcs();
+        let after_first_arc = world.virus(target).unwrap().hit_points;
+        world.tick = 12;
+        world.resolve_w1_ricochet_arcs();
+
+        assert!(world.virus(target).unwrap().hit_points < after_first_arc);
     }
 
     #[test]
@@ -5933,6 +7031,56 @@ mod tests {
                 && shot.ricochet_damage_permille >= 80
                 && shot.ricochet_damage_permille < 1_000
         }));
+    }
+
+    #[test]
+    fn evolved_w1_balls_arc_when_their_swept_paths_close_within_one_hundred_ten_pixels() {
+        let mut world = SimWorld::new(0xB011_0002);
+        world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 700.0),
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let target = VirusSpec::normal(VirusId::Normal, Vec2::new(225.0, 340.0));
+        let target = world.spawn_virus(target).unwrap();
+
+        for (position, velocity) in [
+            (Vec2::new(150.0, 320.0), Vec2::new(1_200.0, 0.0)),
+            (Vec2::new(300.0, 320.0), Vec2::new(-1_200.0, 0.0)),
+        ] {
+            world
+                .spawn_projectile(ProjectileSpec {
+                    position,
+                    velocity,
+                    radius: 1.0,
+                    owner: 0,
+                    damage: 12.0,
+                    element: Some(Element::Radiant),
+                    hit_limit: None,
+                    wall_bounces: None,
+                    lifespan: None,
+                    ricochet_split_every: 6,
+                    ricochet_child_damage_permille: 80,
+                    weapon_id: Some(WeaponId::W01Ricochet as u8),
+                    ..ProjectileSpec::default()
+                })
+                .unwrap();
+        }
+
+        world.step(idle_frame());
+        assert!(world
+            .fx_events()
+            .iter()
+            .all(|event| event.kind != FxKind::RicochetArc));
+        let initial_health = world.virus(target).unwrap().hit_points;
+        world.step(idle_frame());
+
+        assert!(world
+            .fx_events()
+            .iter()
+            .any(|event| event.kind == FxKind::RicochetArc));
+        assert!(world.virus(target).unwrap().hit_points < initial_health);
     }
 
     #[test]
@@ -6936,6 +8084,135 @@ mod tests {
         }
         assert_eq!(world.grazes(ship), Some(1));
         assert_eq!(world.overdrive_charge(ship), Some(0.025));
+    }
+
+    #[test]
+    fn orb_sweep_aabb_keeps_grazes_and_collisions_for_exact_classification() {
+        let mut graze_world = SimWorld::new(1);
+        let ship = graze_world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 600.0),
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let orb_start = Vec2::new(185.0, 620.0);
+        let orb_end = Vec2::new(265.0, 620.0);
+        let orb = graze_world
+            .spawn_enemy_orb(EnemyOrbSpec {
+                position: orb_start,
+                velocity: Vec2::ZERO,
+                radius: 2.0,
+                lifespan: None,
+                ..EnemyOrbSpec::default()
+            })
+            .unwrap();
+        let orb_index = orb.index();
+        graze_world.enemy_orbs.previous[orb_index] = orb_start;
+        graze_world.enemy_orbs.current[orb_index] = orb_end;
+
+        let ship_position = graze_world.ship(ship).unwrap().position;
+        let ship_bounds = SweptCircleAabb::new(
+            ship_position,
+            ship_position,
+            graze_world.ships.radius[ship.index()],
+            GRAZE_RING_EXTRA_RADIUS,
+        );
+        let orb_bounds = SweptCircleAabb::new(orb_start, orb_end, 2.0, 0.0);
+        assert!(ship_bounds.overlaps(orb_bounds));
+        assert_eq!(
+            GrazeRing::new(graze_world.ships.radius[ship.index()]).classify_sweep(
+                ship_position,
+                ship_position,
+                orb_start,
+                orb_end,
+                2.0
+            ),
+            GrazeContact::Grazed
+        );
+        graze_world.resolve_orb_interactions(&idle_frame());
+        assert_eq!(graze_world.grazes(ship), Some(1));
+        assert_eq!(graze_world.overdrive_charge(ship), Some(0.025));
+
+        let mut collision_world = SimWorld::new(2);
+        let ship = collision_world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 600.0),
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let orb_start = Vec2::new(185.0, 600.0);
+        let orb_end = Vec2::new(265.0, 600.0);
+        let orb = collision_world
+            .spawn_enemy_orb(EnemyOrbSpec {
+                position: orb_start,
+                velocity: Vec2::ZERO,
+                radius: 2.0,
+                lifespan: None,
+                ..EnemyOrbSpec::default()
+            })
+            .unwrap();
+        let orb_index = orb.index();
+        collision_world.enemy_orbs.previous[orb_index] = orb_start;
+        collision_world.enemy_orbs.current[orb_index] = orb_end;
+        let ship_position = collision_world.ship(ship).unwrap().position;
+        let ship_radius = collision_world.ships.radius[ship.index()];
+        assert!(SweptCircleAabb::new(
+            ship_position,
+            ship_position,
+            ship_radius,
+            GRAZE_RING_EXTRA_RADIUS,
+        )
+        .overlaps(SweptCircleAabb::new(orb_start, orb_end, 2.0, 0.0)));
+        assert_eq!(
+            GrazeRing::new(ship_radius).classify_sweep(
+                ship_position,
+                ship_position,
+                orb_start,
+                orb_end,
+                2.0
+            ),
+            GrazeContact::Collision
+        );
+        collision_world.resolve_orb_interactions(&idle_frame());
+        assert_eq!(collision_world.ship(ship).unwrap().hit_points, 75.0);
+        assert_eq!(collision_world.grazes(ship), Some(0));
+    }
+
+    #[test]
+    fn distant_orb_sweep_is_skipped_without_changing_world_state() {
+        let mut world = SimWorld::new(3);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 700.0),
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let orb_position = Vec2::new(225.0, 200.0);
+        world
+            .spawn_enemy_orb(EnemyOrbSpec {
+                position: orb_position,
+                velocity: Vec2::ZERO,
+                radius: 2.0,
+                lifespan: None,
+                ..EnemyOrbSpec::default()
+            })
+            .unwrap();
+        let ship_position = world.ship(ship).unwrap().position;
+        let ship_radius = world.ships.radius[ship.index()];
+        assert!(!SweptCircleAabb::new(
+            ship_position,
+            ship_position,
+            ship_radius,
+            GRAZE_RING_EXTRA_RADIUS,
+        )
+        .overlaps(SweptCircleAabb::new(orb_position, orb_position, 2.0, 0.0)));
+
+        let before = world.state_hash();
+        world.resolve_orb_interactions(&idle_frame());
+        assert_eq!(world.state_hash(), before);
+        assert_eq!(world.ship(ship).unwrap().hit_points, 100.0);
+        assert_eq!(world.grazes(ship), Some(0));
+        assert_eq!(world.overdrive_charge(ship), Some(0.0));
     }
 
     #[test]
@@ -8182,7 +9459,7 @@ mod tests {
         let mut world = SimWorld::with_fx(40, false);
         let ship = world
             .spawn_ship(ShipSpec {
-                position: Vec2::new(50.0, 300.0),
+                position: Vec2::new(150.0, 300.0),
                 main_rate: 1,
                 ..ShipSpec::default()
             })

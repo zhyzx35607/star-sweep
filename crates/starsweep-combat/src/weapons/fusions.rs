@@ -52,7 +52,12 @@ pub struct FusionSpec {
 impl FusionId {
     #[must_use]
     pub const fn trigger_weapon(self) -> WeaponId {
-        fusion_spec(self).first
+        match fusion_spec(self).effect {
+            FusionEffect::CrossBeamsOnBladeArc => WeaponId::W17Blade,
+            FusionEffect::DetonateHunterMark => WeaponId::W06Vanguard,
+            FusionEffect::ChargeBubbleWithLightning => WeaponId::W16ChainLightning,
+            _ => fusion_spec(self).first,
+        }
     }
 
     #[must_use]
@@ -253,5 +258,21 @@ mod tests {
         );
         assert_eq!(effects.len(), 12);
         assert!(matches!(effects[1], FusionEffect::ResetRicochetFalloff));
+    }
+
+    #[test]
+    fn timing_sensitive_fusions_trigger_on_the_weapon_that_performs_the_interaction() {
+        assert_eq!(
+            FusionId::CrossBladeVerdict.trigger_weapon(),
+            WeaponId::W17Blade
+        );
+        assert_eq!(
+            FusionId::HunterMarkNetwork.trigger_weapon(),
+            WeaponId::W06Vanguard
+        );
+        assert_eq!(
+            FusionId::ThunderCrystalChain.trigger_weapon(),
+            WeaponId::W16ChainLightning
+        );
     }
 }

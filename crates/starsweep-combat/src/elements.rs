@@ -13,7 +13,7 @@ pub const STATUS_TICK_INTERVAL: u64 = 6;
 const DEFAULT_STATUS_DURATION: u32 = 180;
 const MAX_STATUS_DURATION: u32 = 36_000;
 const MAX_STATUS_DPS: f64 = 1_000_000_000_000.0;
-const MAX_STATUS_STACKS: f64 = 4.0;
+const MAX_STATUS_STACKS: f64 = 5.0;
 pub const MAX_REACTIONS_PER_APPLICATION: usize = 4;
 
 #[repr(u8)]
@@ -66,6 +66,7 @@ pub struct StatusSlot {
     expires_at_tick: u64,
     next_damage_tick: u64,
     damage_per_second: f64,
+    stacks: u8,
 }
 
 impl StatusSlot {
@@ -85,6 +86,10 @@ impl StatusSlot {
         self.damage_per_second
     }
 
+    pub fn stacks(self) -> u8 {
+        self.stacks
+    }
+
     pub fn remaining_ticks(self, tick: u64) -> u64 {
         self.expires_at_tick.saturating_sub(tick)
     }
@@ -93,6 +98,7 @@ impl StatusSlot {
         write(self.expires_at_tick);
         write(self.next_damage_tick);
         write(self.damage_per_second.to_bits());
+        write(u64::from(self.stacks));
     }
 }
 
@@ -348,7 +354,9 @@ impl ElementalStates {
 
         if consume_damage_over_time {
             for element in [Element::Thermal, Element::Corrosive] {
-                self.slots[element.index()].damage_per_second = 0.0;
+                let slot = &mut self.slots[element.index()];
+                slot.damage_per_second = 0.0;
+                slot.stacks = 0;
             }
         }
         events
@@ -370,6 +378,11 @@ impl ElementalStates {
             } else {
                 current.damage_per_second.max(incoming.damage_per_second)
             };
+            let stacks = if current_remaining == 0 {
+                incoming.stacks
+            } else {
+                current.stacks.max(incoming.stacks)
+            };
             let next_damage_tick = if current_remaining == 0 {
                 incoming
                     .next_damage_tick
@@ -385,6 +398,7 @@ impl ElementalStates {
                 expires_at_tick: tick.saturating_add(duration),
                 next_damage_tick,
                 damage_per_second: potency,
+                stacks,
             };
         }
     }
@@ -515,15 +529,23 @@ impl ElementalStates {
                 expires_at_tick,
                 next_damage_tick: tick.saturating_add(STATUS_TICK_INTERVAL),
                 damage_per_second: application.damage_per_second,
+                stacks: 1,
             };
             return;
         }
 
-        let strongest = current.damage_per_second.max(application.damage_per_second);
+        let existing_stack_count = current.stacks.max(1);
+        let strongest = (current.damage_per_second / f64::from(existing_stack_count))
+            .max(application.damage_per_second);
+        let stacks = current
+            .stacks
+            .saturating_add(1)
+            .min(MAX_STATUS_STACKS as u8);
         current.damage_per_second =
             finite_nonnegative(current.damage_per_second + application.damage_per_second)
-                .min(strongest * MAX_STATUS_STACKS)
+                .min(strongest * f64::from(stacks))
                 .min(MAX_STATUS_DPS);
+        current.stacks = stacks;
         current.expires_at_tick = current.expires_at_tick.max(expires_at_tick);
     }
 }
@@ -680,6 +702,8 @@ mod tests {
         assert_eq!(meltdown.kind, ReactionKind::VolatileMeltdown);
         assert_eq!(meltdown.radius, 88.0);
         assert!(meltdown.instant_damage > 0.0);
+        assert_eq!(states.slot(Element::Thermal).stacks(), 0);
+        assert_eq!(states.slot(Element::Corrosive).stacks(), 0);
 
         let mut states = ElementalStates::default();
         apply(&mut states, Element::Cryo, 0);
@@ -755,7 +779,24 @@ mod tests {
         states.apply_with_application(100.0, 100.0, 0.0, application, 14);
         let slot = states.slot(Element::Thermal);
         assert_eq!(slot.damage_per_second(), 30.0);
+        assert_eq!(slot.stacks(), 3);
         assert_eq!(slot.expires_at_tick(), 44);
+
+        states.apply_with_application(100.0, 100.0, 0.0, application, 16);
+        states.apply_with_application(100.0, 100.0, 0.0, application, 18);
+        states.apply_with_application(100.0, 100.0, 0.0, application, 20);
+        let slot = states.slot(Element::Thermal);
+        assert_eq!(slot.stacks(), 5);
+        assert_eq!(slot.damage_per_second(), 50.0);
+        assert_eq!(
+            slot.damage_per_second() / f64::from(slot.stacks()),
+            application.damage_per_second()
+        );
+
+        states.apply_with_application(100.0, 100.0, 0.0, application, 22);
+        let slot = states.slot(Element::Thermal);
+        assert_eq!(slot.stacks(), 5);
+        assert_eq!(slot.damage_per_second(), 50.0);
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub(super) fn emit(
     match spec.action {
         WeaponAction::Ricochet => {
             let evolved = frame.evolution_unlocked;
+            let momentum_refraction = frame.rate_level >= 11;
+            let super_ball = frame.rate_level >= 32 && state.activations % 5 == 0;
             if evolved {
                 state.ricochets = 0;
             }
@@ -25,34 +27,41 @@ pub(super) fn emit(
                 weapon: spec.id,
                 owner: frame.owner,
                 position: frame.position + aim * 14.0,
-                velocity: aim * spec.projectile_speed,
-                homing_target: None,
-                radius: spec.radius * if frame.rate_level >= 32 { 1.18 } else { 1.0 },
-                damage,
+                velocity: aim
+                    * spec.projectile_speed
+                    * if momentum_refraction { 1.08 } else { 1.0 },
+                homing_target: if super_ball {
+                    primary_target(frame).map(|target| target.position + target.velocity * 0.12)
+                } else {
+                    None
+                },
+                radius: spec.radius
+                    * if super_ball {
+                        2.0
+                    } else if momentum_refraction {
+                        1.12
+                    } else {
+                        1.0
+                    },
+                damage: damage * if super_ball { 1.5 } else { 1.0 },
                 element,
-                penetration: 0,
+                penetration: u8::from(super_ball),
                 wall_bounces: None,
-                homing_turn_permille: 0,
+                homing_turn_permille: if super_ball { 40 } else { 0 },
                 lifespan_ticks: None,
                 ricochet_split_every: if evolved { 6 } else { 0 },
                 ricochet_child_damage_permille: 80,
+                momentum_refraction,
+                impact_cluster: false,
+                lightning_on_kill: false,
             });
-            if evolved && frame.rate_level >= 32 {
-                let _ = out.push(WeaponEvent::Area {
-                    weapon: spec.id,
-                    owner: frame.owner,
-                    kind: AreaKind::ChainArc,
-                    center: frame.position,
-                    aim,
-                    radius: 36.0,
-                    damage: damage * 0.08,
-                    element,
-                    duration_ticks: 6,
-                    stagger: 0.0,
-                });
-            }
         }
         WeaponAction::FlameCone => {
+            state.heat_permille = state.heat_permille.saturating_sub(120);
+            let burn_target = primary_target(frame);
+            let five_burn_stacks = frame.evolution_unlocked
+                && state.heat_permille == 0
+                && burn_target.is_some_and(|target| target.thermal_stacks() >= 5);
             let _ = out.push(WeaponEvent::Area {
                 weapon: spec.id,
                 owner: frame.owner,
@@ -65,12 +74,14 @@ pub(super) fn emit(
                 duration_ticks: if frame.evolution_unlocked { 48 } else { 30 },
                 stagger: damage * 0.15,
             });
-            if frame.evolution_unlocked && state.heat_permille >= 900 {
+            if five_burn_stacks {
+                let target = burn_target.expect("five-stack burst has a live target");
+                let target_aim = (target.position - frame.position).normalized();
                 let _ = out.push(WeaponEvent::Area {
                     weapon: spec.id,
                     owner: frame.owner,
                     kind: AreaKind::Explosion,
-                    center: frame.position + aim * spec.range.min(150.0),
+                    center: target.position,
                     aim,
                     radius: 58.0,
                     damage: damage * 1.4,
@@ -78,9 +89,23 @@ pub(super) fn emit(
                     duration_ticks: 1,
                     stagger: damage * 0.5,
                 });
-                state.heat_permille = 0;
-            } else {
-                state.heat_permille = state.heat_permille.saturating_add(120).min(1_000);
+                let _ = out.push(WeaponEvent::Area {
+                    weapon: spec.id,
+                    owner: frame.owner,
+                    kind: AreaKind::FlameCone,
+                    center: target.position,
+                    aim: if target_aim == Vec2::ZERO {
+                        aim
+                    } else {
+                        target_aim
+                    },
+                    radius: 58.0,
+                    damage: damage * 0.18,
+                    element,
+                    duration_ticks: 90,
+                    stagger: damage * 0.1,
+                });
+                state.heat_permille = 1_000;
             }
         }
         WeaponAction::Beam => {
@@ -138,6 +163,9 @@ pub(super) fn emit(
                     lifespan_ticks: Some(180),
                     ricochet_split_every: 0,
                     ricochet_child_damage_permille: 0,
+                    momentum_refraction: false,
+                    impact_cluster: frame.evolution_unlocked,
+                    lightning_on_kill: false,
                 });
             }
             if frame.evolution_unlocked {
@@ -191,6 +219,9 @@ pub(super) fn emit(
                     lifespan_ticks: Some(90),
                     ricochet_split_every: 0,
                     ricochet_child_damage_permille: 0,
+                    momentum_refraction: false,
+                    impact_cluster: false,
+                    lightning_on_kill: false,
                 });
             }
         }
@@ -213,6 +244,9 @@ pub(super) fn emit(
                     lifespan_ticks: Some(120),
                     ricochet_split_every: 0,
                     ricochet_child_damage_permille: 0,
+                    momentum_refraction: false,
+                    impact_cluster: false,
+                    lightning_on_kill: frame.evolution_unlocked,
                 });
                 if frame.evolution_unlocked {
                     let _ = out.push(WeaponEvent::Area {

@@ -28,6 +28,15 @@ pub struct WeaponTarget {
     pub flags: u16,
 }
 
+impl WeaponTarget {
+    /// Number of thermal DoT applications currently stacked on this target,
+    /// encoded in bits 3–5 of `flags` by the simulation bridge.
+    #[must_use]
+    pub const fn thermal_stacks(self) -> u8 {
+        ((self.flags >> 3) & 0b111) as u8
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeaponFrame {
     pub tick: u64,
@@ -143,6 +152,9 @@ pub enum WeaponEvent {
         lifespan_ticks: Option<u32>,
         ricochet_split_every: u8,
         ricochet_child_damage_permille: u16,
+        momentum_refraction: bool,
+        impact_cluster: bool,
+        lightning_on_kill: bool,
     },
     Beam {
         weapon: WeaponId,
@@ -318,7 +330,10 @@ pub fn tick_weapon(state: &mut WeaponState, frame: WeaponFrame) -> Option<Weapon
             .fusion_partner
             .is_some_and(|partner| fusion_for(frame.weapon, partner) == Some(*id))
     });
-    if let Some(fusion) = fusion.map(fusion_spec) {
+    if let Some(fusion) = fusion
+        .map(fusion_spec)
+        .filter(|fusion| fusion.id.trigger_weapon() == frame.weapon)
+    {
         let _ = emission.push(WeaponEvent::Fusion {
             id: fusion.id,
             owner: frame.owner,
@@ -476,10 +491,16 @@ mod tests {
     #[test]
     fn all_twelve_valid_weapon_pairs_emit_a_real_fusion_event_and_mismatches_do_not() {
         for fusion in WEAPON_FUSIONS {
+            let trigger = fusion.id.trigger_weapon();
+            let partner = if fusion.first == trigger {
+                fusion.second
+            } else {
+                fusion.first
+            };
             let frame = WeaponFrame {
-                weapon: fusion.first,
+                weapon: trigger,
                 fusion: Some(fusion.id),
-                fusion_partner: Some(fusion.second),
+                fusion_partner: Some(partner),
                 ..WeaponFrame::default()
             };
             let mut state = WeaponState::default();
@@ -501,6 +522,22 @@ mod tests {
             assert!(!mismatch
                 .iter()
                 .any(|event| matches!(event, WeaponEvent::Fusion { .. })));
+
+            if trigger != partner {
+                let mut state = WeaponState::default();
+                let non_trigger = tick_weapon(
+                    &mut state,
+                    WeaponFrame {
+                        weapon: partner,
+                        fusion_partner: Some(trigger),
+                        ..frame
+                    },
+                )
+                .unwrap();
+                assert!(!non_trigger
+                    .iter()
+                    .any(|event| matches!(event, WeaponEvent::Fusion { .. })));
+            }
         }
     }
 
@@ -530,6 +567,104 @@ mod tests {
         .unwrap();
         assert!(upgraded.cooldown_ticks < base.cooldown_ticks);
         assert_eq!(upgraded.cooldown_ticks, 28);
+    }
+
+    #[test]
+    fn w1_level_eleven_refraction_increases_speed_and_projectile_radius() {
+        let mut state = WeaponState::default();
+        let normal = tick_weapon(&mut state, WeaponFrame::default()).unwrap();
+        let normal = normal
+            .iter()
+            .find_map(|event| match event {
+                WeaponEvent::Projectile {
+                    velocity, radius, ..
+                } => Some((velocity, radius)),
+                _ => None,
+            })
+            .unwrap();
+
+        state.cooldown_ticks = 0;
+        let refracted = tick_weapon(
+            &mut state,
+            WeaponFrame {
+                rate_level: 11,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        let refracted = refracted
+            .iter()
+            .find_map(|event| match event {
+                WeaponEvent::Projectile {
+                    velocity, radius, ..
+                } => Some((velocity, radius)),
+                _ => None,
+            })
+            .unwrap();
+
+        assert!((refracted.0.length() / normal.0.length() - 1.08).abs() < 0.001);
+        assert!((refracted.1 / normal.1 - 1.12).abs() < 0.001);
+    }
+
+    #[test]
+    fn w1_level_thirty_two_emits_a_homing_piercing_super_ball_every_fifth_shot() {
+        let mut targets = [None; MAX_WEAPON_TARGETS];
+        targets[0] = Some(WeaponTarget {
+            position: Vec2::new(240.0, 280.0),
+            velocity: Vec2::new(1.0, 2.0),
+            hit_points: 1_000.0,
+            rank: 0,
+            flags: 0,
+        });
+        let frame = WeaponFrame {
+            rate_level: 32,
+            targets,
+            target_count: 1,
+            ..WeaponFrame::default()
+        };
+        let mut state = WeaponState {
+            activations: 4,
+            ..WeaponState::default()
+        };
+        let fifth_shot = tick_weapon(&mut state, frame).unwrap();
+        let (radius, damage, penetration, homing_target, homing_turn_permille) = fifth_shot
+            .iter()
+            .find_map(|event| match event {
+                WeaponEvent::Projectile {
+                    radius,
+                    damage,
+                    penetration,
+                    homing_target,
+                    homing_turn_permille,
+                    ..
+                } => Some((
+                    radius,
+                    damage,
+                    penetration,
+                    homing_target,
+                    homing_turn_permille,
+                )),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(state.activations, 5);
+        assert!(radius >= 10.0);
+        assert!(damage > f64::from(super::weapon_spec(WeaponId::W01Ricochet).base_damage));
+        assert_eq!(penetration, 1);
+        assert!(homing_target
+            .is_some_and(|target| { (target - Vec2::new(240.12, 280.24)).length() < 0.001 }));
+        assert_eq!(homing_turn_permille, 40);
+
+        state.cooldown_ticks = 0;
+        let sixth_shot = tick_weapon(&mut state, frame).unwrap();
+        assert!(sixth_shot.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Projectile {
+                penetration: 0,
+                homing_target: None,
+                ..
+            }
+        )));
     }
 
     #[test]

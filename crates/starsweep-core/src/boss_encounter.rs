@@ -45,7 +45,7 @@ pub struct BossHud {
 }
 
 pub(crate) struct BossEncounters {
-    runtimes: Box<[Option<BossRuntime>; MAX_VIRUSES]>,
+    runtimes: Box<[Option<BossRuntime>]>,
     owners: Box<[Option<EntityId>; MAX_VIRUSES]>,
     active: [Option<BossInstance>; MAX_ACTIVE_BOSSES],
     scheduler: BossSkillScheduler,
@@ -58,7 +58,10 @@ pub(crate) struct BossEncounters {
 impl BossEncounters {
     pub(crate) fn new() -> Self {
         Self {
-            runtimes: Box::new(core::array::from_fn(|_| None)),
+            runtimes: (0..MAX_VIRUSES)
+                .map(|_| None)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
             owners: Box::new([None; MAX_VIRUSES]),
             active: [None; MAX_ACTIVE_BOSSES],
             scheduler: BossSkillScheduler::new(),

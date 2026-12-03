@@ -33,6 +33,12 @@ pub struct ProjectileSpec {
     pub homing_turn_permille: u16,
     pub ricochet_split_every: u8,
     pub ricochet_child_damage_permille: u16,
+    /// Gains a small amount of speed and radius each time the projectile hits a wall.
+    pub momentum_refraction: bool,
+    /// Spawns a four-missile cluster after the projectile's first target impact.
+    pub impact_cluster: bool,
+    /// Creates a localized lightning strike after the projectile kills a target.
+    pub lightning_on_kill: bool,
     pub weapon_id: Option<u8>,
 }
 
@@ -53,6 +59,9 @@ impl Default for ProjectileSpec {
             homing_turn_permille: 0,
             ricochet_split_every: 0,
             ricochet_child_damage_permille: 0,
+            momentum_refraction: false,
+            impact_cluster: false,
+            lightning_on_kill: false,
             weapon_id: None,
         }
     }
@@ -65,6 +74,18 @@ pub struct EnemyOrbSpec {
     pub radius: f32,
     pub lifespan: Option<u32>,
     pub damage: f64,
+}
+
+/// Compact read-only snapshot of a live friendly projectile for presentation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectileView {
+    pub previous_position: Vec2,
+    pub position: Vec2,
+    pub velocity: Vec2,
+    pub radius: f32,
+    pub owner: u8,
+    pub weapon_id: Option<u8>,
+    pub element: Option<Element>,
 }
 
 #[derive(Clone, Copy)]
@@ -166,6 +187,11 @@ pub(crate) struct Shot {
     pub(crate) bounces: Option<u16>,
     pub(crate) ricochet_split_every: u8,
     pub(crate) ricochet_child_damage_permille: u16,
+    pub(crate) momentum_refraction: bool,
+    pub(crate) impact_cluster: bool,
+    pub(crate) lightning_on_kill: bool,
+    pub(crate) ricochet_speed_cap: f32,
+    pub(crate) ricochet_radius_cap: f32,
     pub(crate) ricochet_bounces_total: u32,
     pub(crate) ricochet_splits_done: u32,
     pub(crate) ricochet_damage_permille: u16,
@@ -233,6 +259,11 @@ impl ProjectilePool {
             bounces: spec.wall_bounces,
             ricochet_split_every: spec.ricochet_split_every.min(32),
             ricochet_child_damage_permille: spec.ricochet_child_damage_permille.min(1_000),
+            momentum_refraction: spec.momentum_refraction,
+            impact_cluster: spec.impact_cluster,
+            lightning_on_kill: spec.lightning_on_kill,
+            ricochet_speed_cap: spec.velocity.length() * 1.25,
+            ricochet_radius_cap: spec.radius * 1.15,
             ricochet_bounces_total: 0,
             ricochet_splits_done: 0,
             ricochet_damage_permille: 1_000,
@@ -249,6 +280,10 @@ impl ProjectilePool {
             let start = self.current[slot];
             self.previous[slot] = start;
             let mut velocity = self.velocity[slot];
+            let momentum_refraction = self.shots[slot].momentum_refraction;
+            let speed_cap = self.shots[slot].ricochet_speed_cap;
+            let radius_cap = self.shots[slot].ricochet_radius_cap;
+            let mut radius = self.radius[slot];
             if let Some(target) = self.shots[slot].homing_target {
                 velocity = home_toward(
                     velocity,
@@ -267,16 +302,22 @@ impl ProjectilePool {
                 end
             } else {
                 ricochet_trace(
-                    start,
-                    &mut velocity,
-                    self.radius[slot],
-                    bounces,
-                    bounces_total,
-                    ricochet_damage,
+                    RicochetTraceState {
+                        start,
+                        velocity: &mut velocity,
+                        radius: &mut radius,
+                        bounces,
+                        bounces_total,
+                        ricochet_damage,
+                        momentum_refraction,
+                        speed_cap,
+                        radius_cap,
+                    },
                     trace,
                 )
             };
             self.velocity[slot] = velocity;
+            self.radius[slot] = radius;
         }
     }
 
@@ -311,6 +352,13 @@ impl ProjectilePool {
             hash.word(u64::from(shot.bounces.unwrap_or(u16::MAX)));
             hash.bytes(&[shot.ricochet_split_every]);
             hash.bytes(&shot.ricochet_child_damage_permille.to_le_bytes());
+            hash.bytes(&[
+                u8::from(shot.momentum_refraction),
+                u8::from(shot.impact_cluster),
+                u8::from(shot.lightning_on_kill),
+            ]);
+            hash.scalar(shot.ricochet_speed_cap);
+            hash.scalar(shot.ricochet_radius_cap);
             hash.word(u64::from(shot.ricochet_bounces_total));
             hash.word(u64::from(shot.ricochet_splits_done));
             hash.bytes(&shot.ricochet_damage_permille.to_le_bytes());
@@ -876,20 +924,35 @@ fn beyond_border(point: Vec2, padding: f32) -> bool {
         || point.y > ARENA_H + padding
 }
 
-fn ricochet_trace(
-    mut start: Vec2,
-    velocity: &mut Vec2,
-    radius: f32,
-    bounces: &mut Option<u16>,
-    bounces_total: &mut u32,
-    ricochet_damage: &mut u16,
-    trace: &mut Trace,
-) -> Vec2 {
+struct RicochetTraceState<'a> {
+    start: Vec2,
+    velocity: &'a mut Vec2,
+    radius: &'a mut f32,
+    bounces: &'a mut Option<u16>,
+    bounces_total: &'a mut u32,
+    ricochet_damage: &'a mut u16,
+    momentum_refraction: bool,
+    speed_cap: f32,
+    radius_cap: f32,
+}
+
+fn ricochet_trace(state: RicochetTraceState<'_>, trace: &mut Trace) -> Vec2 {
+    let RicochetTraceState {
+        mut start,
+        velocity,
+        radius,
+        bounces,
+        bounces_total,
+        ricochet_damage,
+        momentum_refraction,
+        speed_cap,
+        radius_cap,
+    } = state;
     let mut time = 0.0;
     while bounces.is_none_or(|remaining| remaining > 0) && time < 1.0 && trace.len < 2 {
         let delta = *velocity * DT;
-        let x_time = wall_time(start.x, delta.x, radius, ARENA_W - radius);
-        let y_time = wall_time(start.y, delta.y, radius, ARENA_H - radius);
+        let x_time = wall_time(start.x, delta.x, *radius, ARENA_W - *radius);
+        let y_time = wall_time(start.y, delta.y, *radius, ARENA_H - *radius);
         let travel = x_time.min(y_time);
         if travel > 1.0 - time {
             break;
@@ -897,17 +960,17 @@ fn ricochet_trace(
         let mut end = start + delta * travel;
         if x_time == travel {
             end.x = if delta.x > 0.0 {
-                ARENA_W - radius
+                ARENA_W - *radius
             } else {
-                radius
+                *radius
             };
             velocity.x = -velocity.x;
         }
         if y_time == travel {
             end.y = if delta.y > 0.0 {
-                ARENA_H - radius
+                ARENA_H - *radius
             } else {
-                radius
+                *radius
             };
             velocity.y = -velocity.y;
         }
@@ -919,6 +982,10 @@ fn ricochet_trace(
         }
         *bounces_total = bounces_total.saturating_add(1);
         *ricochet_damage = (u32::from(*ricochet_damage) * 850 / 1_000).max(80) as u16;
+        if momentum_refraction {
+            *velocity = *velocity * (speed_cap / velocity.length()).min(1.02);
+            *radius = (*radius * 1.005).min(radius_cap);
+        }
     }
     let end = start + *velocity * (DT * (1.0 - time));
     trace.push(start, end, time, 1.0);
@@ -1038,14 +1105,20 @@ mod tests {
         let mut remaining = Some(1);
         let mut bounce_total = 0;
         let mut ricochet_damage = 1_000;
+        let mut radius = 3.0;
         let mut trace = Trace::default();
         let end = ricochet_trace(
-            Vec2::new(442.0, 60.0),
-            &mut velocity,
-            3.0,
-            &mut remaining,
-            &mut bounce_total,
-            &mut ricochet_damage,
+            RicochetTraceState {
+                start: Vec2::new(442.0, 60.0),
+                velocity: &mut velocity,
+                radius: &mut radius,
+                bounces: &mut remaining,
+                bounces_total: &mut bounce_total,
+                ricochet_damage: &mut ricochet_damage,
+                momentum_refraction: false,
+                speed_cap: 750.0,
+                radius_cap: 3.45,
+            },
             &mut trace,
         );
         assert_eq!(trace.legs().len(), 2);
@@ -1063,18 +1136,54 @@ mod tests {
         let mut remaining = Some(2);
         let mut bounce_total = 0;
         let mut ricochet_damage = 1_000;
+        let mut radius = 3.0;
         let end = ricochet_trace(
-            Vec2::new(442.0, 792.0),
-            &mut velocity,
-            3.0,
-            &mut remaining,
-            &mut bounce_total,
-            &mut ricochet_damage,
+            RicochetTraceState {
+                start: Vec2::new(442.0, 792.0),
+                velocity: &mut velocity,
+                radius: &mut radius,
+                bounces: &mut remaining,
+                bounces_total: &mut bounce_total,
+                ricochet_damage: &mut ricochet_damage,
+                momentum_refraction: false,
+                speed_cap: 750.0,
+                radius_cap: 3.45,
+            },
             &mut Trace::default(),
         );
         assert_eq!(remaining, Some(1));
         assert_eq!(velocity, Vec2::new(-600.0, -600.0));
         assert!((end - Vec2::new(442.0, 792.0)).length() < 0.001);
+    }
+
+    #[test]
+    fn momentum_refraction_adds_bounded_speed_and_radius_on_wall_contact() {
+        let mut pool = ProjectilePool::new();
+        let id = pool
+            .spawn(
+                ProjectileSpec {
+                    position: Vec2::new(435.0, 300.0),
+                    velocity: Vec2::new(680.0, 0.0),
+                    radius: 5.6,
+                    wall_bounces: None,
+                    lifespan: None,
+                    hit_limit: None,
+                    momentum_refraction: true,
+                    ..ProjectileSpec::default()
+                },
+                0,
+            )
+            .unwrap();
+        let index = usize::from(id.index);
+
+        pool.step();
+
+        assert!(pool.velocity[index].length() > 680.0);
+        assert!(pool.velocity[index].length() <= 680.0 * 1.25);
+        assert!(pool.radius[index] > 5.6);
+        assert!(pool.radius[index] <= 5.6 * 1.15);
+        assert_eq!(pool.shots[index].bounces, None);
+        assert_eq!(pool.shots[index].expires_at, None);
     }
 
     #[test]
