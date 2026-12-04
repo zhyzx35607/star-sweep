@@ -228,16 +228,33 @@ pub(crate) fn step_ability(
     }
     state.last_tick = Some(input.tick);
 
-    let target = nearest_player(input);
-    let distance = (target - input.position).length_squared();
-    let triggered = match profile.trigger {
-        AbilityTrigger::Periodic => true,
-        AbilityTrigger::BelowHalfHealth => input.health_fraction <= 0.5,
-        AbilityTrigger::PlayerNear => {
-            input.living_players > 0 && distance <= profile.radius * profile.radius
-        }
-        AbilityTrigger::Never => false,
+    let is_idle = state.phase == AbilityPhaseState::Idle;
+    let retargeting_lane_charge = state.phase == AbilityPhaseState::Telegraph
+        && profile.kind == AbilityKind::LaneCharge
+        && state.timer_ticks > 15;
+    let target_needed = retargeting_lane_charge
+        || (is_idle
+            && match profile.trigger {
+                AbilityTrigger::Periodic => true,
+                AbilityTrigger::BelowHalfHealth => input.health_fraction <= 0.5,
+                AbilityTrigger::PlayerNear => input.living_players > 0,
+                AbilityTrigger::Never => false,
+            });
+    let target = if target_needed {
+        nearest_player(input)
+    } else {
+        state.target_position
     };
+    let triggered = is_idle
+        && match profile.trigger {
+            AbilityTrigger::Periodic => true,
+            AbilityTrigger::BelowHalfHealth => input.health_fraction <= 0.5,
+            AbilityTrigger::PlayerNear => {
+                input.living_players > 0
+                    && (target - input.position).length_squared() <= profile.radius * profile.radius
+            }
+            AbilityTrigger::Never => false,
+        };
 
     match state.phase {
         AbilityPhaseState::Idle => {
@@ -415,6 +432,28 @@ mod tests {
             assert!(profile.projectile_count <= 16);
             assert!(profile.summon_cap <= 2);
         }
+    }
+
+    #[test]
+    fn periodic_active_and_recovery_phases_keep_the_acquired_target_without_reselecting_players() {
+        let profile = profile_for(VirusId::Normal);
+        let mut state = VirusAbilityState::default();
+        let mut input = VirusAbilityInput {
+            tick: 1,
+            position: Vec2::new(100.0, 100.0),
+            health_fraction: 1.0,
+            player_positions: [Vec2::new(100.0, 200.0); 10],
+            living_players: 2,
+        };
+        let started = step_ability(profile, &mut state, input);
+        assert_eq!(state.target_position, Vec2::new(100.0, 200.0));
+        assert_eq!(started.phase, AbilityPhaseState::Telegraph as u8);
+
+        input.tick = 2;
+        input.player_positions[0] = Vec2::new(400.0, 200.0);
+        let output = step_ability(profile, &mut state, input);
+        assert_eq!(state.target_position, Vec2::new(100.0, 200.0));
+        assert_eq!(output.target_position, Vec2::new(100.0, 200.0));
     }
 
     #[test]

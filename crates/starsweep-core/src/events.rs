@@ -39,6 +39,8 @@ pub struct FxEvent {
     pub position: Vec2,
     pub magnitude: f32,
     pub variant: u8,
+    /// Zero-based `WeaponId` for weapon-fire events, or `u8::MAX` otherwise.
+    pub weapon_id: u8,
 }
 
 impl FxEvent {
@@ -47,6 +49,7 @@ impl FxEvent {
         position: Vec2::ZERO,
         magnitude: 0.0,
         variant: 0,
+        weapon_id: u8::MAX,
     };
 }
 
@@ -76,6 +79,26 @@ impl FxBuffer {
                 position,
                 magnitude,
                 variant,
+                weapon_id: u8::MAX,
+            };
+            self.len += 1;
+        }
+    }
+
+    pub(crate) fn push_weapon_fire(
+        &mut self,
+        position: Vec2,
+        magnitude: f32,
+        ship_slot: u8,
+        weapon_id: u8,
+    ) {
+        if self.enabled && self.len < MAX_FX_EVENTS {
+            self.events[self.len] = FxEvent {
+                kind: FxKind::Fire,
+                position,
+                magnitude,
+                variant: ship_slot,
+                weapon_id,
             };
             self.len += 1;
         }
@@ -114,5 +137,18 @@ mod tests {
         let mut buffer = FxBuffer::new(false);
         buffer.push(FxKind::Fire, Vec2::ZERO, 1.0, 0);
         assert!(buffer.as_slice().is_empty());
+    }
+
+    #[test]
+    fn weapon_fire_metadata_preserves_ship_variant_and_weapon_identity() {
+        let mut buffer = FxBuffer::new(true);
+        buffer.push_weapon_fire(Vec2::new(80.0, 120.0), 12.0, 4, 15);
+        let event = buffer.as_slice()[0];
+        assert_eq!(event.kind, FxKind::Fire);
+        assert_eq!(event.variant, 4);
+        assert_eq!(event.weapon_id, 15);
+
+        buffer.push(FxKind::Hit, Vec2::ZERO, 1.0, 9);
+        assert_eq!(buffer.as_slice()[1].weapon_id, u8::MAX);
     }
 }

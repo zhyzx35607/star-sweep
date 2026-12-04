@@ -201,6 +201,7 @@ pub(crate) struct Shot {
 
 pub(crate) struct ProjectilePool {
     pub(crate) slots: Slots<MAX_PROJECTILES>,
+    ricochet_split_count: usize,
     pub(crate) current: Box<[Vec2]>,
     pub(crate) previous: Box<[Vec2]>,
     pub(crate) velocity: Box<[Vec2]>,
@@ -213,6 +214,7 @@ impl ProjectilePool {
     pub(crate) fn new() -> Self {
         Self {
             slots: Slots::new(),
+            ricochet_split_count: 0,
             current: vec![Vec2::ZERO; MAX_PROJECTILES].into_boxed_slice(),
             previous: vec![Vec2::ZERO; MAX_PROJECTILES].into_boxed_slice(),
             velocity: vec![Vec2::ZERO; MAX_PROJECTILES].into_boxed_slice(),
@@ -270,8 +272,25 @@ impl ProjectilePool {
             weapon_id: spec.weapon_id.unwrap_or(u8::MAX),
             recent: RecentHits::default(),
         };
+        if self.shots[slot].ricochet_split_every > 0 {
+            self.ricochet_split_count += 1;
+        }
         self.traces[slot] = Trace::default();
         Ok(id)
+    }
+
+    pub(crate) fn has_ricochet_split_projectiles(&self) -> bool {
+        self.ricochet_split_count > 0
+    }
+
+    pub(crate) fn remove(&mut self, id: EntityId) -> bool {
+        if !self.slots.contains(id) {
+            return false;
+        }
+        if self.shots[id.index()].ricochet_split_every > 0 {
+            self.ricochet_split_count -= 1;
+        }
+        self.slots.remove(id)
     }
 
     pub(crate) fn step(&mut self) {
@@ -279,6 +298,12 @@ impl ProjectilePool {
             let slot = usize::from(slot);
             let start = self.current[slot];
             self.previous[slot] = start;
+            if self.velocity[slot] == Vec2::ZERO && self.shots[slot].homing_target.is_none() {
+                let trace = &mut self.traces[slot];
+                trace.len = 0;
+                trace.push(start, start, 0.0, 1.0);
+                continue;
+            }
             let mut velocity = self.velocity[slot];
             let momentum_refraction = self.shots[slot].momentum_refraction;
             let speed_cap = self.shots[slot].ricochet_speed_cap;
@@ -483,6 +508,14 @@ impl EnemyOrbPool {
         for &slot in self.slots.indices() {
             let slot = usize::from(slot);
             self.previous[slot] = self.current[slot];
+            if self.velocity[slot] == Vec2::ZERO {
+                if self.slow_ticks[slot] > 0 {
+                    self.slow_ticks[slot] -= 1;
+                } else {
+                    self.slow_speed_permille[slot] = 550;
+                }
+                continue;
+            }
             let factor = if self.slow_ticks[slot] > 0 {
                 self.slow_ticks[slot] -= 1;
                 f32::from(self.slow_speed_permille[slot]) / 1_000.0
@@ -981,7 +1014,12 @@ fn ricochet_trace(state: RicochetTraceState<'_>, trace: &mut Trace) -> Vec2 {
             *remaining -= 1;
         }
         *bounces_total = bounces_total.saturating_add(1);
-        *ricochet_damage = (u32::from(*ricochet_damage) * 850 / 1_000).max(80) as u16;
+        // Level-11 momentum refraction is a W1 upgrade. Preserve its larger,
+        // faster orb's useful lifetime by reducing less damage per bounce;
+        // both paths still decay to the same 8% infinite-stack floor.
+        let damage_retention_permille = if momentum_refraction { 900 } else { 850 };
+        *ricochet_damage =
+            (u32::from(*ricochet_damage) * damage_retention_permille / 1_000).max(80) as u16;
         if momentum_refraction {
             *velocity = *velocity * (speed_cap / velocity.length()).min(1.02);
             *radius = (*radius * 1.005).min(radius_cap);
@@ -1051,6 +1089,105 @@ mod tests {
             9,
             3
         ));
+    }
+
+    #[test]
+    fn stationary_ordnance_keeps_projectile_trace_and_orb_slow_timers() {
+        let position = Vec2::new(120.0, 240.0);
+        let mut projectiles = ProjectilePool::new();
+        let projectile = projectiles
+            .spawn(
+                ProjectileSpec {
+                    position,
+                    velocity: Vec2::ZERO,
+                    ..ProjectileSpec::default()
+                },
+                0,
+            )
+            .unwrap();
+        projectiles.step();
+        let projectile_slot = usize::from(projectile.index);
+        assert_eq!(projectiles.previous[projectile_slot], position);
+        assert_eq!(projectiles.current[projectile_slot], position);
+        let trace = projectiles.traces[projectile_slot].legs();
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0].start, position);
+        assert_eq!(trace[0].end, position);
+        assert_eq!(trace[0].time_start, 0.0);
+        assert_eq!(trace[0].time_end, 1.0);
+
+        let mut enemy_orbs = EnemyOrbPool::new();
+        let orb = enemy_orbs
+            .spawn(
+                EnemyOrbSpec {
+                    position,
+                    velocity: Vec2::ZERO,
+                    lifespan: None,
+                    ..EnemyOrbSpec::default()
+                },
+                0,
+            )
+            .unwrap();
+        let orb_slot = usize::from(orb.index);
+        enemy_orbs.slow_ticks[orb_slot] = 2;
+        enemy_orbs.slow_speed_permille[orb_slot] = 400;
+
+        enemy_orbs.step();
+        assert_eq!(enemy_orbs.previous[orb_slot], position);
+        assert_eq!(enemy_orbs.current[orb_slot], position);
+        assert_eq!(enemy_orbs.slow_ticks[orb_slot], 1);
+        assert_eq!(enemy_orbs.slow_speed_permille[orb_slot], 400);
+
+        enemy_orbs.step();
+        assert_eq!(enemy_orbs.slow_ticks[orb_slot], 0);
+        assert_eq!(enemy_orbs.slow_speed_permille[orb_slot], 400);
+
+        enemy_orbs.step();
+        assert_eq!(enemy_orbs.slow_speed_permille[orb_slot], 550);
+    }
+
+    #[test]
+    fn ricochet_split_projectile_count_tracks_spawn_removal_and_slot_reuse() {
+        let mut projectiles = ProjectilePool::new();
+        let ordinary = projectiles.spawn(ProjectileSpec::default(), 0).unwrap();
+        assert!(!projectiles.has_ricochet_split_projectiles());
+
+        let ricochet = projectiles
+            .spawn(
+                ProjectileSpec {
+                    ricochet_split_every: 6,
+                    wall_bounces: None,
+                    lifespan: None,
+                    ..ProjectileSpec::default()
+                },
+                0,
+            )
+            .unwrap();
+        assert!(projectiles.has_ricochet_split_projectiles());
+        assert!(!projectiles.remove(EntityId {
+            generation: ricochet.generation.wrapping_add(1),
+            ..ricochet
+        }));
+        assert!(projectiles.has_ricochet_split_projectiles());
+        assert!(projectiles.remove(ricochet));
+        assert!(!projectiles.has_ricochet_split_projectiles());
+
+        assert!(projectiles.remove(ordinary));
+        let replacement = projectiles
+            .spawn(
+                ProjectileSpec {
+                    ricochet_split_every: 1,
+                    wall_bounces: None,
+                    lifespan: None,
+                    ..ProjectileSpec::default()
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(replacement.index, ordinary.index);
+        assert!(projectiles.has_ricochet_split_projectiles());
+        assert!(projectiles.remove(replacement));
+        assert!(!projectiles.has_ricochet_split_projectiles());
     }
 
     #[test]
@@ -1184,6 +1321,7 @@ mod tests {
         assert!(pool.radius[index] <= 5.6 * 1.15);
         assert_eq!(pool.shots[index].bounces, None);
         assert_eq!(pool.shots[index].expires_at, None);
+        assert_eq!(pool.shots[index].ricochet_damage_permille, 900);
     }
 
     #[test]
