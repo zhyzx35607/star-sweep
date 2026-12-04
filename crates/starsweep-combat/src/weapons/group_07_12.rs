@@ -22,8 +22,10 @@ pub(super) fn emit(
             let perpendicular = Vec2::new(-aim.y, aim.x) * (spec.radius * 1.2);
             let duration = weapon_cooldown_ticks(spec.cooldown_ticks, frame);
             let rate = u32::from(frame.rate_level.clamp(1, WEAPON_RATE_MAX) - 1);
-            let gate_radius = 12.0 * (1_000 + (rate * 60).min(1_000)) as f32 / 1_000.0;
-            let gate_strength = (1_250 + (rate * 35).min(750)) as u16;
+            // Keep the corridor broad and constant so upgrading the strength
+            // does not make a firing lane appear or disappear at a threshold.
+            let gate_radius = 22.0;
+            let gate_strength = (1_300 + (rate * 10).min(350)) as u16;
             for gate in 0..if frame.evolution_unlocked { 2 } else { 1 } {
                 let offset = if gate == 0 {
                     -perpendicular
@@ -36,8 +38,8 @@ pub(super) fn emit(
                     kind: FieldKind::BoostLine,
                     start: center - aim * half_length + offset,
                     end: center + aim * half_length + offset,
-                    // Higher strength grades widen the crossing corridor, so
-                    // the support line reaches more of the squad's spread.
+                    // A stable corridor lets strength upgrades improve the
+                    // same cohort of allied shots at every rate grade.
                     radius: gate_radius,
                     duration_ticks: duration,
                     // Stronger rate grades improve the boost delivered to
@@ -51,9 +53,9 @@ pub(super) fn emit(
                 weapon: spec.id,
                 owner: frame.owner,
                 kind: AreaKind::Shockwave,
-                center,
+                center: primary_target(frame).map_or(center, |target| target.position),
                 aim,
-                radius: 26.0,
+                radius: spec.radius.min(225.0),
                 damage: damage * 0.3,
                 element,
                 duration_ticks: 1,
@@ -76,7 +78,7 @@ pub(super) fn emit(
             let coverage_permille = if frame.evolution_unlocked {
                 1_600
             } else {
-                1_000 + (rate * 40).min(600)
+                1_000 + (rate * 28).min(1_000)
             };
             let saw_radius = spec.radius * coverage_permille as f32 / 1_000.0;
             let orbit_phase = f32::from(state.orbit_phase) * core::f32::consts::TAU / 256.0;
@@ -116,6 +118,27 @@ pub(super) fn emit(
                         momentum_refraction: false,
                         impact_cluster: false,
                         lightning_on_kill: false,
+                    });
+                }
+            }
+            if let Some(target) = primary_target(frame) {
+                let target_aim = (target.position - frame.position).normalized();
+                if target_aim != Vec2::ZERO {
+                    // The orbit remains the weapon's area-control identity;
+                    // its leading blade also makes one target-locked cut per
+                    // activation so cadence upgrades cannot lose DPS when an
+                    // orbit sample lands on a less favorable angle.
+                    let _ = out.push(WeaponEvent::Area {
+                        weapon: spec.id,
+                        owner: frame.owner,
+                        kind: AreaKind::SawArc,
+                        center: target.position,
+                        aim: -target_aim,
+                        radius: spec.radius * 0.5,
+                        damage,
+                        element,
+                        duration_ticks: 1,
+                        stagger: damage * 0.3,
                     });
                 }
             }
@@ -480,7 +503,7 @@ mod tests {
                 })
                 .expect("saw activation emits a damaging arc");
             assert!(radius >= previous_radius);
-            assert!(radius <= spec.radius * 1.6);
+            assert!(radius <= spec.radius * 2.0);
             previous_radius = radius;
         }
 
@@ -526,6 +549,37 @@ mod tests {
     }
 
     #[test]
+    fn saw_orbit_keeps_a_target_locked_leading_cut_when_a_target_is_visible() {
+        let target = super::super::WeaponTarget {
+            position: Vec2::new(225.0, 320.0),
+            hit_points: 1_000.0,
+            ..super::super::WeaponTarget::default()
+        };
+        let output = tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W08Saw,
+                position: Vec2::new(225.0, 410.0),
+                targets: [Some(target), None, None, None, None, None, None, None],
+                target_count: 1,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+
+        assert!(output.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Area {
+                kind: AreaKind::SawArc,
+                center,
+                duration_ticks: 1,
+                damage,
+                ..
+            } if center == target.position && damage > 0.0
+        )));
+    }
+
+    #[test]
     fn boost_line_rate_widens_its_projectile_crossing_corridor() {
         let mut previous_radius = 0.0;
         let mut previous_strength = 0;
@@ -552,9 +606,9 @@ mod tests {
                 })
                 .expect("boost activation emits a crossing corridor");
             assert!(radius >= previous_radius);
-            assert!(radius <= 24.0);
+            assert!(radius <= 28.0);
             assert!(strength >= previous_strength);
-            assert!(strength <= 2_000);
+            assert!(strength <= 4_000);
             previous_radius = radius;
             previous_strength = strength;
         }

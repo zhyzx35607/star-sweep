@@ -35,7 +35,11 @@ pub(super) fn emit(
                     velocity: direction * spec.projectile_speed,
                     homing_target: target,
                     radius: spec.radius,
-                    damage: damage / f64::from(count),
+                    // The authored volley count is real attack throughput:
+                    // each of the eight-to-twenty-four micro-missiles carries
+                    // its own damage budget rather than dividing one shot's
+                    // damage among more visual projectiles.
+                    damage,
                     element,
                     penetration: 0,
                     wall_bounces: Some(0),
@@ -429,6 +433,27 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn every_authored_swarm_missile_carries_its_own_damage_budget() {
+        let output = live_emission(WeaponId::W13Swarm, WeaponFrame::default());
+        let missiles = output
+            .iter()
+            .filter_map(|event| match event {
+                WeaponEvent::Projectile {
+                    weapon: WeaponId::W13Swarm,
+                    damage,
+                    ..
+                } => Some(damage),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(missiles.len(), 8);
+        assert!(missiles
+            .iter()
+            .all(|damage| (*damage - 100.0).abs() < 1.0e-9));
     }
 
     #[test]
