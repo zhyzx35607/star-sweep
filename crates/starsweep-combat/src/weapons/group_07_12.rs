@@ -21,6 +21,9 @@ pub(super) fn emit(
             let center = frame.position + aim * (half_length * 0.6);
             let perpendicular = Vec2::new(-aim.y, aim.x) * (spec.radius * 1.2);
             let duration = weapon_cooldown_ticks(spec.cooldown_ticks, frame);
+            let rate = u32::from(frame.rate_level.clamp(1, WEAPON_RATE_MAX) - 1);
+            let gate_radius = 12.0 * (1_000 + (rate * 60).min(1_000)) as f32 / 1_000.0;
+            let gate_strength = (1_250 + (rate * 35).min(750)) as u16;
             for gate in 0..if frame.evolution_unlocked { 2 } else { 1 } {
                 let offset = if gate == 0 {
                     -perpendicular
@@ -33,9 +36,14 @@ pub(super) fn emit(
                     kind: FieldKind::BoostLine,
                     start: center - aim * half_length + offset,
                     end: center + aim * half_length + offset,
-                    radius: 12.0,
+                    // Higher strength grades widen the crossing corridor, so
+                    // the support line reaches more of the squad's spread.
+                    radius: gate_radius,
                     duration_ticks: duration,
-                    magnitude_permille: 1_250,
+                    // Stronger rate grades improve the boost delivered to
+                    // every allied shot that crosses the gate, in addition
+                    // to widening the corridor and refreshing it sooner.
+                    magnitude_permille: gate_strength,
                     element,
                 });
             }
@@ -53,11 +61,24 @@ pub(super) fn emit(
             });
         }
         WeaponAction::SawOrbit => {
-            let spin_step = 7_u8
-                .saturating_add((frame.rate_level.saturating_sub(1) / 4).min(8))
-                .saturating_add(if frame.overdrive { 5 } else { 0 });
-            state.orbit_phase = state.orbit_phase.wrapping_add(spin_step);
+            // Orbit in simulation time rather than per activation. This keeps
+            // the saw's path independent of weapon cooldown, so a rate grade
+            // samples the same path more often instead of aliasing a target
+            // out of its overlap window. Overdrive spins the orbit faster.
+            let cycle_ticks = u64::from(spec.cooldown_ticks.max(1));
+            let phase_units = if frame.overdrive { 12_u64 } else { 7_u64 };
+            let phase = ((frame.tick / cycle_ticks % 256) * phase_units
+                + (frame.tick % cycle_ticks) * phase_units / cycle_ticks)
+                as u8;
+            state.orbit_phase = phase;
             let saw_count: u8 = if frame.evolution_unlocked { 3 } else { 1 };
+            let rate = u32::from(frame.rate_level.clamp(1, WEAPON_RATE_MAX) - 1);
+            let coverage_permille = if frame.evolution_unlocked {
+                1_600
+            } else {
+                1_000 + (rate * 40).min(600)
+            };
+            let saw_radius = spec.radius * coverage_permille as f32 / 1_000.0;
             let orbit_phase = f32::from(state.orbit_phase) * core::f32::consts::TAU / 256.0;
             for saw in 0..saw_count {
                 let phase =
@@ -70,7 +91,7 @@ pub(super) fn emit(
                     kind: AreaKind::SawArc,
                     center,
                     aim: normalized_orbit(orbit),
-                    radius: spec.radius,
+                    radius: saw_radius,
                     damage: damage / f64::from(saw_count),
                     element,
                     duration_ticks: 12,
@@ -387,6 +408,10 @@ mod tests {
         let mut first_centers = [Vec2::ZERO; 3];
         for activation in 0..3 {
             state.cooldown_ticks = 0;
+            let frame = WeaponFrame {
+                tick: activation as u64 * 18,
+                ..frame
+            };
             let output = tick_weapon(&mut state, frame).unwrap();
             let centers = output
                 .iter()
@@ -428,7 +453,111 @@ mod tests {
                 assert_eq!(blade, Some((Some(frame.position), Some(0), 260, Some(180))));
             }
         }
-        assert_eq!(state.orbit_phase, 60);
+        assert!(state.orbit_phase > 0);
+    }
+
+    #[test]
+    fn saw_rate_increases_coverage_without_skipping_orbit_positions() {
+        let spec = *weapon_spec(WeaponId::W08Saw);
+        let mut previous_radius = 0.0;
+        for rate_level in 1..=36 {
+            let frame = WeaponFrame {
+                weapon: WeaponId::W08Saw,
+                rate_level,
+                ..WeaponFrame::default()
+            };
+            let mut state = WeaponState::default();
+            let output = tick_weapon(&mut state, frame).unwrap();
+            let radius = output
+                .iter()
+                .find_map(|event| match event {
+                    WeaponEvent::Area {
+                        kind: AreaKind::SawArc,
+                        radius,
+                        ..
+                    } => Some(radius),
+                    _ => None,
+                })
+                .expect("saw activation emits a damaging arc");
+            assert!(radius >= previous_radius);
+            assert!(radius <= spec.radius * 1.6);
+            previous_radius = radius;
+        }
+
+        for tick in [0, 53, 117] {
+            let one = tick_weapon(
+                &mut WeaponState::default(),
+                WeaponFrame {
+                    tick,
+                    weapon: WeaponId::W08Saw,
+                    rate_level: 1,
+                    ..WeaponFrame::default()
+                },
+            )
+            .unwrap();
+            let two = tick_weapon(
+                &mut WeaponState::default(),
+                WeaponFrame {
+                    tick,
+                    weapon: WeaponId::W08Saw,
+                    rate_level: 2,
+                    ..WeaponFrame::default()
+                },
+            )
+            .unwrap();
+            let first_center = one.iter().find_map(|event| match event {
+                WeaponEvent::Area {
+                    kind: AreaKind::SawArc,
+                    center,
+                    ..
+                } => Some(center),
+                _ => None,
+            });
+            let second_center = two.iter().find_map(|event| match event {
+                WeaponEvent::Area {
+                    kind: AreaKind::SawArc,
+                    center,
+                    ..
+                } => Some(center),
+                _ => None,
+            });
+            assert_eq!(first_center, second_center);
+        }
+    }
+
+    #[test]
+    fn boost_line_rate_widens_its_projectile_crossing_corridor() {
+        let mut previous_radius = 0.0;
+        let mut previous_strength = 0;
+        for rate_level in 1..=36 {
+            let output = tick_weapon(
+                &mut WeaponState::default(),
+                WeaponFrame {
+                    weapon: WeaponId::W07BoostLine,
+                    rate_level,
+                    ..WeaponFrame::default()
+                },
+            )
+            .unwrap();
+            let (radius, strength) = output
+                .iter()
+                .find_map(|event| match event {
+                    WeaponEvent::Field {
+                        kind: FieldKind::BoostLine,
+                        radius,
+                        magnitude_permille,
+                        ..
+                    } => Some((radius, magnitude_permille)),
+                    _ => None,
+                })
+                .expect("boost activation emits a crossing corridor");
+            assert!(radius >= previous_radius);
+            assert!(radius <= 24.0);
+            assert!(strength >= previous_strength);
+            assert!(strength <= 2_000);
+            previous_radius = radius;
+            previous_strength = strength;
+        }
     }
 
     #[test]

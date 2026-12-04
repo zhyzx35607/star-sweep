@@ -44,7 +44,10 @@ pub(super) fn emit(
                     } else {
                         1.0
                     },
-                damage: damage * if super_ball { 1.5 } else { 1.0 },
+                // The L32 super-ball milestone adds hit size, homing and
+                // penetration while keeping W1 eternal; its damage increase
+                // compensates for the larger body reaching walls sooner.
+                damage: damage * if super_ball { 2.0 } else { 1.0 },
                 element,
                 penetration: u8::from(super_ball),
                 wall_bounces: None,
@@ -199,7 +202,10 @@ pub(super) fn emit(
                 kind: FieldKind::OrbitDrones,
                 start: frame.position,
                 end: frame.position + aim * spec.range.min(170.0),
-                radius: spec.radius,
+                // The patrol ring is an escort envelope around the ship. A
+                // 34px field was too small to protect the formation or touch
+                // enemies at the weapon's authored 130px engagement range.
+                radius: spec.range.min(90.0),
                 duration_ticks: 48,
                 magnitude_permille: if frame.evolution_unlocked {
                     8_000
@@ -218,13 +224,16 @@ pub(super) fn emit(
                     position: frame.position + radial * 44.0,
                     velocity: aim * spec.projectile_speed,
                     homing_target: primary_target(frame).map(|target| target.position),
-                    radius: 3.0,
-                    damage: damage * 0.18,
+                    radius: 5.0,
+                    // Drones are the weapon's primary damage source. The old
+                    // 18% dart left the escort weapon with less than one base
+                    // hit per activation after four projectiles were split.
+                    damage: damage * 0.36,
                     element,
-                    penetration: 0,
+                    penetration: 1,
                     wall_bounces: Some(0),
-                    homing_turn_permille: 180,
-                    lifespan_ticks: Some(90),
+                    homing_turn_permille: 260,
+                    lifespan_ticks: Some(150),
                     ricochet_split_every: 0,
                     ricochet_child_damage_permille: 0,
                     momentum_refraction: false,
