@@ -156,6 +156,10 @@ impl RelicTag {
         Self::Cataclysm,
         Self::Execution,
     ];
+
+    const fn index(self) -> usize {
+        self as usize
+    }
 }
 
 #[repr(u8)]
@@ -1582,6 +1586,8 @@ pub struct RoguelikeBuild {
     campaign_relic_capacity: u8,
     endless_relic_stacks: [u8; RELIC_COUNT],
     card_stacks: [u8; CARD_COUNT],
+    nonempty_effect_entries: u8,
+    relic_set_counts: [u16; RelicTag::ALL.len()],
 }
 
 impl RoguelikeBuild {
@@ -1594,6 +1600,8 @@ impl RoguelikeBuild {
             campaign_relic_capacity: 1,
             endless_relic_stacks: [0; RELIC_COUNT],
             card_stacks: [0; CARD_COUNT],
+            nonempty_effect_entries: 0,
+            relic_set_counts: [0; RelicTag::ALL.len()],
         }
     }
 
@@ -1610,6 +1618,12 @@ impl RoguelikeBuild {
     #[must_use]
     pub const fn mode(&self) -> RunMode {
         self.mode
+    }
+
+    /// Whether this build has any relic or card effect entries.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.nonempty_effect_entries == 0
     }
 
     #[must_use]
@@ -1653,6 +1667,15 @@ impl RoguelikeBuild {
         {
             return Err(BuildError::DuplicateEquippedRelic);
         }
+        let previous = self.campaign_equipment[slot];
+        if previous != Some(relic) {
+            if let Some(previous) = previous {
+                self.adjust_relic_set(previous, -1);
+            } else {
+                self.nonempty_effect_entries = self.nonempty_effect_entries.saturating_add(1);
+            }
+            self.adjust_relic_set(relic, 1);
+        }
         self.campaign_equipment[slot] = Some(relic);
         Ok(())
     }
@@ -1664,7 +1687,12 @@ impl RoguelikeBuild {
         if slot >= CAMPAIGN_RELIC_SLOTS {
             return Err(BuildError::CampaignSlotOutOfRange);
         }
-        Ok(self.campaign_equipment[slot].take())
+        let previous = self.campaign_equipment[slot].take();
+        if let Some(relic) = previous {
+            self.nonempty_effect_entries = self.nonempty_effect_entries.saturating_sub(1);
+            self.adjust_relic_set(relic, -1);
+        }
+        Ok(previous)
     }
 
     pub fn acquire_relic(&mut self, relic: RelicId, stacks: u8) -> Result<u8, BuildError> {
@@ -1676,7 +1704,14 @@ impl RoguelikeBuild {
         *current = current
             .saturating_add(stacks)
             .min(relic_spec(relic).max_stacks);
-        Ok(*current - previous)
+        let added = *current - previous;
+        if added > 0 {
+            if previous == 0 {
+                self.nonempty_effect_entries = self.nonempty_effect_entries.saturating_add(1);
+            }
+            self.adjust_relic_set(relic, i16::from(added));
+        }
+        Ok(added)
     }
 
     pub fn acquire_card(&mut self, card: CardId, stacks: u8) -> u8 {
@@ -1685,7 +1720,11 @@ impl RoguelikeBuild {
         *current = current
             .saturating_add(stacks)
             .min(card_spec(card).max_stacks);
-        *current - previous
+        let added = *current - previous;
+        if added > 0 && previous == 0 {
+            self.nonempty_effect_entries = self.nonempty_effect_entries.saturating_add(1);
+        }
+        added
     }
 
     #[must_use]
@@ -1707,11 +1746,16 @@ impl RoguelikeBuild {
 
     #[must_use]
     pub fn relic_set_pieces(&self, tag: RelicTag) -> u16 {
-        RELIC_SPECS
-            .iter()
-            .filter(|spec| spec.tag == tag)
-            .map(|spec| u16::from(self.relic_stacks(spec.id)))
-            .sum()
+        self.relic_set_counts[tag.index()]
+    }
+
+    fn adjust_relic_set(&mut self, relic: RelicId, delta: i16) {
+        let set_count = &mut self.relic_set_counts[relic_spec(relic).tag.index()];
+        if delta >= 0 {
+            *set_count = set_count.saturating_add(delta as u16);
+        } else {
+            *set_count = set_count.saturating_sub(delta.unsigned_abs());
+        }
     }
 
     #[must_use]
@@ -1727,6 +1771,10 @@ impl RoguelikeBuild {
             ricochet_limit: context.ricochet_limit,
             ..HookOutcome::default()
         };
+
+        if self.is_empty() {
+            return outcome;
+        }
 
         for spec in &RELIC_SPECS {
             let stacks = self.relic_stacks(spec.id);
@@ -2221,6 +2269,35 @@ mod tests {
             SET_BONUSES.iter().filter(|bonus| bonus.pieces == 6).count(),
             6
         );
+    }
+
+    #[test]
+    fn empty_build_uses_default_hook_values_and_tracks_effect_entry_lifecycle() {
+        let mut build = RoguelikeBuild::campaign(0xE001);
+        let mut context = HookContext::new(HookEvent::Passive);
+        context.ricochet_limit = Some(7);
+        assert!(build.is_empty());
+        assert_eq!(
+            build.apply(context),
+            HookOutcome {
+                ricochet_limit: Some(7),
+                ..HookOutcome::default()
+            }
+        );
+
+        build.equip_campaign_relic(0, RelicId::EmberLens).unwrap();
+        assert!(!build.is_empty());
+        assert_eq!(build.relic_set_pieces(RelicTag::Barrage), 1);
+        build.unequip_campaign_relic(0).unwrap();
+        assert!(build.is_empty());
+        assert_eq!(build.relic_set_pieces(RelicTag::Barrage), 0);
+
+        let mut endless = RoguelikeBuild::endless(0xE002);
+        endless.acquire_relic(RelicId::EmberLens, 3).unwrap();
+        endless.acquire_card(CardId::FieldPatch, 1);
+        assert_eq!(endless.relic_set_pieces(RelicTag::Barrage), 3);
+        endless.acquire_relic(RelicId::EmberLens, u8::MAX).unwrap();
+        assert_eq!(endless.relic_set_pieces(RelicTag::Barrage), 99);
     }
 
     #[test]
