@@ -43,8 +43,7 @@ pub(super) fn emit(
                     radius: gate_radius,
                     duration_ticks: duration,
                     // Stronger rate grades improve the boost delivered to
-                    // every allied shot that crosses the gate, in addition
-                    // to widening the corridor and refreshing it sooner.
+                    // every allied shot that crosses the gate.
                     magnitude_permille: gate_strength,
                     element,
                 });
@@ -580,8 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn boost_line_rate_widens_its_projectile_crossing_corridor() {
-        let mut previous_radius = 0.0;
+    fn boost_line_rate_improves_strength_without_changing_which_shots_cross() {
         let mut previous_strength = 0;
         for rate_level in 1..=36 {
             let output = tick_weapon(
@@ -605,11 +603,9 @@ mod tests {
                     _ => None,
                 })
                 .expect("boost activation emits a crossing corridor");
-            assert!(radius >= previous_radius);
-            assert!(radius <= 28.0);
+            assert!((radius - 22.0).abs() < f32::EPSILON);
             assert!(strength >= previous_strength);
             assert!(strength <= 4_000);
-            previous_radius = radius;
             previous_strength = strength;
         }
     }

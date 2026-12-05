@@ -473,6 +473,83 @@ enum ProjectileTarget {
     BossPart { boss: EntityId, part: u8 },
 }
 
+impl ProjectileTarget {
+    fn entity_id(self) -> EntityId {
+        match self {
+            Self::Body(id) => id,
+            Self::BossPart { boss, .. } => boss,
+        }
+    }
+
+    fn stamp_index(self, part_slot: usize) -> usize {
+        usize::from(self.entity_id().index) * (MAX_BOSS_PARTS + 1) + part_slot
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ProjectileContactCandidate {
+    time: f32,
+    order: u16,
+    target: ProjectileTarget,
+}
+
+const MAX_BOSS_PARTS: usize = 4;
+const MAX_CONTACT_CANDIDATES: usize = MAX_VIRUSES + MAX_ACTIVE_BOSSES * MAX_BOSS_PARTS;
+const CONTACT_STAMP_SLOTS: usize = MAX_VIRUSES * (MAX_BOSS_PARTS + 1);
+
+struct ProjectileContactCollector<'a> {
+    candidates: &'a mut [Option<ProjectileContactCandidate>; MAX_CONTACT_CANDIDATES],
+    candidate_slots: &'a mut [u16; CONTACT_STAMP_SLOTS],
+    candidate_stamps: &'a mut [u32; CONTACT_STAMP_SLOTS],
+    current_stamp: u32,
+    count: usize,
+}
+
+impl<'a> ProjectileContactCollector<'a> {
+    fn new(
+        candidates: &'a mut [Option<ProjectileContactCandidate>; MAX_CONTACT_CANDIDATES],
+        candidate_slots: &'a mut [u16; CONTACT_STAMP_SLOTS],
+        candidate_stamps: &'a mut [u32; CONTACT_STAMP_SLOTS],
+        current_stamp: u32,
+    ) -> Self {
+        Self {
+            candidates,
+            candidate_slots,
+            candidate_stamps,
+            current_stamp,
+            count: 0,
+        }
+    }
+
+    fn record(&mut self, target: ProjectileTarget, part_slot: usize, time: f32) {
+        let stamp_index = target.stamp_index(part_slot);
+        if self.candidate_stamps[stamp_index] == self.current_stamp {
+            let candidate_index = usize::from(self.candidate_slots[stamp_index]);
+            let candidate = self.candidates[candidate_index]
+                .as_mut()
+                .expect("candidate stamp refers to a populated slot");
+            if time < candidate.time {
+                candidate.time = time;
+            }
+            return;
+        }
+
+        let candidate_index = self.count;
+        self.candidate_stamps[stamp_index] = self.current_stamp;
+        self.candidate_slots[stamp_index] = candidate_index as u16;
+        self.candidates[candidate_index] = Some(ProjectileContactCandidate {
+            time,
+            order: candidate_index as u16,
+            target,
+        });
+        self.count += 1;
+    }
+
+    fn count(&self) -> usize {
+        self.count
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ActiveWeaponEffect {
     event: WeaponEvent,
@@ -560,6 +637,11 @@ pub struct SimWorld {
     weapon_evolved: Box<[[bool; 2]; MAX_SHIPS]>,
     weapon_fusions: Box<[Option<FusionId>; MAX_SHIPS]>,
     active_weapon_effects: Box<[Option<ActiveWeaponEffect>; 128]>,
+    projectile_contact_candidates:
+        Box<[Option<ProjectileContactCandidate>; MAX_CONTACT_CANDIDATES]>,
+    projectile_contact_slots: Box<[u16; CONTACT_STAMP_SLOTS]>,
+    projectile_contact_stamps: Box<[u32; CONTACT_STAMP_SLOTS]>,
+    projectile_contact_stamp: u32,
     boost_gate_generation: Box<[u16; MAX_PROJECTILES]>,
     boost_gate_expiry: Box<[u64; MAX_PROJECTILES]>,
     boost_gate_mask: Box<[u8; MAX_PROJECTILES]>,
@@ -617,6 +699,10 @@ impl SimWorld {
             weapon_evolved: Box::new([[false; 2]; MAX_SHIPS]),
             weapon_fusions: Box::new([None; MAX_SHIPS]),
             active_weapon_effects: Box::new([None; 128]),
+            projectile_contact_candidates: Box::new([None; MAX_CONTACT_CANDIDATES]),
+            projectile_contact_slots: Box::new([0; CONTACT_STAMP_SLOTS]),
+            projectile_contact_stamps: Box::new([0; CONTACT_STAMP_SLOTS]),
+            projectile_contact_stamp: 0,
             boost_gate_generation: Box::new([u16::MAX; MAX_PROJECTILES]),
             boost_gate_expiry: Box::new([0; MAX_PROJECTILES]),
             boost_gate_mask: Box::new([0; MAX_PROJECTILES]),
@@ -5661,6 +5747,22 @@ impl SimWorld {
                 continue;
             }
 
+            let use_contact_snapshot = self.projectiles.shots[bullet_index].hit_limit.is_none();
+            let mut candidate_count = 0;
+            let mut candidate_cursor = 0;
+            if use_contact_snapshot {
+                candidate_count = self.collect_projectile_contacts(bullet_index);
+                self.projectile_contact_candidates[..candidate_count].sort_unstable_by(
+                    |left, right| {
+                        let left = left.expect("candidate prefix is populated");
+                        let right = right.expect("candidate prefix is populated");
+                        left.time
+                            .total_cmp(&right.time)
+                            .then_with(|| left.order.cmp(&right.order))
+                    },
+                );
+            }
+
             let mut contact_count = 0_u8;
             while contact_count < 8 {
                 let bullet_id = self
@@ -5669,7 +5771,37 @@ impl SimWorld {
                     .id_at(bullet_index)
                     .expect("live projectile slot");
                 let shot = self.projectiles.shots[bullet_index];
-                let virus_contact = self.first_projectile_contact(bullet_index);
+                let virus_contact = if use_contact_snapshot {
+                    let mut contact = None;
+                    while candidate_cursor < candidate_count {
+                        let candidate = self.projectile_contact_candidates[candidate_cursor]
+                            .expect("candidate prefix is populated");
+                        candidate_cursor += 1;
+                        let target_id = candidate.target.entity_id();
+                        if !self.viruses.slots.contains(target_id)
+                            || shot
+                                .recent
+                                .blocked(target_id, self.tick, HIT_COOLDOWN_TICKS)
+                        {
+                            continue;
+                        }
+                        if let ProjectileTarget::BossPart { boss, part } = candidate.target {
+                            let boss_index = boss.index();
+                            if self.bosses.runtime(boss_index).is_none_or(|runtime| {
+                                runtime.is_invulnerable(self.tick)
+                                    || runtime.part_health(part).is_none_or(|hp| hp <= 0.0)
+                            }) || self.bosses.is_ability_invulnerable(boss_index, self.tick)
+                            {
+                                continue;
+                            }
+                        }
+                        contact = Some((candidate.time, candidate.target));
+                        break;
+                    }
+                    contact
+                } else {
+                    self.first_projectile_contact(bullet_index)
+                };
                 let cloud_contact = self.first_spore_cloud_contact(bullet_index);
                 if let Some((cloud_time, cloud_slot)) = cloud_contact {
                     if virus_contact.is_none_or(|(virus_time, _)| cloud_time <= virus_time) {
@@ -5879,6 +6011,139 @@ impl SimWorld {
             self.fx
                 .push_weapon_fire(origin, 0.35, owner, WeaponId::W04HomingMissile as u8);
         }
+    }
+
+    fn collect_projectile_contacts(&mut self, bullet_index: usize) -> usize {
+        self.projectile_contact_stamp = self.projectile_contact_stamp.wrapping_add(1);
+        if self.projectile_contact_stamp == 0 {
+            self.projectile_contact_stamps.fill(0);
+            self.projectile_contact_stamp = 1;
+        }
+        let current_stamp = self.projectile_contact_stamp;
+        let shot = self.projectiles.shots[bullet_index];
+        let radius = self.projectiles.radius[bullet_index];
+        let traces = self.projectiles.traces[bullet_index].legs();
+        let tick = self.tick;
+        let max_virus_motion = self.max_virus_motion;
+        let virus_bounds_min = self.virus_bounds_min;
+        let virus_bounds_max = self.virus_bounds_max;
+        let viruses = &self.viruses;
+        let bosses = &self.bosses;
+        let projectile_virus_grid = &mut self.projectile_virus_grid;
+        let mut collector = ProjectileContactCollector::new(
+            &mut self.projectile_contact_candidates,
+            &mut self.projectile_contact_slots,
+            &mut self.projectile_contact_stamps,
+            current_stamp,
+        );
+
+        for leg in traces {
+            let query_bounds = swept_bounds(leg.start, leg.end, radius + max_virus_motion);
+            let overlaps_virus_bounds = !viruses.slots.is_empty()
+                && query_bounds.max.x >= virus_bounds_min.x
+                && query_bounds.min.x <= virus_bounds_max.x
+                && query_bounds.max.y >= virus_bounds_min.y
+                && query_bounds.min.y <= virus_bounds_max.y;
+            if overlaps_virus_bounds {
+                projectile_virus_grid.query_aabb(query_bounds, |slot| {
+                    let Some(id) = viruses.slots.id_at(usize::from(slot)) else {
+                        return;
+                    };
+                    if shot.recent.blocked(id, tick, HIT_COOLDOWN_TICKS) {
+                        return;
+                    }
+                    let index = id.index();
+                    if viruses.kind[index] == Some(VirusId::Ghost)
+                        && viruses.ability[index].phase == AbilityPhaseState::Active
+                    {
+                        return;
+                    }
+                    let target_start =
+                        viruses.previous[index].lerp(viruses.current[index], leg.time_start);
+                    let target_end =
+                        viruses.previous[index].lerp(viruses.current[index], leg.time_end);
+                    let relative_start = leg.start - target_start;
+                    let relative_end = leg.end - target_end;
+                    let combined_radius = radius + viruses.radius[index];
+                    if relative_start.x.min(relative_end.x) > combined_radius
+                        || relative_start.x.max(relative_end.x) < -combined_radius
+                        || relative_start.y.min(relative_end.y) > combined_radius
+                        || relative_start.y.max(relative_end.y) < -combined_radius
+                    {
+                        return;
+                    }
+                    let Some(time) =
+                        circle_contact_time(relative_start, relative_end, combined_radius)
+                    else {
+                        return;
+                    };
+                    let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
+                    collector.record(ProjectileTarget::Body(id), 0, global_time);
+                });
+            }
+
+            for owner in bosses.active_owners() {
+                let owner_slot = owner.index();
+                if shot.recent.blocked(owner, tick, HIT_COOLDOWN_TICKS)
+                    || bosses
+                        .runtime(owner_slot)
+                        .is_none_or(|runtime| runtime.is_invulnerable(tick))
+                    || bosses.is_ability_invulnerable(owner_slot, tick)
+                {
+                    continue;
+                }
+                let boss_start =
+                    viruses.previous[owner_slot].lerp(viruses.current[owner_slot], leg.time_start);
+                let boss_end =
+                    viruses.previous[owner_slot].lerp(viruses.current[owner_slot], leg.time_end);
+                let part_count = bosses
+                    .runtime(owner_slot)
+                    .map_or(0, |runtime| usize::from(runtime.script().part_count));
+                for part_index in 0..part_count {
+                    let part = bosses
+                        .runtime(owner_slot)
+                        .expect("active owner has a runtime")
+                        .script()
+                        .parts[part_index];
+                    if bosses
+                        .runtime(owner_slot)
+                        .and_then(|runtime| runtime.part_health(part.id))
+                        .is_none_or(|health| health <= 0.0)
+                    {
+                        continue;
+                    }
+                    let offset = viruses.radius[owner_slot] + 16.0;
+                    let start = bosses
+                        .runtime(owner_slot)
+                        .expect("active owner has a runtime")
+                        .part_position(part.id, boss_start, offset)
+                        .unwrap_or(boss_start);
+                    let end = bosses
+                        .runtime(owner_slot)
+                        .expect("active owner has a runtime")
+                        .part_position(part.id, boss_end, offset)
+                        .unwrap_or(boss_end);
+                    let relative_start = leg.start - start;
+                    let relative_end = leg.end - end;
+                    let hit_radius = radius + (viruses.radius[owner_slot] * 0.12).max(6.0);
+                    let Some(time) = circle_contact_time(relative_start, relative_end, hit_radius)
+                    else {
+                        continue;
+                    };
+                    let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
+                    collector.record(
+                        ProjectileTarget::BossPart {
+                            boss: owner,
+                            part: part.id,
+                        },
+                        part_index + 1,
+                        global_time,
+                    );
+                }
+            }
+        }
+
+        collector.count()
     }
 
     fn first_projectile_contact(&mut self, bullet_index: usize) -> Option<(f32, ProjectileTarget)> {
