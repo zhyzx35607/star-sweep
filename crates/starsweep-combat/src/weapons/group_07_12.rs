@@ -18,25 +18,34 @@ pub(super) fn emit(
     match spec.action {
         WeaponAction::BoostLine => {
             let half_length = spec.range.min(700.0) * 0.5;
-            let center = frame.position + aim * (half_length * 0.6);
+            // Put the gate just in front of the firing ship. Placing it at a
+            // fraction of the long authored range can put it beyond a nearby
+            // target, so allied shots hit the target before ever crossing the
+            // support field (and the evolved second gate then never triggers).
+            let center = frame.position + aim * (spec.radius * 0.7);
+            let gate_spacing = spec.radius * 0.4;
             let across_fire_lane = Vec2::new(-aim.y, aim.x);
             let duration = weapon_cooldown_ticks(spec.cooldown_ticks, frame);
             // Keep the corridor broad and constant so upgrading the strength
             // does not make a firing lane appear or disappear at a threshold.
             let gate_radius = 22.0;
-            // The strength track uses the same positive rate multiplier as
-            // direct weapon damage. The W1 prism fusion retains its authored
-            // full-strength reset gate.
+            // Boost Line amplifies a whole squad, so applying its full direct
+            // damage-rate multiplier to every allied shot over-scales the
+            // support weapon. Keep its positive rate progression orthogonal
+            // to power and gentler per grade; the authored dual-gate split
+            // still gives the evolution a clear team-wide payoff. The W1 prism
+            // fusion retains its authored full-strength reset gate.
             let gate_strength = if frame.fusion == Some(FusionId::EternalPrismArray) {
                 1_520
             } else {
-                (damage / f64::from(spec.base_damage) * 1_000.0).clamp(1_000.0, 4_000.0) as u16
+                let rate = u32::from(frame.rate_level.clamp(1, WEAPON_RATE_MAX) - 1);
+                (1_000 + (rate * 125 + 5) / 10) as u16
             };
             for gate in 0..if frame.evolution_unlocked { 2 } else { 1 } {
                 let offset = if frame.evolution_unlocked && gate == 0 {
-                    -aim * spec.radius
+                    -aim * gate_spacing
                 } else if frame.evolution_unlocked {
-                    aim * spec.radius
+                    aim * gate_spacing
                 } else {
                     Vec2::ZERO
                 };
@@ -53,7 +62,9 @@ pub(super) fn emit(
                     radius: gate_radius,
                     duration_ticks: duration,
                     // Stronger rate grades improve the boost delivered to
-                    // every allied shot that crosses the gate.
+                    // every allied shot that crosses the gate. The support
+                    // multiplier intentionally depends on rate only, so power
+                    // upgrades do not compound across every squad projectile.
                     magnitude_permille: gate_strength,
                     element,
                 });
@@ -620,10 +631,33 @@ mod tests {
                 assert_eq!(strength, 1_000);
             }
             if rate_level == 36 {
-                assert_eq!(strength, 2_225);
+                assert_eq!(strength, 1_438);
             }
             previous_strength = strength;
         }
+
+        let high_power = tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W07BoostLine,
+                power_level: 2_700,
+                rate_level: 36,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        let high_power_strength = high_power
+            .iter()
+            .find_map(|event| match event {
+                WeaponEvent::Field {
+                    kind: FieldKind::BoostLine,
+                    magnitude_permille,
+                    ..
+                } => Some(magnitude_permille),
+                _ => None,
+            })
+            .expect("high power still emits the rate-scaled support gate");
+        assert_eq!(high_power_strength, 1_438);
     }
 
     #[test]
@@ -657,7 +691,17 @@ mod tests {
         assert!(gates.iter().all(|(start, end)| {
             (start.y - end.y).abs() < f32::EPSILON && (start.x - end.x).abs() >= 600.0
         }));
-        assert!((gates[0].0.y - gates[1].0.y).abs() >= 55.0);
+        assert!((gates[0].0.y - gates[1].0.y).abs() >= 20.0);
+        // Both gates must sit before a nearby target, where player and allied
+        // shots cross them before impact. A long-range-centered gate can land
+        // behind the target and silently remove the support/evolution payoff.
+        assert!(gates.iter().all(|(start, end)| {
+            let center = (*start + *end) * 0.5;
+            let distance_ahead = (center - Vec2::new(225.0, 700.0)).dot(Vec2::new(0.0, -1.0));
+            // The fixed 80 px test target has a 42 px collision radius, so
+            // each field must be reached before its leading contact edge.
+            (0.0..38.0).contains(&distance_ahead)
+        }));
     }
 
     #[test]
