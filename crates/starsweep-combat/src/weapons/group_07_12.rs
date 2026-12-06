@@ -1,8 +1,8 @@
 use starsweep_content::WeaponAction;
 
 use super::{
-    element_for, normalized_aim, primary_target, AreaKind, FieldKind, WeaponEmission, WeaponEvent,
-    WeaponFrame, WeaponState, WEAPON_RATE_CADENCE_BASIS_POINTS, WEAPON_RATE_MAX,
+    element_for, normalized_aim, primary_target, AreaKind, FieldKind, FusionId, WeaponEmission,
+    WeaponEvent, WeaponFrame, WeaponState, WEAPON_RATE_CADENCE_BASIS_POINTS, WEAPON_RATE_MAX,
 };
 use crate::Vec2;
 
@@ -19,25 +19,35 @@ pub(super) fn emit(
         WeaponAction::BoostLine => {
             let half_length = spec.range.min(700.0) * 0.5;
             let center = frame.position + aim * (half_length * 0.6);
-            let perpendicular = Vec2::new(-aim.y, aim.x) * (spec.radius * 1.2);
+            let across_fire_lane = Vec2::new(-aim.y, aim.x);
             let duration = weapon_cooldown_ticks(spec.cooldown_ticks, frame);
-            let rate = u32::from(frame.rate_level.clamp(1, WEAPON_RATE_MAX) - 1);
             // Keep the corridor broad and constant so upgrading the strength
             // does not make a firing lane appear or disappear at a threshold.
             let gate_radius = 22.0;
-            let gate_strength = (1_300 + (rate * 10).min(350)) as u16;
+            // The strength track uses the same positive rate multiplier as
+            // direct weapon damage. The W1 prism fusion retains its authored
+            // full-strength reset gate.
+            let gate_strength = if frame.fusion == Some(FusionId::EternalPrismArray) {
+                1_520
+            } else {
+                (damage / f64::from(spec.base_damage) * 1_000.0).clamp(1_000.0, 4_000.0) as u16
+            };
             for gate in 0..if frame.evolution_unlocked { 2 } else { 1 } {
-                let offset = if gate == 0 {
-                    -perpendicular
+                let offset = if frame.evolution_unlocked && gate == 0 {
+                    -aim * spec.radius
+                } else if frame.evolution_unlocked {
+                    aim * spec.radius
                 } else {
-                    perpendicular
+                    Vec2::ZERO
                 };
+                let gate_center = center + offset;
+                let gate_half_width = across_fire_lane * half_length;
                 let _ = out.push(WeaponEvent::Field {
                     weapon: spec.id,
                     owner: frame.owner,
                     kind: FieldKind::BoostLine,
-                    start: center - aim * half_length + offset,
-                    end: center + aim * half_length + offset,
+                    start: gate_center - gate_half_width,
+                    end: gate_center + gate_half_width,
                     // A stable corridor lets strength upgrades improve the
                     // same cohort of allied shots at every rate grade.
                     radius: gate_radius,
@@ -353,8 +363,8 @@ fn weapon_cooldown_ticks(base_ticks: u16, frame: WeaponFrame) -> u16 {
 mod tests {
     use super::super::tick_weapon;
     use super::{
-        emit, weapon_cooldown_ticks, AreaKind, FieldKind, WeaponEmission, WeaponEvent, WeaponFrame,
-        WeaponState,
+        emit, weapon_cooldown_ticks, AreaKind, FieldKind, FusionId, WeaponEmission, WeaponEvent,
+        WeaponFrame, WeaponState,
     };
     use crate::Vec2;
     use starsweep_content::{weapon_spec, WeaponId};
@@ -606,8 +616,76 @@ mod tests {
             assert!((radius - 22.0).abs() < f32::EPSILON);
             assert!(strength >= previous_strength);
             assert!(strength <= 4_000);
+            if rate_level == 1 {
+                assert_eq!(strength, 1_000);
+            }
+            if rate_level == 36 {
+                assert_eq!(strength, 2_225);
+            }
             previous_strength = strength;
         }
+    }
+
+    #[test]
+    fn evolved_boost_gates_span_the_fire_lane_and_are_separated_along_it() {
+        let output = tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W07BoostLine,
+                position: Vec2::new(225.0, 700.0),
+                aim: Vec2::new(0.0, -1.0),
+                rate_level: 36,
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        let gates = output
+            .iter()
+            .filter_map(|event| match event {
+                WeaponEvent::Field {
+                    kind: FieldKind::BoostLine,
+                    start,
+                    end,
+                    ..
+                } => Some((start, end)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(gates.len(), 2);
+        assert!(gates.iter().all(|(start, end)| {
+            (start.y - end.y).abs() < f32::EPSILON && (start.x - end.x).abs() >= 600.0
+        }));
+        assert!((gates[0].0.y - gates[1].0.y).abs() >= 55.0);
+    }
+
+    #[test]
+    fn ricochet_fusion_keeps_a_full_strength_w1_refresh_gate() {
+        let output = tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W07BoostLine,
+                rate_level: 36,
+                evolution_unlocked: true,
+                fusion: Some(FusionId::EternalPrismArray),
+                fusion_partner: Some(WeaponId::W01Ricochet),
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        let strengths: Vec<_> = output
+            .iter()
+            .filter_map(|event| match event {
+                WeaponEvent::Field {
+                    kind: FieldKind::BoostLine,
+                    magnitude_permille,
+                    ..
+                } => Some(magnitude_permille),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strengths, [1_520, 1_520]);
     }
 
     #[test]
@@ -660,6 +738,30 @@ mod tests {
             event,
             WeaponEvent::Area {
                 kind: AreaKind::Explosion,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn base_time_dome_preserves_the_sixty_percent_hostile_projectile_slow() {
+        let output = tick_weapon(
+            &mut WeaponState::default(),
+            WeaponFrame {
+                weapon: WeaponId::W10TimeField,
+                evolution_unlocked: false,
+                ..WeaponFrame::default()
+            },
+        )
+        .unwrap();
+        assert!(output.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Field {
+                weapon: WeaponId::W10TimeField,
+                kind: FieldKind::TimeSlow,
+                radius: 150.0,
+                duration_ticks: 180,
+                magnitude_permille: 400,
                 ..
             }
         )));

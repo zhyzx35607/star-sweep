@@ -36,7 +36,10 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: TH,
         role: R::Area,
         action: A::FlameCone,
-        base_damage: 11.0,
+        // The cone is uptime-heavy and re-applies its damage/status while
+        // active. Calibrate its per-pulse value against the other single-slot
+        // weapons instead of letting its short cooldown hide a low profile.
+        base_damage: 70.0,
         cooldown_ticks: 36,
         range: 170.0,
         radius: 84.0,
@@ -60,7 +63,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: RA,
         role: R::Precision,
         action: A::Beam,
-        base_damage: 146.0,
+        base_damage: 130.0,
         cooldown_ticks: 72,
         range: 800.0,
         radius: 6.0,
@@ -84,7 +87,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: TH,
         role: R::Precision,
         action: A::HomingMissile,
-        base_damage: 480.0,
+        base_damage: 330.0,
         cooldown_ticks: 96,
         range: 700.0,
         radius: 26.0,
@@ -108,7 +111,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: RA,
         role: R::Escort,
         action: A::OrbitDrones,
-        base_damage: 52.0,
+        base_damage: 68.0,
         cooldown_ticks: 30,
         range: 130.0,
         radius: 34.0,
@@ -132,7 +135,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: VO,
         role: R::Support,
         action: A::VanguardStrike,
-        base_damage: 630.0,
+        base_damage: 500.0,
         cooldown_ticks: 108,
         range: 760.0,
         radius: 16.0,
@@ -176,5 +179,17 @@ mod tests {
         assert_eq!(ricochet.evolution.bonus_targets, 1);
         assert!(ricochet.evolution.description.contains("uncapped"));
         assert!(ricochet.evolution.description.contains("Eternal"));
+    }
+
+    #[test]
+    fn early_weapon_profiles_keep_shared_encounter_output_in_a_comparable_band() {
+        // These values are tuned from the fixed-squad live-combat balance
+        // encounter; W1 remains unchanged because its unlimited ricochet
+        // behavior is a protected design contract.
+        assert_eq!(SPECS[0].base_damage, 12.0);
+        assert!((68.0..=72.0).contains(&SPECS[1].base_damage));
+        assert!((320.0..=340.0).contains(&SPECS[3].base_damage));
+        assert!((66.0..=70.0).contains(&SPECS[4].base_damage));
+        assert!((490.0..=510.0).contains(&SPECS[5].base_damage));
     }
 }
