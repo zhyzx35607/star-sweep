@@ -39,7 +39,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         // The cone is uptime-heavy and re-applies its damage/status while
         // active. Calibrate its per-pulse value against the other single-slot
         // weapons instead of letting its short cooldown hide a low profile.
-        base_damage: 140.0,
+        base_damage: 180.0,
         cooldown_ticks: 36,
         range: 170.0,
         radius: 84.0,
@@ -63,7 +63,10 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: RA,
         role: R::Precision,
         action: A::Beam,
-        base_damage: 130.0,
+        // The shared live-combat matrix placed the evolved precision laser
+        // above the squad band; keep its penetrating side beams while tuning
+        // the per-contact payload back into range.
+        base_damage: 120.0,
         cooldown_ticks: 72,
         range: 800.0,
         radius: 6.0,
@@ -187,7 +190,8 @@ mod tests {
         // encounter; W1 remains unchanged because its unlimited ricochet
         // behavior is a protected design contract.
         assert_eq!(SPECS[0].base_damage, 12.0);
-        assert_eq!(SPECS[1].base_damage, 140.0);
+        assert_eq!(SPECS[1].base_damage, 180.0);
+        assert_eq!(SPECS[2].base_damage, 120.0);
         assert!((320.0..=340.0).contains(&SPECS[3].base_damage));
         assert_eq!(SPECS[4].base_damage, 82.0);
         assert_eq!(SPECS[5].base_damage, 560.0);

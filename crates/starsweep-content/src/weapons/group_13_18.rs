@@ -37,7 +37,9 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: GR,
         role: R::Control,
         action: A::BlackHole,
-        base_damage: 310.0,
+        // Keep the long-lived singularity strong without letting the repeated
+        // field pulses dominate the fixed six-ship contribution audit.
+        base_damage: 280.0,
         cooldown_ticks: 240,
         range: 620.0,
         radius: 132.0,
@@ -109,7 +111,9 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: RA | TH,
         role: R::Blade,
         action: A::BladeArc,
-        base_damage: 15.5,
+        // Preserve the blade's short charge, lane coverage and execute cap;
+        // tune its per-contact payload to match other evolved single slots.
+        base_damage: 18.5,
         cooldown_ticks: 48,
         range: 176.0,
         radius: 36.0,
@@ -143,7 +147,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             kind: E::ThermonuclearJudgement,
             name_en: "Thermonuclear Judgement",
             name_zh: "热核聚变天罚",
-            damage_permille: 2_650,
+            damage_permille: 2_000,
             radius_permille: 1_000,
             bonus_targets: 0,
             description: "Squad-wide unique strike emits a laser mark, three capped shock rings and a persistent radiation field; execute never exceeds 65%.",
@@ -188,10 +192,12 @@ mod tests {
     fn late_evolution_damage_profiles_cover_the_fixed_squad_contribution_floor() {
         assert_eq!(
             SPECS.map(|weapon| weapon.evolution.damage_permille),
-            [1_650, 2_100, 1_700, 1_800, 2_700, 2_650]
+            [1_650, 2_100, 1_700, 1_800, 2_700, 2_000]
         );
         assert!(SPECS
             .iter()
             .all(|weapon| weapon.evolution.damage_permille <= 4_000));
+        assert_eq!(SPECS[1].base_damage, 280.0);
+        assert_eq!(SPECS[4].base_damage, 18.5);
     }
 }

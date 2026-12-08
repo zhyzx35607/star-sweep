@@ -37,9 +37,9 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: TH,
         role: R::Area,
         action: A::SawOrbit,
-        // The fixed shared-encounter audit showed the evolved saw below the
-        // rest of the band; raise its per-cut payload while preserving cadence.
-        base_damage: 112.0,
+        // Raise the evolved saw's per-cut payload into the live-combat band
+        // while preserving its orbit cadence and three-saw identity.
+        base_damage: 120.0,
         cooldown_ticks: 42,
         range: 128.0,
         radius: 48.0,
@@ -65,7 +65,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         action: A::AcidPool,
         // Lift the long-cooldown mortar into the shared-encounter DPS band;
         // its persistent area and corrosion hooks stay unchanged.
-        base_damage: 22.5,
+        base_damage: 90.0,
         cooldown_ticks: 120,
         range: 420.0,
         radius: 68.0,
@@ -192,10 +192,10 @@ mod tests {
     #[test]
     fn saw_and_acid_profiles_keep_the_measured_shared_encounter_budget() {
         assert_eq!(SPECS[1].action, WeaponAction::SawOrbit);
-        assert_eq!(SPECS[1].base_damage, 112.0);
+        assert_eq!(SPECS[1].base_damage, 120.0);
         assert_eq!(SPECS[1].targets, 8);
         assert_eq!(SPECS[2].action, WeaponAction::AcidPool);
-        assert_eq!(SPECS[2].base_damage, 22.5);
+        assert_eq!(SPECS[2].base_damage, 90.0);
         assert_eq!(SPECS[2].targets, 8);
         assert_eq!(SPECS[3].base_damage, 156.0);
         assert!(SPECS[3].evolution.description.contains("150-tick"));

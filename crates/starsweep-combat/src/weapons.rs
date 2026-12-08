@@ -310,6 +310,10 @@ pub fn tick_weapon(state: &mut WeaponState, frame: WeaponFrame) -> Option<Weapon
     damage *= f64::from(10_000 + rate_bonus) / 10_000.0;
     damage *= f64::from(frame.power_buff_permille.clamp(500, 4_000)) / 1_000.0;
     damage *= f64::from(frame.slot_damage_permille.clamp(100, 1_500)) / 1_000.0;
+    if frame.evolution_unlocked {
+        let evolution_multiplier = spec.evolution.damage_permille.clamp(1, 4_000);
+        damage *= f64::from(evolution_multiplier) / 1_000.0;
+    }
     if frame.overdrive {
         damage *= 1.5;
     }

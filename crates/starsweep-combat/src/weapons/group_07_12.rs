@@ -29,15 +29,15 @@ pub(super) fn emit(
             // Keep the corridor broad and constant so upgrading the strength
             // does not make a firing lane appear or disappear at a threshold.
             let gate_radius = 22.0;
-            // The two-gate evolution already refractions a crossing shot into
-            // three contacts. Keep the ordinary squad-wide damage multiplier
-            // neutral so this team utility does not outpace direct weapons;
-            // rate still improves through cooldown and the weapon's own pulse.
-            // The W1 prism fusion retains its authored full-strength reset gate.
+            // Strength rises with the rate track so every grade improves
+            // allied shots that cross the gate. Keep the progression modest
+            // because it applies across the whole squad. The W1 prism fusion
+            // retains its authored full-strength reset gate.
+            let rate = u32::from(frame.rate_level.clamp(1, WEAPON_RATE_MAX) - 1);
             let gate_strength = if frame.fusion == Some(FusionId::EternalPrismArray) {
                 1_520
             } else {
-                1_000
+                (1_050 + rate * 3) as u16
             };
             for gate in 0..if frame.evolution_unlocked { 2 } else { 1 } {
                 let offset = if frame.evolution_unlocked && gate == 0 {
@@ -607,8 +607,9 @@ mod tests {
     }
 
     #[test]
-    fn boost_line_rate_improves_cadence_without_amplifying_the_squad_damage_budget() {
+    fn boost_line_rate_improves_cadence_and_allied_shot_amplification() {
         let mut previous_cooldown = u16::MAX;
+        let mut previous_strength = 0;
         for rate_level in 1..=36 {
             let frame = WeaponFrame {
                 weapon: WeaponId::W07BoostLine,
@@ -631,13 +632,14 @@ mod tests {
             let cooldown =
                 weapon_cooldown_ticks(weapon_spec(WeaponId::W07BoostLine).cooldown_ticks, frame);
             assert!((radius - 22.0).abs() < f32::EPSILON);
-            assert_eq!(strength, 1_000);
+            assert!(strength >= previous_strength);
             assert!(strength <= 4_000);
             assert!(cooldown <= previous_cooldown);
             if rate_level == 36 {
                 assert!(cooldown < weapon_spec(WeaponId::W07BoostLine).cooldown_ticks);
             }
             previous_cooldown = cooldown;
+            previous_strength = strength;
         }
 
         let high_power = tick_weapon(
@@ -661,7 +663,7 @@ mod tests {
                 _ => None,
             })
             .expect("high power still emits the rate-scaled support gate");
-        assert_eq!(high_power_strength, 1_000);
+        assert_eq!(high_power_strength, 1_155);
     }
 
     #[test]

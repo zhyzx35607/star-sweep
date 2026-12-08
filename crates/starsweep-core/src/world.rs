@@ -581,6 +581,18 @@ struct NukeDamageBudget {
     remaining_health_damage: f64,
 }
 
+#[derive(Clone, Copy)]
+struct WeaponArea {
+    owner: u8,
+    kind: AreaKind,
+    center: Vec2,
+    aim: Vec2,
+    radius: f32,
+    damage: f64,
+    element: Option<Element>,
+    stagger: f64,
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DeathSpellKind {
@@ -4989,6 +5001,7 @@ impl SimWorld {
             };
             if self.tick >= active.expires_at {
                 if let WeaponEvent::DelayedArea {
+                    weapon,
                     owner,
                     kind,
                     center,
@@ -5001,9 +5014,25 @@ impl SimWorld {
                 } = active.event
                 {
                     self.active_weapon_effects[slot] = None;
-                    self.resolve_weapon_area(
-                        owner, kind, center, aim, radius, damage, element, stagger,
-                    );
+                    if weapon == WeaponId::W18Nuke {
+                        self.resolve_weapon_area_with_nuke_budget(
+                            WeaponArea {
+                                owner,
+                                kind,
+                                center,
+                                aim,
+                                radius,
+                                damage,
+                                element,
+                                stagger,
+                            },
+                            true,
+                        );
+                    } else {
+                        self.resolve_weapon_area(
+                            owner, kind, center, aim, radius, damage, element, stagger,
+                        );
+                    }
                     continue;
                 }
                 if let WeaponEvent::Field {
@@ -5484,7 +5513,12 @@ impl SimWorld {
             let mut packet =
                 DamagePacket::new(hit_damage, DamageKind::Radiant).with_stagger(hit_damage);
             if let Some(element) = element {
-                packet = packet.with_status(StatusApplication::default_for(element));
+                let status = if weapon == WeaponId::W18Nuke {
+                    StatusApplication::new(element, 180, 0.0)
+                } else {
+                    StatusApplication::default_for(element)
+                };
+                packet = packet.with_status(status);
             }
             let outcome = self.viruses.apply_hit(index, packet, self.tick);
             if weapon == WeaponId::W18Nuke {
@@ -5527,6 +5561,32 @@ impl SimWorld {
         element: Option<Element>,
         stagger: f64,
     ) {
+        self.resolve_weapon_area_with_nuke_budget(
+            WeaponArea {
+                owner,
+                kind,
+                center,
+                aim,
+                radius,
+                damage,
+                element,
+                stagger,
+            },
+            false,
+        );
+    }
+
+    fn resolve_weapon_area_with_nuke_budget(&mut self, area: WeaponArea, is_nuke_pulse: bool) {
+        let WeaponArea {
+            owner,
+            kind,
+            center,
+            aim,
+            radius,
+            damage,
+            element,
+            stagger,
+        } = area;
         let radius = radius.clamp(0.0, 225.0);
         let radius_squared = f64::from(radius).powi(2);
         if kind == AreaKind::SawArc {
@@ -5587,35 +5647,56 @@ impl SimWorld {
             if kind == AreaKind::AcidPool && self.viruses.shield[index] > 0.0 {
                 hit_damage *= 2.5;
             }
-            if kind == AreaKind::NuclearZone {
+            let nuke_budget_applies = kind == AreaKind::NuclearZone || is_nuke_pulse;
+            if nuke_budget_applies {
                 let id = self
                     .viruses
                     .slots
                     .id_at(index)
                     .expect("live nuke zone target");
-                let budget = self.nuke_damage_budgets[index];
-                if budget.owner != Some(id) || budget.remaining_health_damage <= 0.0 {
-                    ordinal += 1;
-                    continue;
+                let budget = &mut self.nuke_damage_budgets[index];
+                if self.tick < self.nuke_active_until && budget.owner != Some(id) {
+                    *budget = NukeDamageBudget {
+                        owner: Some(id),
+                        remaining_health_damage: self.viruses.max_hit_points[index].max(0.0) * 0.65,
+                    };
                 }
-                hit_damage = hit_damage.min(budget.remaining_health_damage);
+                if budget.owner == Some(id) {
+                    if budget.remaining_health_damage <= 0.0 {
+                        ordinal += 1;
+                        continue;
+                    }
+                    hit_damage = hit_damage.min(budget.remaining_health_damage);
+                }
             }
             let mut packet =
                 DamagePacket::new(hit_damage, damage_kind).with_stagger(stagger.min(hit_damage));
             if let Some(element) = element {
-                packet = packet.with_status(StatusApplication::default_for(element));
+                let status = if nuke_budget_applies {
+                    StatusApplication::new(element, 180, 0.0)
+                } else {
+                    StatusApplication::default_for(element)
+                };
+                packet = packet.with_status(status);
             }
             let outcome = self.viruses.apply_hit(index, packet, self.tick);
             if kind == AreaKind::AcidPool {
                 self.viruses.statuses[index].reduce_healing(self.tick.saturating_add(180), 700);
                 self.viruses.statuses[index].expose_to_acid(self.tick.saturating_add(180), 1_200);
             }
-            if kind == AreaKind::NuclearZone {
-                self.nuke_damage_budgets[index].remaining_health_damage =
-                    (self.nuke_damage_budgets[index].remaining_health_damage
+            if nuke_budget_applies {
+                let id = self
+                    .viruses
+                    .slots
+                    .id_at(index)
+                    .expect("live nuke zone target");
+                let budget = &mut self.nuke_damage_budgets[index];
+                if budget.owner == Some(id) {
+                    budget.remaining_health_damage = (budget.remaining_health_damage
                         - outcome.health_damage
                         - outcome.shield_damage)
                         .max(0.0);
+                }
             }
             let target = self.viruses.slots.id_at(index).unwrap();
             self.emit_virus_damage_events(target, point, outcome, owner);
@@ -9024,7 +9105,7 @@ mod tests {
         assert!(hp_after_nuke_sequence < 20_000.0);
         assert!(
             hp_after_nuke_sequence >= 20_000.0 * 0.35,
-            "W18 execute and radiation pulses share a strict 65% damage budget"
+            "W18 execute and radiation pulses share a strict 65% damage budget, remaining hp was {hp_after_nuke_sequence}"
         );
         let mut second = SimWorld::with_run_mode(9, RunMode::Campaign { level: 180 }).unwrap();
         let pilot = second.spawn_ship(ShipSpec::default()).unwrap();

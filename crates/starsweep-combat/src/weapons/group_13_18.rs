@@ -1,10 +1,34 @@
-use starsweep_content::{WeaponAction, WeaponId};
+use starsweep_content::{WeaponAction, WeaponId, WeaponSpec};
 
 use super::{
     element_for, normalized_aim, primary_target, AreaKind, FieldKind, WeaponEmission, WeaponEvent,
     WeaponFrame, WeaponState,
 };
 use crate::Vec2;
+
+const MAX_EVOLUTION_DAMAGE_PERMILLE: u16 = 4_000;
+const MAX_DAMAGE_FIELD_STRENGTH_PERMILLE: u16 = 2_000;
+
+fn evolved_field_strength(
+    base_strength: u16,
+    spec: WeaponSpec,
+    frame: WeaponFrame,
+    maximum: u16,
+) -> u16 {
+    let base_strength = base_strength.min(maximum);
+    if frame.evolution_unlocked {
+        (u32::from(base_strength)
+            * u32::from(
+                spec.evolution
+                    .damage_permille
+                    .clamp(1, MAX_EVOLUTION_DAMAGE_PERMILLE),
+            )
+            / 1_000)
+            .min(u32::from(maximum)) as u16
+    } else {
+        base_strength
+    }
+}
 
 pub(super) fn emit(
     spec: starsweep_content::WeaponSpec,
@@ -132,11 +156,16 @@ pub(super) fn emit(
                 end: frame.position,
                 radius: spec.radius,
                 duration_ticks: 180,
-                magnitude_permille: if frame.evolution_unlocked {
-                    1_500
-                } else {
-                    1_000
-                },
+                magnitude_permille: evolved_field_strength(
+                    if frame.evolution_unlocked {
+                        1_500
+                    } else {
+                        1_000
+                    },
+                    spec,
+                    frame,
+                    MAX_DAMAGE_FIELD_STRENGTH_PERMILLE,
+                ),
                 element,
             });
             let _ = out.push(WeaponEvent::Shield {
@@ -189,7 +218,12 @@ pub(super) fn emit(
                             end: target.position,
                             radius: 10.0,
                             duration_ticks: 180,
-                            magnitude_permille: 1_000,
+                            magnitude_permille: evolved_field_strength(
+                                1_000,
+                                spec,
+                                frame,
+                                MAX_DAMAGE_FIELD_STRENGTH_PERMILLE,
+                            ),
                             element: Some(crate::Element::Volt),
                         });
                     }
@@ -350,16 +384,35 @@ mod tests {
     use crate::{AreaKind, FieldKind, Vec2};
 
     fn live_emission(weapon: WeaponId, frame: WeaponFrame) -> WeaponEmission {
+        emission_with_damage(weapon, frame, 100.0)
+    }
+
+    fn emission_with_damage(weapon: WeaponId, frame: WeaponFrame, damage: f64) -> WeaponEmission {
         let mut state = WeaponState::default();
         let mut output = WeaponEmission::default();
         emit(
             *weapon_spec(weapon),
             WeaponFrame { weapon, ..frame },
-            100.0,
+            damage,
             &mut state,
             &mut output,
         );
         output
+    }
+
+    fn live_tick(weapon: WeaponId, frame: WeaponFrame) -> WeaponEmission {
+        super::super::tick_weapon(&mut WeaponState::default(), WeaponFrame { weapon, ..frame })
+            .expect("valid weapon frames emit a live attack")
+    }
+
+    fn assert_evolution_damage_multiplier(weapon: WeaponId, base: f64, evolved: f64) {
+        let expected = f64::from(weapon_spec(weapon).evolution.damage_permille) / 1_000.0;
+        let measured = evolved / base;
+        assert!(
+            (measured - expected).abs() < 1.0e-9,
+            "{} evolution should scale emitted damage by {expected:.3}, got {measured:.3}",
+            weapon.as_str()
+        );
     }
 
     fn targets() -> [Option<super::super::WeaponTarget>; 8] {
@@ -474,6 +527,7 @@ mod tests {
                 kind: FieldKind::BlackHole,
                 radius: 180.0,
                 duration_ticks: 144,
+                magnitude_permille: 1_600,
                 ..
             }
         )));
@@ -555,7 +609,7 @@ mod tests {
             .all(|(_, _, radius, duration, magnitude, element)| {
                 *radius == 10.0
                     && *duration == 180
-                    && *magnitude == 1_000
+                    && *magnitude == 1_800
                     && *element == Some(crate::Element::Volt)
             }));
     }
@@ -661,5 +715,235 @@ mod tests {
         assert!(!evolved
             .iter()
             .any(|event| matches!(event, WeaponEvent::Fusion { .. })));
+    }
+
+    #[test]
+    fn evolved_swarm_uses_its_catalog_damage_multiplier_for_missiles_and_chain_beams() {
+        let base = live_tick(
+            WeaponId::W13Swarm,
+            WeaponFrame {
+                targets: targets(),
+                target_count: 2,
+                ..WeaponFrame::default()
+            },
+        );
+        let evolved = live_tick(
+            WeaponId::W13Swarm,
+            WeaponFrame {
+                targets: targets(),
+                target_count: 2,
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        );
+        let missile_damage = |output: &WeaponEmission| {
+            output.iter().find_map(|event| match event {
+                WeaponEvent::Projectile {
+                    weapon: WeaponId::W13Swarm,
+                    damage,
+                    ..
+                } => Some(damage),
+                _ => None,
+            })
+        };
+        let chain_beam_damage = |output: &WeaponEmission| {
+            output.iter().find_map(|event| match event {
+                WeaponEvent::Beam {
+                    weapon: WeaponId::W13Swarm,
+                    damage,
+                    ..
+                } => Some(damage),
+                _ => None,
+            })
+        };
+
+        let base_missile = missile_damage(&base).expect("base swarm emits missiles");
+        let evolved_missile = missile_damage(&evolved).expect("evolved swarm emits missiles");
+        assert_evolution_damage_multiplier(WeaponId::W13Swarm, base_missile, evolved_missile);
+        assert!((base_missile - 50.0).abs() < 1.0e-9);
+        assert!((chain_beam_damage(&evolved).unwrap() - evolved_missile * 0.12).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn evolved_black_hole_scales_its_singularity_damage_and_keeps_its_field_contract() {
+        let base = live_tick(WeaponId::W14BlackHole, WeaponFrame::default());
+        let evolved = live_tick(
+            WeaponId::W14BlackHole,
+            WeaponFrame {
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        );
+        let singularity_damage = |output: &WeaponEmission| {
+            output.iter().find_map(|event| match event {
+                WeaponEvent::Area {
+                    kind: AreaKind::Singularity,
+                    damage,
+                    ..
+                } => Some(damage),
+                _ => None,
+            })
+        };
+
+        let base_damage = singularity_damage(&base).expect("base black hole pulses");
+        let evolved_damage = singularity_damage(&evolved).expect("evolved black hole pulses");
+        assert_evolution_damage_multiplier(WeaponId::W14BlackHole, base_damage, evolved_damage);
+        assert!(evolved.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Field {
+                weapon: WeaponId::W14BlackHole,
+                kind: FieldKind::BlackHole,
+                magnitude_permille: 1_600,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn evolved_holy_ward_scales_damage_and_respects_the_field_strength_cap() {
+        let base = live_tick(WeaponId::W15HolyWard, WeaponFrame::default());
+        let evolved = live_tick(
+            WeaponId::W15HolyWard,
+            WeaponFrame {
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        );
+        let shield_damage = |output: &WeaponEmission| {
+            output.iter().find_map(|event| match event {
+                WeaponEvent::Shield {
+                    weapon: WeaponId::W15HolyWard,
+                    damage,
+                    ..
+                } => Some(damage),
+                _ => None,
+            })
+        };
+
+        let base_damage = shield_damage(&base).expect("base ward emits its pulse");
+        let evolved_damage = shield_damage(&evolved).expect("evolved ward emits its pulse");
+        assert_evolution_damage_multiplier(WeaponId::W15HolyWard, base_damage, evolved_damage);
+        assert!(evolved.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Field {
+                weapon: WeaponId::W15HolyWard,
+                kind: FieldKind::HolyWard,
+                magnitude_permille: 2_000,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn evolved_chain_lightning_scales_beams_and_tesla_field_strength() {
+        let frame = WeaponFrame {
+            targets: targets(),
+            target_count: 3,
+            ..WeaponFrame::default()
+        };
+        let base = live_tick(WeaponId::W16ChainLightning, frame);
+        let evolved = live_tick(
+            WeaponId::W16ChainLightning,
+            WeaponFrame {
+                evolution_unlocked: true,
+                ..frame
+            },
+        );
+        let first_beam_damage = |output: &WeaponEmission| {
+            output.iter().find_map(|event| match event {
+                WeaponEvent::Beam {
+                    weapon: WeaponId::W16ChainLightning,
+                    damage,
+                    ..
+                } => Some(damage),
+                _ => None,
+            })
+        };
+
+        let base_damage = first_beam_damage(&base).expect("base chain lightning emits a beam");
+        let evolved_damage = first_beam_damage(&evolved).expect("evolved chain emits a beam");
+        assert_evolution_damage_multiplier(
+            WeaponId::W16ChainLightning,
+            base_damage,
+            evolved_damage,
+        );
+        assert!(evolved.iter().any(|event| matches!(
+            event,
+            WeaponEvent::Field {
+                weapon: WeaponId::W16ChainLightning,
+                kind: FieldKind::TeslaNet,
+                magnitude_permille: 1_800,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn evolved_nuclear_strike_scales_its_payload_before_the_sixty_five_percent_cap() {
+        let mut high_health_targets = targets();
+        high_health_targets[0]
+            .as_mut()
+            .expect("the first test target is present")
+            .hit_points = 7_000.0;
+        let base_frame = WeaponFrame {
+            targets: high_health_targets,
+            target_count: 1,
+            ..WeaponFrame::default()
+        };
+        let base = live_tick(WeaponId::W18Nuke, base_frame);
+        let evolved = live_tick(
+            WeaponId::W18Nuke,
+            WeaponFrame {
+                evolution_unlocked: true,
+                ..base_frame
+            },
+        );
+        let nuke_damage = |output: &WeaponEmission| {
+            output.iter().find_map(|event| match event {
+                WeaponEvent::Nuke {
+                    weapon: WeaponId::W18Nuke,
+                    damage,
+                    ..
+                } => Some(damage),
+                _ => None,
+            })
+        };
+
+        assert_eq!(nuke_damage(&base), Some(2_500.0));
+        // Evolution scales the base payload by the catalog's 2× multiplier
+        // before the target-health execute cap reduces it to 65% of 7,000 HP.
+        assert_eq!(nuke_damage(&evolved), Some(4_550.0));
+
+        high_health_targets[0]
+            .as_mut()
+            .expect("the first test target is present")
+            .hit_points = 20_000.0;
+        let uncapped_evolved = live_tick(
+            WeaponId::W18Nuke,
+            WeaponFrame {
+                targets: high_health_targets,
+                target_count: 1,
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+        );
+        assert_eq!(nuke_damage(&uncapped_evolved), Some(5_000.0));
+
+        let mut low_health_targets = targets();
+        low_health_targets[0]
+            .as_mut()
+            .expect("the first test target is present")
+            .hit_points = 1_000.0;
+        let capped = emission_with_damage(
+            WeaponId::W18Nuke,
+            WeaponFrame {
+                targets: low_health_targets,
+                target_count: 1,
+                evolution_unlocked: true,
+                ..WeaponFrame::default()
+            },
+            5_000.0,
+        );
+        assert_eq!(nuke_damage(&capped), Some(650.0));
     }
 }
