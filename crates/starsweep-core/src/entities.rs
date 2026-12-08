@@ -77,6 +77,12 @@ pub struct Ship {
     pub wing_power: u16,
     pub wing_rate: u8,
     pub statuses: ElementalStates,
+    /// Remaining invulnerability ticks used by collision resolution.
+    pub invincible_ticks: u16,
+    /// Remaining movement-slow ticks applied by enemy abilities.
+    pub slow_ticks: u16,
+    /// Remaining frozen ticks. Moving input shortens this timer more quickly.
+    pub frozen_ticks: u16,
     pub pilot: bool,
 }
 
@@ -340,6 +346,9 @@ impl ShipPool {
             wing_power: self.wing_power_level[index],
             wing_rate: self.wing_rate_level[index],
             statuses: self.statuses[index].clone(),
+            invincible_ticks: self.invincible_ticks[index],
+            slow_ticks: self.slow_ticks[index],
+            frozen_ticks: self.frozen_ticks[index],
             pilot: self.pilot[index],
         })
     }

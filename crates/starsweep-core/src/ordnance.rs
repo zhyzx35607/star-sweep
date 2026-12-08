@@ -151,13 +151,21 @@ pub(crate) struct TraceLeg {
     pub(crate) time_end: f32,
 }
 
+pub(crate) const MAX_TRACE_LEGS: usize = 3;
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Trace {
-    legs: [TraceLeg; 3],
+    legs: [TraceLeg; MAX_TRACE_LEGS],
     len: u8,
 }
 
 impl Trace {
+    fn stationary(position: Vec2) -> Self {
+        let mut trace = Self::default();
+        trace.push(position, position, 0.0, 1.0);
+        trace
+    }
+
     fn push(&mut self, start: Vec2, end: Vec2, time_start: f32, time_end: f32) {
         self.legs[usize::from(self.len)] = TraceLeg {
             start,
@@ -275,7 +283,15 @@ impl ProjectilePool {
         if self.shots[slot].ricochet_split_every > 0 {
             self.ricochet_split_count += 1;
         }
-        self.traces[slot] = Trace::default();
+        self.traces[slot] =
+            if spec.velocity == Vec2::ZERO && !spec.homing_target.is_some_and(Vec2::is_finite) {
+                // An inert projectile's swept trace is immutable for its entire
+                // lifetime. Seed it at spawn so the hot per-tick path can leave it
+                // untouched instead of rewriting the same leg thousands of times.
+                Trace::stationary(spec.position)
+            } else {
+                Trace::default()
+            };
         Ok(id)
     }
 
@@ -296,14 +312,14 @@ impl ProjectilePool {
     pub(crate) fn step(&mut self) {
         for &slot in self.slots.indices() {
             let slot = usize::from(slot);
-            let start = self.current[slot];
-            self.previous[slot] = start;
             if self.velocity[slot] == Vec2::ZERO && self.shots[slot].homing_target.is_none() {
-                let trace = &mut self.traces[slot];
-                trace.len = 0;
-                trace.push(start, start, 0.0, 1.0);
+                // These projectiles have been stationary since spawn. Their
+                // current/previous positions and degenerate trace remain
+                // identical, so avoid touching three SoA fields every tick.
                 continue;
             }
+            let start = self.current[slot];
+            self.previous[slot] = start;
             let mut velocity = self.velocity[slot];
             let momentum_refraction = self.shots[slot].momentum_refraction;
             let speed_cap = self.shots[slot].ricochet_speed_cap;
@@ -1105,16 +1121,18 @@ mod tests {
                 0,
             )
             .unwrap();
-        projectiles.step();
         let projectile_slot = usize::from(projectile.index);
-        assert_eq!(projectiles.previous[projectile_slot], position);
-        assert_eq!(projectiles.current[projectile_slot], position);
-        let trace = projectiles.traces[projectile_slot].legs();
-        assert_eq!(trace.len(), 1);
-        assert_eq!(trace[0].start, position);
-        assert_eq!(trace[0].end, position);
-        assert_eq!(trace[0].time_start, 0.0);
-        assert_eq!(trace[0].time_end, 1.0);
+        for _ in 0..3 {
+            projectiles.step();
+            assert_eq!(projectiles.previous[projectile_slot], position);
+            assert_eq!(projectiles.current[projectile_slot], position);
+            let trace = projectiles.traces[projectile_slot].legs();
+            assert_eq!(trace.len(), 1);
+            assert_eq!(trace[0].start, position);
+            assert_eq!(trace[0].end, position);
+            assert_eq!(trace[0].time_start, 0.0);
+            assert_eq!(trace[0].time_end, 1.0);
+        }
 
         let mut enemy_orbs = EnemyOrbPool::new();
         let orb = enemy_orbs
