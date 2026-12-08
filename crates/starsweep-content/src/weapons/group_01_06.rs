@@ -39,7 +39,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         // The cone is uptime-heavy and re-applies its damage/status while
         // active. Calibrate its per-pulse value against the other single-slot
         // weapons instead of letting its short cooldown hide a low profile.
-        base_damage: 70.0,
+        base_damage: 140.0,
         cooldown_ticks: 36,
         range: 170.0,
         radius: 84.0,
@@ -111,7 +111,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: RA,
         role: R::Escort,
         action: A::OrbitDrones,
-        base_damage: 68.0,
+        base_damage: 82.0,
         cooldown_ticks: 30,
         range: 130.0,
         radius: 34.0,
@@ -135,7 +135,7 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: VO,
         role: R::Support,
         action: A::VanguardStrike,
-        base_damage: 500.0,
+        base_damage: 560.0,
         cooldown_ticks: 108,
         range: 760.0,
         radius: 16.0,
@@ -187,9 +187,9 @@ mod tests {
         // encounter; W1 remains unchanged because its unlimited ricochet
         // behavior is a protected design contract.
         assert_eq!(SPECS[0].base_damage, 12.0);
-        assert!((68.0..=72.0).contains(&SPECS[1].base_damage));
+        assert_eq!(SPECS[1].base_damage, 140.0);
         assert!((320.0..=340.0).contains(&SPECS[3].base_damage));
-        assert!((66.0..=70.0).contains(&SPECS[4].base_damage));
-        assert!((490.0..=510.0).contains(&SPECS[5].base_damage));
+        assert_eq!(SPECS[4].base_damage, 82.0);
+        assert_eq!(SPECS[5].base_damage, 560.0);
     }
 }

@@ -457,6 +457,7 @@ const SHIP_INVINCIBLE_TICKS: u16 = 90;
 const MAX_DEATH_SPELLS: usize = 128;
 const MAX_ACTIVE_WEAPON_EFFECTS: usize = 128;
 const TIME_FIELD_SHATTER_DAMAGE_SCALE: f64 = 0.35;
+const BOOST_REFRACTION_CHILD_DAMAGE_RATIO: f64 = 0.4;
 const MAX_SPORE_CLOUDS: usize = 48;
 const RESONANCE_CELLS: usize = GRID_COLS * GRID_ROWS;
 const SHIELD_ARC_DIRECTIONS: [Vec2; 16] = [
@@ -4864,8 +4865,9 @@ impl SimWorld {
             let (shot_owner, element, weapon_id, wall_bounces, child_damage) = {
                 let shot = &mut self.projectiles.shots[index];
                 // Keep the two-gate evolution's piercing and three-projectile
-                // refraction, with support output calibrated for a whole allied
-                // squad instead of a single firing lane.
+                // refraction. Each child retains a substantial 40% payload so
+                // the split remains useful without doubling every supported
+                // ally shot's total damage across a full squad.
                 shot.damage *= 1.05;
                 shot.armor_piercing = true;
                 if !is_w1 {
@@ -4878,7 +4880,7 @@ impl SimWorld {
                     shot.element,
                     shot.weapon_id,
                     shot.bounces,
-                    shot.damage * 0.5,
+                    shot.damage * BOOST_REFRACTION_CHILD_DAMAGE_RATIO,
                 )
             };
             let speed = self.projectiles.velocity[index].length();
@@ -7725,7 +7727,7 @@ mod tests {
             start: Vec2::new(225.0, 300.0),
             end: Vec2::new(225.0, 300.0),
             radius: 100.0,
-            duration_ticks: 240,
+            duration_ticks: 150,
             magnitude_permille: 150,
             element: Some(Element::Cryo),
         });
@@ -7774,7 +7776,7 @@ mod tests {
             start: Vec2::new(225.0, 300.0),
             end: Vec2::new(225.0, 300.0),
             radius: 100.0,
-            duration_ticks: 240,
+            duration_ticks: 150,
             magnitude_permille: 150,
             element: Some(Element::Cryo),
         });
@@ -7821,7 +7823,7 @@ mod tests {
             start: Vec2::new(225.0, 300.0),
             end: Vec2::new(225.0, 300.0),
             radius: 100.0,
-            duration_ticks: 240,
+            duration_ticks: 150,
             magnitude_permille: 150,
             element: Some(Element::Cryo),
         });
@@ -8251,9 +8253,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(children.len(), 2);
         assert!(
-            children
-                .iter()
-                .all(|damage| (*damage - 6.5625).abs() < 0.001),
+            children.iter().all(|damage| (*damage - 5.25).abs() < 0.001),
             "unexpected refracted child damage: {children:?}"
         );
         assert!(world.projectiles.slots.indices().iter().all(|slot| {

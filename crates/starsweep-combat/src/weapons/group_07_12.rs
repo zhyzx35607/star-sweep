@@ -29,17 +29,15 @@ pub(super) fn emit(
             // Keep the corridor broad and constant so upgrading the strength
             // does not make a firing lane appear or disappear at a threshold.
             let gate_radius = 22.0;
-            // Boost Line amplifies a whole squad, so applying its full direct
-            // damage-rate multiplier to every allied shot over-scales the
-            // support weapon. Keep its positive rate progression orthogonal
-            // to power and gentler per grade; the authored dual-gate split
-            // still gives the evolution a clear team-wide payoff. The W1 prism
-            // fusion retains its authored full-strength reset gate.
+            // The two-gate evolution already refractions a crossing shot into
+            // three contacts. Keep the ordinary squad-wide damage multiplier
+            // neutral so this team utility does not outpace direct weapons;
+            // rate still improves through cooldown and the weapon's own pulse.
+            // The W1 prism fusion retains its authored full-strength reset gate.
             let gate_strength = if frame.fusion == Some(FusionId::EternalPrismArray) {
                 1_520
             } else {
-                let rate = u32::from(frame.rate_level.clamp(1, WEAPON_RATE_MAX) - 1);
-                (1_000 + (rate * 125 + 5) / 10) as u16
+                1_000
             };
             for gate in 0..if frame.evolution_unlocked { 2 } else { 1 } {
                 let offset = if frame.evolution_unlocked && gate == 0 {
@@ -235,10 +233,19 @@ pub(super) fn emit(
             } else {
                 spec.radius.min(180.0)
             };
-            let duration_ticks = if frame.evolution_unlocked { 240 } else { 180 };
+            // Avoid overlapping evolved capture windows at the level-cap
+            // cooldown (about 209 ticks). Overlap echoed the same allied fire
+            // from multiple active domes and inflated this control weapon's
+            // squad contribution. Its upgrade still gains area, slow strength,
+            // and the authored 35% expiry shatter.
+            let duration_ticks = if frame.evolution_unlocked {
+                weapon_cooldown_ticks(spec.cooldown_ticks, frame).min(150)
+            } else {
+                180
+            };
             // The evolved field's 150-permille magnitude is a runtime contract:
             // SimWorld accumulates damage dealt under this dome and releases it
-            // as a shatter burst when the 240-tick field expires.
+            // as a shatter burst when its bounded capture window expires.
             // The dome also deals a low, steady cryo pulse so this control
             // weapon contributes real combat damage while its slow is active.
             let _ = out.push(WeaponEvent::Area {
@@ -600,18 +607,15 @@ mod tests {
     }
 
     #[test]
-    fn boost_line_rate_improves_strength_without_changing_which_shots_cross() {
-        let mut previous_strength = 0;
+    fn boost_line_rate_improves_cadence_without_amplifying_the_squad_damage_budget() {
+        let mut previous_cooldown = u16::MAX;
         for rate_level in 1..=36 {
-            let output = tick_weapon(
-                &mut WeaponState::default(),
-                WeaponFrame {
-                    weapon: WeaponId::W07BoostLine,
-                    rate_level,
-                    ..WeaponFrame::default()
-                },
-            )
-            .unwrap();
+            let frame = WeaponFrame {
+                weapon: WeaponId::W07BoostLine,
+                rate_level,
+                ..WeaponFrame::default()
+            };
+            let output = tick_weapon(&mut WeaponState::default(), frame).unwrap();
             let (radius, strength) = output
                 .iter()
                 .find_map(|event| match event {
@@ -624,16 +628,16 @@ mod tests {
                     _ => None,
                 })
                 .expect("boost activation emits a crossing corridor");
+            let cooldown =
+                weapon_cooldown_ticks(weapon_spec(WeaponId::W07BoostLine).cooldown_ticks, frame);
             assert!((radius - 22.0).abs() < f32::EPSILON);
-            assert!(strength >= previous_strength);
+            assert_eq!(strength, 1_000);
             assert!(strength <= 4_000);
-            if rate_level == 1 {
-                assert_eq!(strength, 1_000);
-            }
+            assert!(cooldown <= previous_cooldown);
             if rate_level == 36 {
-                assert_eq!(strength, 1_438);
+                assert!(cooldown < weapon_spec(WeaponId::W07BoostLine).cooldown_ticks);
             }
-            previous_strength = strength;
+            previous_cooldown = cooldown;
         }
 
         let high_power = tick_weapon(
@@ -657,7 +661,7 @@ mod tests {
                 _ => None,
             })
             .expect("high power still emits the rate-scaled support gate");
-        assert_eq!(high_power_strength, 1_438);
+        assert_eq!(high_power_strength, 1_000);
     }
 
     #[test]
@@ -836,7 +840,7 @@ mod tests {
                 start,
                 end,
                 radius: 180.0,
-                duration_ticks: 240,
+                duration_ticks: 150,
                 magnitude_permille: 150,
                 ..
             } if field_owner == owner && start == center && end == center
@@ -853,10 +857,39 @@ mod tests {
             WeaponEvent::Area {
                 kind: AreaKind::TimeDome,
                 damage,
-                duration_ticks: 240,
+                duration_ticks: 150,
                 ..
             } if damage > 0.0
         )));
+    }
+
+    #[test]
+    fn evolved_time_dome_capture_window_never_overlaps_its_next_cast() {
+        for rate_level in 1..=36 {
+            for overdrive in [false, true] {
+                let frame = WeaponFrame {
+                    weapon: WeaponId::W10TimeField,
+                    rate_level,
+                    overdrive,
+                    evolution_unlocked: true,
+                    ..WeaponFrame::default()
+                };
+                let mut state = WeaponState::default();
+                let output = tick_weapon(&mut state, frame).unwrap();
+                let duration = output.iter().find_map(|event| match event {
+                    WeaponEvent::Field {
+                        weapon: WeaponId::W10TimeField,
+                        kind: FieldKind::TimeSlow,
+                        duration_ticks,
+                        ..
+                    } => Some(duration_ticks),
+                    _ => None,
+                });
+
+                assert!(duration.is_some_and(|duration| duration <= state.cooldown_ticks));
+                assert!(duration.is_some_and(|duration| duration <= 150));
+            }
+        }
     }
 
     #[test]

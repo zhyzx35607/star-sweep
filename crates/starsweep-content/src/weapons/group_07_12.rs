@@ -37,7 +37,9 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: TH,
         role: R::Area,
         action: A::SawOrbit,
-        base_damage: 72.0,
+        // The fixed shared-encounter audit showed the evolved saw below the
+        // rest of the band; raise its per-cut payload while preserving cadence.
+        base_damage: 112.0,
         cooldown_ticks: 42,
         range: 128.0,
         radius: 48.0,
@@ -61,7 +63,9 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: CO,
         role: R::Area,
         action: A::AcidPool,
-        base_damage: 18.5,
+        // Lift the long-cooldown mortar into the shared-encounter DPS band;
+        // its persistent area and corrosion hooks stay unchanged.
+        base_damage: 22.5,
         cooldown_ticks: 120,
         range: 420.0,
         radius: 68.0,
@@ -98,7 +102,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             damage_permille: 1_200,
             radius_permille: 1_250,
             bonus_targets: 0,
-            description: "Hostile orbs inside slow by eighty-five percent; the evolved field echoes thirty-five percent of captured damage as a cryo shatter.",
+            description: "Hostile orbs inside slow by eighty-five percent; the evolved 150-tick field echoes thirty-five percent of captured damage as a cryo shatter.",
         },
     },
     WeaponSpec {
@@ -109,7 +113,9 @@ pub const SPECS: [WeaponSpec; 6] = [
         element_mask: TH,
         role: R::Precision,
         action: A::InfernoTower,
-        base_damage: 33.0,
+        // The one-target tower was under the matched squad band; this modest
+        // beam increase preserves its precise multi-target identity.
+        base_damage: 39.0,
         cooldown_ticks: 60,
         range: 690.0,
         radius: 18.0,
@@ -186,12 +192,14 @@ mod tests {
     #[test]
     fn saw_and_acid_profiles_keep_the_measured_shared_encounter_budget() {
         assert_eq!(SPECS[1].action, WeaponAction::SawOrbit);
-        assert_eq!(SPECS[1].base_damage, 72.0);
+        assert_eq!(SPECS[1].base_damage, 112.0);
         assert_eq!(SPECS[1].targets, 8);
         assert_eq!(SPECS[2].action, WeaponAction::AcidPool);
-        assert_eq!(SPECS[2].base_damage, 18.5);
+        assert_eq!(SPECS[2].base_damage, 22.5);
         assert_eq!(SPECS[2].targets, 8);
         assert_eq!(SPECS[3].base_damage, 156.0);
+        assert!(SPECS[3].evolution.description.contains("150-tick"));
+        assert_eq!(SPECS[4].base_damage, 39.0);
         assert_eq!(SPECS[5].base_damage, 296.0);
     }
 }

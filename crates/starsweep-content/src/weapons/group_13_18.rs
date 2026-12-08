@@ -23,7 +23,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             kind: E::SkyHiveStorm,
             name_en: "Sky Hive Storm",
             name_zh: "天幕蜂巢风暴",
-            damage_permille: 1_250,
+            damage_permille: 1_650,
             radius_permille: 1_350,
             bonus_targets: 16,
             description: "Scales from eight to twenty-four micro-missiles; marked hits pass a bounded chain arc to nearby targets.",
@@ -47,7 +47,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             kind: E::SupernovaWhiteHole,
             name_en: "Supernova White Hole",
             name_zh: "超新星白洞坍缩",
-            damage_permille: 1_500,
+            damage_permille: 2_100,
             radius_permille: 1_250,
             bonus_targets: 8,
             description: "Captures nearby hostile orbs into a bounded field then returns their stored energy in a white-hole pulse.",
@@ -71,7 +71,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             kind: E::SeraphicDomain,
             name_en: "Seraphic Domain",
             name_zh: "炽天使神域",
-            damage_permille: 1_300,
+            damage_permille: 1_700,
             radius_permille: 1_300,
             bonus_targets: 0,
             description: "Pulses clear nearby orbs and damage foes; a stored ward charge blocks one hit without spending ship health.",
@@ -95,7 +95,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             kind: E::TeslaStormNet,
             name_en: "Tesla Storm Net",
             name_zh: "雷暴特斯拉网",
-            damage_permille: 1_350,
+            damage_permille: 1_800,
             radius_permille: 1_200,
             bonus_targets: 4,
             description: "Chains across eight targets; evolved marks connect a bounded Tesla net that periodically shocks crossings.",
@@ -119,7 +119,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             kind: E::CelestialIaijutsu,
             name_en: "Celestial Iaijutsu",
             name_zh: "星穹居合斩",
-            damage_permille: 1_550,
+            damage_permille: 2_700,
             radius_permille: 1_800,
             bonus_targets: 0,
             description: "Charge for at most 0.18s while sliding, then release a full-lane arc with a capped twenty-percent execute.",
@@ -143,7 +143,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             kind: E::ThermonuclearJudgement,
             name_en: "Thermonuclear Judgement",
             name_zh: "热核聚变天罚",
-            damage_permille: 1_800,
+            damage_permille: 2_650,
             radius_permille: 1_000,
             bonus_targets: 0,
             description: "Squad-wide unique strike emits a laser mark, three capped shock rings and a persistent radiation field; execute never exceeds 65%.",
@@ -182,5 +182,16 @@ mod tests {
             .evolution
             .description
             .contains("without spending ship health"));
+    }
+
+    #[test]
+    fn late_evolution_damage_profiles_cover_the_fixed_squad_contribution_floor() {
+        assert_eq!(
+            SPECS.map(|weapon| weapon.evolution.damage_permille),
+            [1_650, 2_100, 1_700, 1_800, 2_700, 2_650]
+        );
+        assert!(SPECS
+            .iter()
+            .all(|weapon| weapon.evolution.damage_permille <= 4_000));
     }
 }
