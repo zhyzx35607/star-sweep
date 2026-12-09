@@ -104,7 +104,7 @@ describe('cockpit render telemetry', () => {
   })
 
   it('bounds every bridge instance count before frame construction', () => {
-    const data = new Float32Array(46_850)
+    const data = new Float32Array(46_852)
     const metadata = 5_244
     data[2] = 12
     data[3] = 700
@@ -138,11 +138,14 @@ describe('cockpit render telemetry', () => {
   })
 
   it('decodes live player, campaign, score, overdrive, and Boss state', () => {
-    const data = new Float32Array(46_850)
+    const data = new Float32Array(46_852)
     const metadata = 5_244
-    const boss = 45_194
+    const boss = 45_196
     data[2] = 4
+    data[3] = 2
     data[metadata + 1] = 65
+    data[metadata + 14] = 3
+    data[metadata + 15] = 9
     data[metadata + 3] = 1
     data[metadata + 8] = 0.75
     data[metadata + 9] = 123_456
@@ -155,7 +158,10 @@ describe('cockpit render telemetry', () => {
 
     const telemetry = inspectCockpitTelemetry(data)
     expect(telemetry).toMatchObject({
-      wave: 65,
+      level: 65,
+      wave: 3,
+      remaining: 2,
+      plannedRemaining: 9,
       score: 123_456,
       ships: 4,
       overdrive: 0.75,
@@ -171,7 +177,10 @@ describe('cockpit render telemetry', () => {
     expect(inspectCockpitTelemetry(null)).toEqual({
       hitPoints: 0,
       shield: 0,
+      level: 1,
       wave: 1,
+      remaining: 0,
+      plannedRemaining: 0,
       score: 0,
       ships: 1,
       overdrive: 0,
@@ -180,9 +189,9 @@ describe('cockpit render telemetry', () => {
   })
 
   it('extracts real hit damage by source ship and ignores unrelated or unattributed effects', () => {
-    const data = new Float32Array(46_850)
+    const data = new Float32Array(46_852)
     const metadata = 5_244
-    const fxStart = 45_570
+    const fxStart = 45_572
     data[metadata + 6] = 4
     data.set([1, 30, 40, 12.5, 2], fxStart)
     data.set([2, 30, 40, 8, 2], fxStart + 5)

@@ -170,7 +170,10 @@ fn runtime_regular_spawn_reports_consume_the_authored_l1_species_budget_exactly(
     }
     assert_eq!(actual, expected);
     assert_eq!(director.remaining_planned_enemies(), 0);
-    assert_eq!(observed_budget_waves, [true; crate::director::CAMPAIGN_WAVE_COUNT]);
+    assert_eq!(
+        observed_budget_waves,
+        [true; crate::director::CAMPAIGN_WAVE_COUNT]
+    );
 }
 
 #[test]

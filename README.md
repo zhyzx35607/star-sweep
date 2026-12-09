@@ -16,9 +16,31 @@ starsweep-combat ─ starsweep-director ─ starsweep-boss
 starsweep-roguelike ─ starsweep-economy ─ starsweep-ai
                          │
 starsweep-core ─ starsweep-replay ─ starsweep-wasm ─ WebGL2 客户端
+starsweep-sim-cli ─ 原生战役 / 武器 / 经济仿真与性能基准
 ```
 
 原生模拟以固定 60 Hz 运行，包含 21 种病毒、20 位各具三阶段机制的 Boss、18 把副武器及进化、12 种融合、六大星区、确定性录像、小队战术与肉鸽构筑。浏览器从同一模拟读取紧凑线性内存快照。
+
+### Rust Crate 职责
+
+游戏运行时由以下 12 个 Crate 组成；另有一个仅用于开发与 CI 验证的原生 CLI 工具：
+
+| Crate | 职责 |
+| --- | --- |
+| `starsweep-math` | 确定性向量、几何与随机数基础。 |
+| `starsweep-grid` | 实体空间索引与邻域查询。 |
+| `starsweep-content` | 病毒、武器、遗物与关卡等静态内容定义。 |
+| `starsweep-combat` | 主副武器、伤害、元素反应、擦弹与连击规则。 |
+| `starsweep-director` | 战役波次、刷怪预算与敌人编队调度。 |
+| `starsweep-boss` | Boss 阶段、攻击剧本、危险区与部位机制。 |
+| `starsweep-roguelike` | 遗物和局内强化选择及其效果。 |
+| `starsweep-economy` | 货币、升级价格、解锁和声望经济。 |
+| `starsweep-ai` | 僚机战术决策、目标分配与协同规避。 |
+| `starsweep-replay` | 确定性输入录像、状态哈希与联机协议数据。 |
+| `starsweep-core` | 固定步长 ECS 仿真、实体状态与统一游戏循环。 |
+| `starsweep-wasm` | 将模拟接口和紧凑渲染快照导出给浏览器。 |
+
+`starsweep-sim-cli` 是第 13 个 workspace crate，但不属于浏览器运行时；它在原生环境并行运行战役、武器与经济仿真，并提供性能基准。
 
 ## 副武器目录
 

@@ -31,7 +31,7 @@ describe('Hangar configuration', () => {
   it('normalizes a complete multi-ship sortie and keeps each slot bounded', () => {
     const config = validateHangarConfig({
       mode: 'campaign',
-      level: 300,
+      level: 180,
       seed: 123,
       squadSize: 3,
       ships: [
@@ -50,7 +50,19 @@ describe('Hangar configuration', () => {
     expect(() => validateHangarConfig({
       mode: 'campaign', level: 1, seed: 1, squadSize: 1,
       ships: [{ primaryWeapon: 0, supportWeapon: 0 }],
-    })).toThrow(/different/)
+    })).toThrow(/主武器和协战武器不能相同/)
+  })
+
+  it('explains weapon and support-slot unlock requirements in Chinese', () => {
+    expect(() => validateHangarConfig({
+      mode: 'campaign', level: 1, seed: 1, squadSize: 1,
+      ships: [{ primaryWeapon: 2 }],
+    })).toThrow('战机 1的主武器「轨道激光」尚未解锁：需达到第 10 关，当前为第 1 关。')
+
+    expect(() => validateHangarConfig({
+      mode: 'campaign', level: 10, seed: 1, squadSize: 1,
+      ships: [{ primaryWeapon: 0, supportWeapon: 1 }],
+    })).toThrow('战机 1的协战武器「日冕火焰」尚未解锁：第 30 关开放协战位；当前为第 10 关。')
   })
 
   it('defaults squad members to a varied personality rotation', () => {
@@ -66,17 +78,17 @@ describe('Hangar configuration', () => {
     expect(() => validateHangarConfig({
       ...base,
       ships: [{ primaryWeapon: 0, evolved: ['false', false] }],
-    })).toThrow(/two boolean values/)
+    })).toThrow(/进化标记必须包含两个布尔值/)
     expect(() => validateHangarConfig({
       ...base,
       ships: [{ primaryWeapon: 0, personality: 'invincible' }],
-    })).toThrow(/unsupported squad personality/)
+    })).toThrow(/战术人格不受支持/)
   })
 
   it('keeps all built-in squad presets valid and preserves the W01 ricochet loadouts', () => {
     for (const preset of HANGAR_SQUAD_PRESETS) {
       const config = validateHangarConfig({
-        mode: 'campaign', level: 1, seed: 1,
+        mode: 'campaign', level: 180, seed: 1,
         squadSize: preset.ships.length,
         ships: preset.ships,
       })
@@ -106,7 +118,7 @@ describe('Hangar configuration', () => {
 
   it('projects wing weapon hit damage and DPS through the authored rate cadence formula', () => {
     const pilot = validateHangarConfig({
-      mode: 'campaign', level: 1, seed: 1, squadSize: 1,
+      mode: 'campaign', level: 30, seed: 1, squadSize: 1,
       ships: [{ primaryWeapon: 0, supportWeapon: 1 }],
     }).ships[0]!
     const levels = { mainPower: 1, mainRate: 8, wingPower: 1, wingRate: 1 }
@@ -125,7 +137,7 @@ describe('Hangar configuration', () => {
 
   it('lists every evolution and fusion, highlighting the active main-ship build', () => {
     const pilot = validateHangarConfig({
-      mode: 'campaign', level: 1, seed: 1, squadSize: 1,
+      mode: 'campaign', level: 160, seed: 1, squadSize: 1,
       ships: [{ primaryWeapon: 0, supportWeapon: 15, evolved: [true, true], fusionId: 0 }],
     }).ships[0]!
     const map = hangarWeaponBuildMap(pilot)
@@ -170,7 +182,8 @@ describe('Replay Theatre codes', () => {
     const bytes = new Uint8Array(frameStart + 8 + 1 + 10 * 2 + 1)
     bytes.set([0x53, 0x53, 0x52, 0x50, 3, 1, 0, 0])
     const view = new DataView(bytes.buffer)
-    view.setUint16(8, 5, true)
+    // The recorded loadout includes weapons 15 and 16, which unlock at level 160 and 170.
+    view.setUint16(8, 180, true)
     view.setBigUint64(10, 1234n, true)
     view.setUint32(18, 1, true)
     bytes[22] = 2
@@ -189,6 +202,7 @@ describe('Replay Theatre codes', () => {
     const metadata = parseReplayMetadata(btoa(String.fromCharCode(...bytes)))
     expect(metadata).toMatchObject({
       replayVersion: 3,
+      level: 180,
       squadSize: 2,
       humanMask: 1,
       configuredMask: 3,

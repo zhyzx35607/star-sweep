@@ -64,7 +64,7 @@ function makeCanvasContext(): CanvasRenderingContext2D {
 }
 
 describe('WebGL bloom brightness bounds', () => {
-  it('uses bounded source-over sprites, capped bloom, and ACES composite tone mapping', () => {
+  it('keeps dense projectile stacks dimmed and bloom within readable exposure bounds', () => {
     const parent: FakeCanvasParent = { style: {}, append: () => undefined }
     const webgl = makeWebGlContext()
     const canvasContext = makeCanvasContext()
@@ -80,14 +80,17 @@ describe('WebGL bloom brightness bounds', () => {
     const bloomShader = webgl.shaderSources.find(source => source.includes('uExtract > 0.5'))
     const compositeShader = webgl.shaderSources.find(source => source.includes('toneMapAces'))
     expect(sceneShader).toContain('0.82 / max(peak, 0.0001)')
-    expect(bloomShader).toContain('min(max(center - vec3(0.42), vec3(0.0)), vec3(0.72))')
-    expect(bloomShader).toContain('texture(uHigh, uv).rgb * 0.28')
-    expect(bloomShader).toContain('color = min(color, vec3(0.85))')
-    expect(compositeShader).toContain('clamp(value * 1.1, vec3(0.0), vec3(8.0))')
-    expect(compositeShader).toContain('float bloomWeight = 0.14 + vignette * 0.08')
+    expect(sceneShader).toContain('if (kind == 5) glow *= 0.68')
+    expect(bloomShader).toContain('min(max(center - vec3(0.48), vec3(0.0)), vec3(0.54))')
+    expect(bloomShader).toContain('texture(uHigh, uv).rgb * 0.20')
+    expect(bloomShader).toContain('color = min(color, vec3(0.62))')
+    expect(compositeShader).toContain('clamp(value * 0.94, vec3(0.0), vec3(2.0))')
+    expect(compositeShader).toContain('clamp(mapped, vec3(0.0), vec3(0.90))')
+    expect(compositeShader).toContain('float bloomWeight = 0.055 + vignette * 0.025')
+    expect(compositeShader).toContain('min(texture(uBloom, cameraUv + offset).rgb, vec3(0.48))')
     expect(compositeShader).toContain('toneMapAces((scene + bloom * bloomWeight)')
 
-    renderer.draw(new Float32Array(46_850))
+    renderer.draw(new Float32Array(46_852))
 
     expect(webgl.blendFunctions).toContainEqual([webgl.context.SRC_ALPHA, webgl.context.ONE_MINUS_SRC_ALPHA])
     expect(webgl.blendFunctions).not.toContainEqual([webgl.context.SRC_ALPHA, webgl.context.ONE])

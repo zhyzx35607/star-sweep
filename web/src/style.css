@@ -2280,3 +2280,194 @@ body {
     font-size: 11.5px;
   }
 }
+
+/* Compact player-first navigation and readable combat HUD. */
+.cockpit-tabs {
+  position: relative;
+  z-index: 12;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content;
+  align-items: stretch;
+}
+
+.cockpit-tab.is-primary-tab {
+  color: #c3d4e9;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.cockpit-tools-menu {
+  position: relative;
+  min-width: 0;
+}
+
+.cockpit-tools-menu > summary {
+  min-width: 96px;
+  padding: 0 12px;
+  list-style: none;
+  white-space: nowrap;
+}
+
+.cockpit-tools-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cockpit-tools-menu > summary::after {
+  margin-left: 8px;
+  color: var(--cyan);
+  content: "⌄";
+}
+
+.cockpit-tools-menu[open] > summary::after {
+  content: "⌃";
+}
+
+.cockpit-tools-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  display: grid;
+  width: min(240px, calc(100vw - 20px));
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid rgba(103, 242, 221, 0.34);
+  border-radius: 8px;
+  background: rgba(6, 13, 29, 0.98);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.58);
+}
+
+.cockpit-tools-list .cockpit-tab {
+  justify-content: flex-start;
+  min-height: 42px;
+  padding: 0 12px;
+  border-color: transparent;
+  border-radius: 5px;
+  font-size: 13px;
+  opacity: 1;
+}
+
+.cockpit-tools-list .cockpit-tab:hover,
+.cockpit-tools-list .cockpit-tab:has(input:checked) {
+  border-color: rgba(103, 242, 221, 0.3);
+  background: rgba(26, 58, 78, 0.76);
+}
+
+@media (min-width: 761px) {
+  .audio-controls[open] {
+    grid-column: 1 / -1;
+  }
+
+  .audio-controls[open] .audio-mixer {
+    position: static;
+    width: 100%;
+    min-width: 0;
+    padding: 9px;
+    border-color: rgba(134, 166, 214, 0.2);
+    background: rgba(5, 11, 25, 0.9);
+    box-shadow: none;
+  }
+}
+
+.arcade-hud {
+  right: 12px;
+  left: auto;
+  width: min(720px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
+}
+
+.telemetry-row {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px 12px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.telemetry-row > span {
+  white-space: nowrap;
+}
+
+.boss-hud-label {
+  align-items: center;
+  min-height: 28px;
+  font-size: 10px;
+}
+
+@media (max-width: 760px) {
+  .layout.cockpit {
+    grid-template-rows: 42px 50px minmax(0, 1fr);
+  }
+
+  .cockpit-tabs {
+    gap: 3px;
+  }
+
+  .cockpit-tab.is-primary-tab {
+    min-height: 42px;
+    font-size: 13px;
+  }
+
+  .cockpit-tools-menu > summary {
+    min-width: 90px;
+    min-height: 42px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .cockpit-tools-list {
+    width: min(220px, calc(100vw - 16px));
+  }
+
+  .arcade-hud {
+    top: 54px;
+    right: 8px;
+    left: auto;
+    width: calc(100% - 16px);
+    max-width: calc(100% - 16px);
+    gap: 5px;
+  }
+
+  .telemetry-row {
+    gap: 5px 9px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    font-size: 10px;
+    line-height: 1.5;
+    background: rgba(5, 10, 25, 0.88);
+  }
+
+  .boss-hud-label {
+    gap: 7px;
+    padding: 4px 7px;
+    font-size: 10px;
+  }
+
+  .boss-health-track {
+    width: 56px;
+  }
+
+  .boss-stagger-track {
+    width: 38px;
+  }
+}
+
+@media (max-width: 400px) {
+  .cockpit-tab.is-primary-tab {
+    font-size: 12px;
+  }
+
+  .cockpit-tools-menu > summary {
+    min-width: 82px;
+    padding: 0 6px;
+    font-size: 10px;
+  }
+
+  .telemetry-row {
+    gap: 4px 7px;
+    padding: 5px 6px;
+    font-size: 10px;
+  }
+}

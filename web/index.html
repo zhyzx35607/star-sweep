@@ -25,24 +25,29 @@
       <nav class="cockpit-tabs" aria-label="游戏模块">
         <label class="cockpit-tab is-primary-tab">
           <input id="tab-sortie" type="radio" name="cockpit-view" aria-controls="sortieView" checked />
-          <span>出击作战</span>
+          <span>开始玩</span>
         </label>
         <label class="cockpit-tab is-primary-tab">
           <input id="tab-hangar" type="radio" name="cockpit-view" aria-controls="hangar" />
-          <span>机库整备</span>
+          <span>机库升级</span>
         </label>
-        <label class="cockpit-tab is-secondary-tab">
-          <input id="tab-encyclopedia" type="radio" name="cockpit-view" aria-controls="encyclopediaPanel" />
-          <span>病毒图鉴</span>
-        </label>
-        <label class="cockpit-tab is-secondary-tab">
-          <input id="tab-replay" type="radio" name="cockpit-view" aria-controls="replayTheatre" />
-          <span>回放剧场</span>
-        </label>
-        <label class="cockpit-tab is-secondary-tab">
-          <input id="tab-laboratory" type="radio" name="cockpit-view" aria-controls="balanceStudio" />
-          <span>平衡实验室</span>
-        </label>
+        <details class="cockpit-tools-menu">
+          <summary class="cockpit-tab is-secondary-tab">更多工具</summary>
+          <div class="cockpit-tools-list" aria-label="更多游戏工具">
+            <label class="cockpit-tab is-secondary-tab">
+              <input id="tab-encyclopedia" type="radio" name="cockpit-view" aria-controls="encyclopediaPanel" />
+              <span>病毒图鉴</span>
+            </label>
+            <label class="cockpit-tab is-secondary-tab">
+              <input id="tab-replay" type="radio" name="cockpit-view" aria-controls="replayTheatre" />
+              <span>回放剧场</span>
+            </label>
+            <label class="cockpit-tab is-secondary-tab">
+              <input id="tab-laboratory" type="radio" name="cockpit-view" aria-controls="balanceStudio" />
+              <span>平衡实验室</span>
+            </label>
+          </div>
+        </details>
       </nav>
 
       <div class="view-stack">
@@ -76,18 +81,21 @@
                 <li><b>③ 空格开暴走</b><span>充能满按 <kbd>Space</kbd> 释放清屏大招</span></li>
               </ol>
             </section>
-            <section class="squad-console" aria-label="小队配置与指令">
-              <div class="squad-config"><label for="squadSize">小队规模</label><select id="squadSize" aria-label="小队规模"><option value="1">1 艘 · 单舰</option><option value="2">2 艘</option><option value="3">3 艘</option><option value="4" selected>4 艘</option><option value="5">5 艘</option><option value="6">6 艘</option><option value="7">7 艘</option><option value="8">8 艘</option><option value="9">9 艘</option><option value="10">10 艘</option></select></div>
-              <label class="wireframe-toggle"><input id="tacticalOverlay" type="checkbox" />AI 战术线框</label>
-              <div class="command-heading"><span>战术指令</span><span>Q · E · R · F · G</span></div>
-              <div class="command-wheel" role="group" aria-label="小队战术指令">
-                <button class="command-button" type="button" data-squad-command="1" data-command-label="FOCUS FIRE" aria-pressed="false"><kbd>Q</kbd><span>集火</span></button>
-                <button class="command-button" type="button" data-squad-command="2" data-command-label="SPREAD" aria-pressed="false"><kbd>E</kbd><span>散开</span></button>
-                <button class="command-button" type="button" data-squad-command="3" data-command-label="ESCORT" aria-pressed="false"><kbd>R</kbd><span>护航</span></button>
-                <button class="command-button" type="button" data-squad-command="0" data-command-label="FREE HUNT" aria-pressed="true"><kbd>F</kbd><span>自由猎杀</span></button>
-                <button class="command-button" type="button" data-squad-command="4" data-command-label="ALL-OUT" aria-pressed="false"><kbd>G</kbd><span>全力进攻</span></button>
+            <details class="squad-console" aria-label="进阶小队设置">
+              <summary>进阶：小队与战术</summary>
+              <div class="squad-advanced-body">
+                <div class="squad-config"><label for="squadSize">小队规模</label><select id="squadSize" aria-label="小队规模"><option value="1" selected>1 艘 · 单舰</option><option value="2">2 艘</option><option value="3">3 艘</option><option value="4">4 艘</option><option value="5">5 艘</option><option value="6">6 艘</option><option value="7">7 艘</option><option value="8">8 艘</option><option value="9">9 艘</option><option value="10">10 艘</option></select></div>
+                <label class="wireframe-toggle"><input id="tacticalOverlay" type="checkbox" />AI 战术线框</label>
+                <div class="command-heading"><span>战术指令</span><span>Q · E · R · F · G</span></div>
+                <div class="command-wheel" role="group" aria-label="小队战术指令">
+                  <button class="command-button" type="button" data-squad-command="1" data-command-label="FOCUS FIRE" aria-pressed="false"><kbd>Q</kbd><span>集火</span></button>
+                  <button class="command-button" type="button" data-squad-command="2" data-command-label="SPREAD" aria-pressed="false"><kbd>E</kbd><span>散开</span></button>
+                  <button class="command-button" type="button" data-squad-command="3" data-command-label="ESCORT" aria-pressed="false"><kbd>R</kbd><span>护航</span></button>
+                  <button class="command-button" type="button" data-squad-command="0" data-command-label="FREE HUNT" aria-pressed="true"><kbd>F</kbd><span>自由猎杀</span></button>
+                  <button class="command-button" type="button" data-squad-command="4" data-command-label="ALL-OUT" aria-pressed="false"><kbd>G</kbd><span>全力进攻</span></button>
+                </div>
+                <p class="squad-readout" id="squadReadout" aria-live="polite">1 艘战机 · 自由猎杀</p>
               </div>
-              <p class="squad-readout" id="squadReadout" aria-live="polite">4 艘战机 · 3 架僚机 · 自由猎杀</p>
             </section>
             <details id="aiCommanderPanel" class="ai-commander-panel" hidden>
               <summary><span>AI COMMANDER</span><strong>舰队观战</strong><b id="aiCommanderSpeedLabel">1×</b></summary>
@@ -109,7 +117,19 @@
           <div class="viewport">
             <div class="viewport-head"><span>作战区域</span><label for="graphicsQuality">画质 <select id="graphicsQuality" aria-label="画质"><option value="high" selected>高</option><option value="medium">中</option><option value="low">低</option></select></label></div>
             <div class="arcade-hud" aria-label="战斗状态">
-              <div class="telemetry-row"><span>HP <b id="hudHp">100%</b></span><span>护盾 <b id="hudShield">0%</b></span><span>波次 <b id="hudWave">01</b></span><span>分数 <b id="hudScore">0</b></span><span>编队 <b id="hudShips">1</b></span></div>
+              <div class="telemetry-row">
+                <span data-stat="level">关卡 <b id="hudLevel">01</b></span>
+                <span data-stat="wave">波次 <b id="hudWave">01</b></span>
+                <span data-stat="remaining">场上敌人 <b id="hudRemaining">0</b></span>
+                <span data-stat="planned">待出场 <b id="hudPlannedRemaining">0</b></span>
+                <span data-stat="hp">HP <b id="hudHp">100%</b></span>
+                <span data-stat="shield">护盾 <b id="hudShield">0%</b></span>
+                <span data-stat="credits">金币 <b id="hudCredits">0</b></span>
+                <span data-stat="weapons">主 / 副武器 <b id="hudWeapons">—</b></span>
+                <span data-stat="ships">舰队 <b id="hudShips">1</b></span>
+                <span data-stat="combo">连击 <b id="hudCombo">0</b></span>
+                <span data-stat="score">分数 <b id="hudScore">0</b></span>
+              </div>
               <div class="boss-hud-label" id="bossHud" hidden><span>BOSS</span><span id="bossHudPhase">核心状态</span><i class="boss-health-track"><b id="bossHudHealth"></b></i><span>失衡</span><i class="boss-stagger-track"><b id="bossHudStagger"></b></i></div>
               <div class="overdrive-hud"><span>暴走充能</span><i><b id="hudOverdrive"></b></i><span id="hudOverdriveValue">0%</span></div>
               <p class="readout" id="score">等待出击</p>
@@ -140,8 +160,8 @@
                   <div class="welcome-tip"><strong>🎁 三选一进化</strong><span>打完进机库升级</span></div>
                 </div>
                 <div class="welcome-mode-switch" role="group" aria-label="快速选择上手编队">
-                  <button id="welcomeSoloBtn" type="button" class="welcome-mode-pill" data-welcome-squad="1" aria-pressed="false">单舰上手（新手推荐）</button>
-                  <button id="welcomeSquadBtn" type="button" class="welcome-mode-pill" data-welcome-squad="4" aria-pressed="true">4 艘编队（爽快弹幕）</button>
+                  <button id="welcomeSoloBtn" type="button" class="welcome-mode-pill" data-welcome-squad="1" aria-pressed="true">单舰上手（新手推荐）</button>
+                  <button id="welcomeSquadBtn" type="button" class="welcome-mode-pill" data-welcome-squad="4" aria-pressed="false">4 艘编队（爽快弹幕）</button>
                 </div>
                 <div class="welcome-cta-row">
                   <button id="heroPlayNow" type="button" class="welcome-play-btn">▶ 立即开玩</button>

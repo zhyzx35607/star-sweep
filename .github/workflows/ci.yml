@@ -58,7 +58,7 @@ jobs:
 
   deploy:
     if: github.ref == 'refs/heads/main'
-    needs: build-and-pages
+    needs: [build-and-pages, rust-sim-and-quality]
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -72,7 +72,6 @@ jobs:
 
   rust-sim-and-quality:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -9,7 +9,7 @@ const AI_SHIP_FLOATS = 12
 const VIRUS_RENDER_START = HEADER_FLOATS + SHIP_FLOATS
 const AI_SHIP_RENDER_START = VIRUS_RENDER_START + MAX_RENDER_VIRUSES * VIRUS_FLOATS
 const META_START = AI_SHIP_RENDER_START + MAX_AI_SHIPS * AI_SHIP_FLOATS
-const META_FLOATS = 14
+const META_FLOATS = 16
 const PROJECTILE_FLOATS = 8
 const MAX_PROJECTILES = 4_096
 const PROJECTILE_RENDER_START = META_START + META_FLOATS
@@ -56,7 +56,10 @@ type Quality = 'high' | 'medium' | 'low'
 export interface CockpitTelemetry {
   hitPoints: number
   shield: number
+  level: number
   wave: number
+  remaining: number
+  plannedRemaining: number
   score: number
   ships: number
   overdrive: number
@@ -300,7 +303,10 @@ export function inspectCockpitTelemetry(data: Float32Array | null): CockpitTelem
     return {
       hitPoints: 0,
       shield: 0,
+      level: 1,
       wave: 1,
+      remaining: 0,
+      plannedRemaining: 0,
       score: 0,
       ships: 1,
       overdrive: 0,
@@ -313,7 +319,10 @@ export function inspectCockpitTelemetry(data: Float32Array | null): CockpitTelem
   return {
     hitPoints: unitInterval(data[META_START + 12]),
     shield: unitInterval(data[META_START + 13]),
-    wave: Math.max(1, Math.floor(data[META_START + 1] ?? 1)),
+    level: Math.max(1, Math.floor(data[META_START + 1] ?? 1)),
+    wave: Math.max(1, Math.floor(data[META_START + 14] ?? 1)),
+    remaining: boundedCount(data[3], MAX_RENDER_VIRUSES),
+    plannedRemaining: boundedCount(data[META_START + 15], Number.MAX_SAFE_INTEGER),
     score: Math.max(0, Math.floor(data[META_START + 9] ?? 0)),
     ships: boundedCount(data[2], MAX_AI_SHIPS + 1),
     overdrive: unitInterval(data[META_START + 8]),
@@ -1694,6 +1703,10 @@ const sceneFragmentShader = `#version 300 es
     vec3 glow = color * (0.75 + halo * 1.35 + core * 1.8) + detail;
     float peak = max(max(glow.r, glow.g), glow.b);
     glow *= min(1.0, 0.82 / max(peak, 0.0001));
+    // Bright projectile cores were the main source of bloom when bounces
+    // stacked in place. Keep their silhouettes saturated, while reserving
+    // enough headroom that the postprocess cannot turn a dense stack white.
+    if (kind == 5) glow *= 0.68;
     outColor = vec4(glow, coverage * alpha);
   }`
 
@@ -1775,16 +1788,16 @@ const blurFragmentShader = `#version 300 es
     vec3 color;
     if (uExtract > 0.5) {
       vec3 center = texture(uSource, uv).rgb;
-      color = min(max(center - vec3(0.42), vec3(0.0)), vec3(0.72));
+      color = min(max(center - vec3(0.48), vec3(0.0)), vec3(0.54));
       vec3 diagonal = sampleSource(vec2(1.0, 1.0)) + sampleSource(vec2(-1.0, -1.0))
         + sampleSource(vec2(1.0, -1.0)) + sampleSource(vec2(-1.0, 1.0));
-      color += min(max(diagonal - vec3(1.68), vec3(0.0)), vec3(1.0)) * 0.035;
+      color += min(max(diagonal - vec3(1.92), vec3(0.0)), vec3(0.72)) * 0.025;
     } else {
       color = (sampleSource(vec2(-1.0, -1.0)) + sampleSource(vec2(1.0, -1.0)) + sampleSource(vec2(-1.0, 1.0)) + sampleSource(vec2(1.0, 1.0))) * 0.25;
       color += (sampleSource(vec2(0.0, -2.0)) + sampleSource(vec2(0.0, 2.0)) + sampleSource(vec2(-2.0, 0.0)) + sampleSource(vec2(2.0, 0.0))) * 0.0625;
     }
-    if (uAdd > 0.5) color += texture(uHigh, uv).rgb * 0.28;
-    color = min(color, vec3(0.85));
+    if (uAdd > 0.5) color += texture(uHigh, uv).rgb * 0.20;
+    color = min(color, vec3(0.62));
     outColor = vec4(color, 1.0);
   }`
 
@@ -1803,8 +1816,9 @@ const compositeFragmentShader = `#version 300 es
   in vec2 uv;
   out vec4 outColor;
   vec3 toneMapAces(vec3 value) {
-    value = clamp(value * 1.1, vec3(0.0), vec3(8.0));
-    return clamp((value * (2.51 * value + 0.03)) / (value * (2.43 * value + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+    value = clamp(value * 0.94, vec3(0.0), vec3(2.0));
+    vec3 mapped = (value * (2.51 * value + 0.03)) / (value * (2.43 * value + 0.59) + 0.14);
+    return clamp(mapped, vec3(0.0), vec3(0.90));
   }
   void main() {
     vec2 cameraUv = (uv - 0.5) / max(0.5, uZoom) + 0.5 - uCameraOffset;
@@ -1819,9 +1833,9 @@ const compositeFragmentShader = `#version 300 es
     scene.r = texture(uScene, cameraUv + offset + chroma).r;
     scene.g = texture(uScene, cameraUv + offset).g;
     scene.b = texture(uScene, cameraUv + offset - chroma).b;
-    vec3 bloom = min(texture(uBloom, cameraUv + offset).rgb, vec3(0.65));
+    vec3 bloom = min(texture(uBloom, cameraUv + offset).rgb, vec3(0.48));
     float vignette = 1.0 - smoothstep(0.28, 0.9, length((uv - 0.5) * vec2(0.84, 1.0)));
-    float bloomWeight = 0.14 + vignette * 0.08;
+    float bloomWeight = 0.055 + vignette * 0.025;
     vec3 color = toneMapAces((scene + bloom * bloomWeight) * (0.86 + vignette * 0.14));
     outColor = vec4(mix(color, vec3(1.0), clamp(uFlash, 0.0, 1.0)), 1.0);
   }`

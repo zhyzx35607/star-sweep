@@ -92,6 +92,7 @@ type RustGame = {
   audio_director_tension(): number
   audio_overdrive_active(): boolean
   audio_combo_rank(): number
+  combo_score(): number
   draft_card_count(): number
   draft_card_name(index: number): string
   draft_card_description(index: number): string
@@ -165,9 +166,15 @@ const status = document.querySelector<HTMLElement>('#status')!
 const score = document.querySelector<HTMLElement>('#score')!
 const hudHp = document.querySelector<HTMLElement>('#hudHp')!
 const hudShield = document.querySelector<HTMLElement>('#hudShield')!
+const hudLevel = document.querySelector<HTMLElement>('#hudLevel')!
 const hudWave = document.querySelector<HTMLElement>('#hudWave')!
-const hudScore = document.querySelector<HTMLElement>('#hudScore')!
+const hudRemaining = document.querySelector<HTMLElement>('#hudRemaining')!
+const hudPlannedRemaining = document.querySelector<HTMLElement>('#hudPlannedRemaining')!
+const hudCredits = document.querySelector<HTMLElement>('#hudCredits')!
+const hudWeapons = document.querySelector<HTMLElement>('#hudWeapons')!
 const hudShips = document.querySelector<HTMLElement>('#hudShips')!
+const hudCombo = document.querySelector<HTMLElement>('#hudCombo')!
+const hudScore = document.querySelector<HTMLElement>('#hudScore')!
 const hudOverdrive = document.querySelector<HTMLElement>('#hudOverdrive')!
 const hudOverdriveValue = document.querySelector<HTMLElement>('#hudOverdriveValue')!
 const bossHud = document.querySelector<HTMLElement>('#bossHud')!
@@ -472,9 +479,27 @@ function updateCockpitTelemetry(): void {
   const telemetry = inspectCockpitTelemetry(data)
   hudHp.textContent = `${Math.round(telemetry.hitPoints * 100)}%`
   hudShield.textContent = `${Math.round(telemetry.shield * 100)}%`
+  hudLevel.textContent = String(telemetry.level).padStart(2, '0')
   hudWave.textContent = String(telemetry.wave).padStart(2, '0')
-  hudScore.textContent = telemetry.score.toLocaleString('zh-CN')
+  hudRemaining.textContent = String(telemetry.remaining)
+  hudPlannedRemaining.textContent = String(telemetry.plannedRemaining)
   hudShips.textContent = String(telemetry.ships)
+  const credits = game?.credits() ?? progressionSave.creditsExact
+  try {
+    hudCredits.textContent = BigInt(credits).toLocaleString('zh-CN')
+  } catch {
+    hudCredits.textContent = '0'
+  }
+  const pilot = activeRunConfig.ships[0]
+  const mainPower = game?.upgrade_level(0) ?? progressionSave.progression.mainPower
+  const wingPower = game?.upgrade_level(2) ?? progressionSave.progression.wingPower
+  const mainRate = game?.upgrade_level(1) ?? progressionSave.progression.mainRate
+  const wingRate = game?.upgrade_level(3) ?? progressionSave.progression.wingRate
+  const primary = HANGAR_WEAPONS[pilot.primaryWeapon] ?? '主炮'
+  const support = pilot.supportWeapon === null ? '无副武器' : HANGAR_WEAPONS[pilot.supportWeapon] ?? '副武器'
+  hudWeapons.textContent = `${primary} 威力${mainPower} 射速${mainRate} / ${support} 威力${wingPower} 射速${wingRate}`
+  hudCombo.textContent = String(game?.combo_score() ?? 0)
+  hudScore.textContent = telemetry.score.toLocaleString('zh-CN')
   hudOverdrive.style.width = `${Math.round(telemetry.overdrive * 100)}%`
   hudOverdriveValue.textContent = `${Math.round(telemetry.overdrive * 100)}%`
   bossHud.hidden = telemetry.boss === null
@@ -1999,6 +2024,8 @@ window.addEventListener('starsweep:hangar-changed', event => {
 document.querySelectorAll<HTMLInputElement>('[name="cockpit-view"]').forEach(tab => {
   tab.addEventListener('change', () => {
     if (!tab.checked) return
+    const toolsMenu = document.querySelector<HTMLDetailsElement>('.cockpit-tools-menu')
+    if (toolsMenu) toolsMenu.open = false
     if (tab.id === 'tab-sortie') {
       document.querySelector<HTMLElement>('#sortieView')!.focus({ preventScroll: true })
       return

@@ -9,6 +9,11 @@ export const HANGAR_WEAPONS = [
   '激光利刃', '核弹发射器',
 ] as const
 
+/** Authored unlock levels in the same stable order as the Rust weapon catalog. */
+export const HANGAR_WEAPON_UNLOCK_LEVELS = [
+  1, 1, 10, 20, 30, 40, 50, 60, 70, 80, 100, 120, 130, 140, 150, 160, 170, 180,
+] as const
+
 /** Authored evolution labels in the same stable order as the Rust weapon catalog. */
 export const HANGAR_EVOLUTIONS = [
   '量子弹珠矩阵', '日冕熔流', '轨道歼星炮', '巡航集束弹', '星环浮游阵列', '幽灵斩首中队',
@@ -336,7 +341,7 @@ const DEFAULT_CONFIG: HangarConfig = {
   mode: 'campaign',
   level: 1,
   seed: 20_260_417,
-  squadSize: 4,
+  squadSize: 1,
   localCoop: false,
   peerCoop: false,
   aiCommander: false,
@@ -368,7 +373,45 @@ export function validateHangarConfig(value: unknown): HangarConfig {
   const squadSize = finiteInteger(record.squadSize, localCoop ? 2 : 1, 10, 'squad size')
   const rawShips = Array.isArray(record.ships) ? record.ships : []
   const ships = Array.from({ length: squadSize }, (_, slot) => validateShip(rawShips[slot], slot))
+  const unlockLevel = hangarRunUnlockLevel({ mode, level, seed })
+  for (const ship of ships) validateShipUnlocks(ship, slotName(ship.slot), unlockLevel)
   return { mode, level, seed, squadSize, localCoop, peerCoop, aiCommander, ships }
+}
+
+/** Mirrors SimWorld::current_level for the four run modes. */
+export function hangarRunUnlockLevel(config: Pick<HangarConfig, 'mode' | 'level' | 'seed'>): number {
+  switch (config.mode) {
+    case 'campaign': return config.level
+    case 'endless': return 301 + (config.level - 1) * 25
+    case 'boss-rush': return 300
+    case 'daily': return config.seed % 300 + 1
+  }
+}
+
+function slotName(slot: number): string {
+  return `战机 ${slot + 1}`
+}
+
+function shipWeaponUnlockReason(ship: HangarShipConfig, label: string, unlockLevel: number): string | null {
+  const primaryUnlock = HANGAR_WEAPON_UNLOCK_LEVELS[ship.primaryWeapon]!
+  if (primaryUnlock > unlockLevel) {
+    return `${label}的主武器「${HANGAR_WEAPONS[ship.primaryWeapon]}」尚未解锁：需达到第 ${primaryUnlock} 关，当前为第 ${unlockLevel} 关。`
+  }
+  if (ship.supportWeapon !== null) {
+    const requirements: string[] = []
+    const weaponUnlock = HANGAR_WEAPON_UNLOCK_LEVELS[ship.supportWeapon]!
+    if (unlockLevel < 30) requirements.push('第 30 关开放协战位')
+    if (weaponUnlock > unlockLevel) requirements.push(`达到第 ${weaponUnlock} 关解锁「${HANGAR_WEAPONS[ship.supportWeapon]}」`)
+    if (requirements.length > 0) {
+      return `${label}的协战武器「${HANGAR_WEAPONS[ship.supportWeapon]}」尚未解锁：${requirements.join('，')}；当前为第 ${unlockLevel} 关。`
+    }
+  }
+  return null
+}
+
+function validateShipUnlocks(ship: HangarShipConfig, label: string, unlockLevel: number): void {
+  const reason = shipWeaponUnlockReason(ship, label, unlockLevel)
+  if (reason) throw new Error(reason)
 }
 
 function validateShip(value: unknown, slot: number): HangarShipConfig {
@@ -380,12 +423,12 @@ function validateShip(value: unknown, slot: number): HangarShipConfig {
   const supportWeapon = record.supportWeapon === null || record.supportWeapon === undefined
     ? null
     : finiteInteger(record.supportWeapon, 0, HANGAR_WEAPONS.length - 1, `ship ${slot + 1} support`)
-  if (supportWeapon === primaryWeapon) throw new Error(`Ship ${slot + 1} weapon slots must be different`)
+  if (supportWeapon === primaryWeapon) throw new Error(`${slotName(slot)}的主武器和协战武器不能相同。`)
   let evolved: [boolean, boolean] = [false, false]
   if (record.evolved !== undefined) {
     if (!Array.isArray(record.evolved) || record.evolved.length !== 2
       || typeof record.evolved[0] !== 'boolean' || typeof record.evolved[1] !== 'boolean') {
-      throw new Error(`Ship ${slot + 1} evolutions must contain two boolean values`)
+      throw new Error(`${slotName(slot)}的进化标记必须包含两个布尔值。`)
     }
     evolved = [record.evolved[0], record.evolved[1]]
   }
@@ -396,7 +439,7 @@ function validateShip(value: unknown, slot: number): HangarShipConfig {
     const [, first, second] = HANGAR_FUSIONS[fusionId]
     if (supportWeapon === null || !((primaryWeapon === first && supportWeapon === second)
       || (primaryWeapon === second && supportWeapon === first))) {
-      throw new Error(`Ship ${slot + 1} fusion does not match its weapon pair`)
+      throw new Error(`${slotName(slot)}的融合技与当前主武器、协战武器不匹配。`)
     }
   }
   const fallbackPersonality: HangarPersonality = slot === 0
@@ -405,7 +448,7 @@ function validateShip(value: unknown, slot: number): HangarShipConfig {
   let personality = fallbackPersonality
   if (record.personality !== undefined) {
     if (!isHangarPersonality(record.personality)) {
-      throw new Error(`Ship ${slot + 1} has an unsupported squad personality`)
+      throw new Error(`${slotName(slot)}的战术人格不受支持。`)
     }
     personality = record.personality
   }
@@ -418,9 +461,21 @@ function isHangarPersonality(value: unknown): value is HangarPersonality {
 
 function finiteInteger(value: unknown, minimum: number, maximum: number, label: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${label}必须是 ${minimum} 至 ${maximum} 之间的整数。`)
+    throw new Error(`${hangarFieldName(label)}必须是 ${minimum} 至 ${maximum} 之间的整数。`)
   }
   return value
+}
+
+function hangarFieldName(label: string): string {
+  if (label === 'level') return '关卡'
+  if (label === 'seed') return '随机种子'
+  if (label === 'squad size') return '编队规模'
+  const shipField = /^ship (\d+) (primary|support|fusion)$/.exec(label)
+  if (shipField) {
+    const field = shipField[2] === 'primary' ? '主武器' : shipField[2] === 'support' ? '协战武器' : '融合技'
+    return `战机 ${shipField[1]}的${field}`
+  }
+  return '配置项'
 }
 
 export function mountHangar(root: ParentNode = document): void {
@@ -550,19 +605,54 @@ export function mountHangar(root: ParentNode = document): void {
     if (aiCommander && peerCoop) peerCoopInput.checked = false
   }
 
-  const changed = (keepPreset = false): void => {
+  const refreshWeaponLocks = (): boolean => {
+    const mode = modeInput.value as HangarConfig['mode']
+    const maxLevel = mode === 'campaign' ? 300 : mode === 'boss-rush' ? 20 : 400
+    const requestedLevel = Number(levelInput.value)
+    const level = Number.isSafeInteger(requestedLevel)
+      ? Math.min(maxLevel, Math.max(1, requestedLevel))
+      : 1
+    const requestedSeed = Number(seedInput.value)
+    const seed = Number.isSafeInteger(requestedSeed)
+      ? Math.min(0xffff_ffff, Math.max(0, requestedSeed))
+      : 20_260_417
+    const unlockLevel = hangarRunUnlockLevel({
+      mode,
+      level,
+      seed,
+    })
+    let replacedLockedSelection = false
+    const selects = [
+      pilotPrimary,
+      pilotSupport,
+      ...Array.from(crewSlots.querySelectorAll<HTMLSelectElement>('[id$="-primary"], [id$="-support"]')),
+    ]
+    for (const select of selects) {
+      const isSupport = select === pilotSupport || select.id.endsWith('-support')
+      replacedLockedSelection = refreshWeaponChoices(select, isSupport, unlockLevel) || replacedLockedSelection
+    }
+    return replacedLockedSelection
+  }
+
+  const changed = (keepPreset = false): boolean => {
     refreshModeFields()
     refreshLocalCoopFields()
+    const replacedLockedSelection = refreshWeaponLocks()
     refreshFusionChoices(pilotFusion, Number(pilotPrimary.value), pilotSupport.value === '' ? null : Number(pilotSupport.value))
+    refreshCrewFusionChoices(crewSlots)
     try {
       const current = saveConfig()
       if (!keepPreset) {
         squadPreset.value = ''
         presetDescription.textContent = '自定义编队 · 逐舰配置后应用本次出击。'
       }
-      notice.textContent = '配置已保存。应用后将在下次出击生效。'
+      notice.textContent = replacedLockedSelection
+        ? '关卡或模式变化后，尚未解锁的武器已替换为可用武器。配置已保存。'
+        : '配置已保存。应用后将在下次出击生效。'
+      return replacedLockedSelection
     } catch (error) {
       notice.textContent = error instanceof Error ? error.message : '配置保存失败。'
+      return replacedLockedSelection
     }
   }
 
@@ -583,11 +673,13 @@ export function mountHangar(root: ParentNode = document): void {
     refreshFusionChoices(pilotFusion, Number(pilotPrimary.value), pilotSupport.value === '' ? null : Number(pilotSupport.value))
     refreshCrewFusionChoices(crewSlots)
     try {
-      changed(true)
+      const replacedLockedSelection = changed(true)
       presetDescription.textContent = preset.description
       window.dispatchEvent(new CustomEvent<number>('starsweep:squad-command-request', { detail: preset.command }))
       squadInput.dispatchEvent(new Event('starsweep:squad-preset-applied'))
-      notice.textContent = `已载入「${preset.label}」，应用后将配置 Rust 仿真。`
+      notice.textContent = replacedLockedSelection
+        ? `已载入「${preset.label}」；当前关卡尚未解锁的武器已替换为可用武器。`
+        : `已载入「${preset.label}」，应用后将配置 Rust 仿真。`
     } catch (error) {
       presetDescription.textContent = error instanceof Error ? error.message : '编队预设载入失败。'
     }
@@ -607,11 +699,13 @@ export function mountHangar(root: ParentNode = document): void {
   squadInput.addEventListener('change', () => {
     changed()
     renderCrew()
+    refreshWeaponLocks()
   })
   localCoopInput.addEventListener('change', () => {
     refreshLocalCoopFields()
     changed()
     renderCrew()
+    refreshWeaponLocks()
     squadInput.dispatchEvent(new Event('starsweep:squad-preset-applied'))
   })
   aiCommanderInput.addEventListener('change', () => {
@@ -623,6 +717,7 @@ export function mountHangar(root: ParentNode = document): void {
     refreshLocalCoopFields()
     changed()
     renderCrew()
+    refreshWeaponLocks()
     squadInput.dispatchEvent(new Event('starsweep:squad-preset-applied'))
   })
   for (const field of [pilotPrimary, pilotSupport, pilotFusion, primaryEvolved, supportEvolved]) {
@@ -657,6 +752,7 @@ export function mountHangar(root: ParentNode = document): void {
   refreshModeFields()
   refreshLocalCoopFields()
   renderCrew()
+  refreshWeaponLocks()
   refreshCrewFusionChoices(crewSlots)
   presetDescription.textContent = '自定义编队 · 逐舰配置后应用本次出击。'
   updateHangarSummary(readInputs(), hangarSummary, sectorButtons)
@@ -664,7 +760,11 @@ export function mountHangar(root: ParentNode = document): void {
   for (const field of [modeInput, levelInput, seedInput, squadInput, pilotPrimary, pilotSupport, pilotFusion, primaryEvolved, supportEvolved]) {
     field.addEventListener('input', () => {
       try {
+        refreshModeFields()
+        refreshLocalCoopFields()
+        refreshWeaponLocks()
         refreshFusionChoices(pilotFusion, Number(pilotPrimary.value), pilotSupport.value === '' ? null : Number(pilotSupport.value))
+        refreshCrewFusionChoices(crewSlots)
         saveConfig()
         squadPreset.value = ''
         presetDescription.textContent = '自定义编队 · 逐舰配置后应用本次出击。'
@@ -795,7 +895,9 @@ export function configureWasmGame(game: HangarWasmGame, value: unknown): HangarC
       ship.evolved[1],
       personality,
     )) {
-      throw new Error(`Rust 仿真引擎拒绝了战机 ${ship.slot + 1} 的武器配置。`)
+      const unlockLevel = hangarRunUnlockLevel(config)
+      const unlockReason = shipWeaponUnlockReason(ship, slotName(ship.slot), unlockLevel)
+      throw new Error(unlockReason ?? `${slotName(ship.slot)}的武器组合未被仿真引擎接受，请检查主武器、协战武器和融合技是否匹配。`)
     }
   }
   return config
@@ -937,6 +1039,34 @@ function checkboxField(id: string, text: string, checked: boolean): HTMLLabelEle
 function populateWeapons(select: HTMLSelectElement, allowEmpty: boolean): void {
   if (allowEmpty) addOption(select, '', '无协战武器')
   HANGAR_WEAPONS.forEach((name, index) => addOption(select, String(index), `W${String(index + 1).padStart(2, '0')} · ${name}`))
+}
+
+/** Applies authored unlock requirements directly to the visible weapon choices. */
+function refreshWeaponChoices(select: HTMLSelectElement, supportSlot: boolean, unlockLevel: number): boolean {
+  const previousValue = select.value
+  for (const option of Array.from(select.options)) {
+    if (option.value === '') {
+      option.disabled = false
+      option.textContent = '无协战武器'
+      continue
+    }
+    const weaponIndex = Number(option.value)
+    if (!Number.isInteger(weaponIndex) || HANGAR_WEAPONS[weaponIndex] === undefined) continue
+    const reasons: string[] = []
+    if (supportSlot && unlockLevel < 30) reasons.push('第 30 关开放协战位')
+    const weaponUnlock = HANGAR_WEAPON_UNLOCK_LEVELS[weaponIndex]!
+    if (weaponUnlock > unlockLevel) reasons.push(`第 ${weaponUnlock} 关解锁`)
+    option.disabled = reasons.length > 0
+    const baseLabel = `W${String(weaponIndex + 1).padStart(2, '0')} · ${HANGAR_WEAPONS[weaponIndex]}`
+    option.textContent = reasons.length > 0 ? `${baseLabel}（🔒 ${reasons.join('；')}）` : baseLabel
+  }
+
+  if (!select.selectedOptions[0]?.disabled) return false
+  const fallback = Array.from(select.options).find(option => option.value !== '' && !option.disabled)
+    ?? Array.from(select.options).find(option => option.value === '' && !option.disabled)
+  if (!fallback) return false
+  select.value = fallback.value
+  return previousValue !== select.value
 }
 
 function populateFusions(select: HTMLSelectElement): void {

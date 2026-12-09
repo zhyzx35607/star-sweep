@@ -36,7 +36,7 @@ const AI_SHIP_FLOATS: usize = 12;
 const VIRUS_RENDER_START: usize = HEADER_FLOATS + SHIP_FLOATS;
 const AI_SHIP_RENDER_START: usize = VIRUS_RENDER_START + MAX_RENDER_VIRUSES * VIRUS_FLOATS;
 const RENDER_META_START: usize = AI_SHIP_RENDER_START + MAX_AI_SHIPS * AI_SHIP_FLOATS;
-const RENDER_META_FLOATS: usize = 14;
+const RENDER_META_FLOATS: usize = 16;
 const PROJECTILE_FLOATS: usize = 8;
 const ENEMY_ORB_FLOATS: usize = 5;
 const PROJECTILE_RENDER_START: usize = RENDER_META_START + RENDER_META_FLOATS;
@@ -1613,6 +1613,10 @@ impl WasmGame {
         self.world.combo_rank(self.pilot).unwrap_or_default()
     }
 
+    pub fn combo_score(&self) -> u32 {
+        self.world.combo_score(self.pilot).unwrap_or_default()
+    }
+
     /// Reports the active overdrive window from simulation state, independent of held input.
     pub fn audio_overdrive_active(&self) -> bool {
         self.world.any_overdrive_active()
@@ -2151,6 +2155,12 @@ impl WasmGame {
         render[RENDER_META_START + 13] = pilot
             .as_ref()
             .map_or(0.0, |ship| finite_ratio(ship.shield, ship.max_shield));
+        let director_state = world.director_state();
+        render[RENDER_META_START + 14] = director_state.map_or(1.0, |state| {
+            f32::from(state.current_budget_wave.saturating_add(1))
+        });
+        render[RENDER_META_START + 15] = director_state
+            .map_or(0.0, |state| state.remaining_planned_enemies as f32);
     }
 }
 
@@ -2888,6 +2898,24 @@ mod tests {
         let projectile = PROJECTILE_RENDER_START;
         assert!(game.render[projectile].is_finite());
         assert!(game.render[projectile + 4] > 0.0);
+    }
+
+    #[test]
+    fn render_snapshot_reports_campaign_level_and_director_wave_progress_separately() {
+        let mut game = WasmGame::new(0xD1EC_7001).unwrap();
+        assert!(game.set_run_mode(0, 24, 0xD1EC_7001, 0));
+        let state = game.world.director_state().unwrap();
+
+        assert_eq!(game.render[RENDER_META_START + 1], 24.0);
+        assert_eq!(
+            game.render[RENDER_META_START + 14],
+            f32::from(state.current_budget_wave) + 1.0
+        );
+        assert_eq!(
+            game.render[RENDER_META_START + 15],
+            state.remaining_planned_enemies as f32
+        );
+        assert!(game.render[RENDER_META_START + 15] > 0.0);
     }
 
     #[test]

@@ -1405,6 +1405,15 @@ impl SimWorld {
             .then(|| self.ship_combat[ship.index()].combo().rank(self.tick) as u8)
     }
 
+    /// Returns the active combo score for a live ship.
+    #[must_use]
+    pub fn combo_score(&self, ship: EntityId) -> Option<u32> {
+        self.ships
+            .slots
+            .contains(ship)
+            .then(|| self.ship_combat[ship.index()].combo().score())
+    }
+
     pub fn grazes(&self, ship: EntityId) -> Option<u64> {
         self.ships
             .slots
@@ -7484,6 +7493,86 @@ mod tests {
             boosted.ship(boosted_ship).unwrap().position.x - ShipSpec::default().position.x;
         assert!(boosted_delta > baseline_delta * 1.49);
         assert!(boosted_delta < baseline_delta * 1.51);
+    }
+
+    #[test]
+    fn campaign_world_keeps_spawning_regular_enemies_through_all_level_one_budget_waves() {
+        use starsweep_director::SpawnKind;
+
+        const CAMPAIGN_WAVE_COUNT: usize = starsweep_director::director::CAMPAIGN_WAVE_COUNT;
+
+        let mut world = SimWorld::with_run_mode(0xCA4A_0001, RunMode::Campaign { level: 1 })
+            .expect("level one is a valid campaign run");
+        let mut observed_budget_waves = [false; CAMPAIGN_WAVE_COUNT];
+        let mut regular_spawns_by_wave = [0_u32; CAMPAIGN_WAVE_COUNT];
+        let mut last_budget_wave = 0;
+        let mut last_director_tick = 0;
+
+        // Clear every live enemy after each frame to model a player who wins
+        // each encounter immediately. The real core path must keep issuing and
+        // successfully materializing regular spawns as the schedule advances.
+        for _ in 0..4_200 {
+            world.step(idle_frame());
+            let events = world
+                .director_events()
+                .expect("campaign frames expose director events");
+            let state = world
+                .director_state()
+                .expect("campaign worlds retain their spawn director");
+            assert!(state.tick >= last_director_tick);
+            assert!(state.current_budget_wave >= last_budget_wave);
+
+            let wave = usize::from(state.current_budget_wave);
+            assert!(wave < CAMPAIGN_WAVE_COUNT);
+            observed_budget_waves[wave] = true;
+            last_budget_wave = state.current_budget_wave;
+            last_director_tick = state.tick;
+
+            let mut requested_regular = [0_u8; starsweep_content::VIRUS_SPECS.len()];
+            for event in events.iter() {
+                if let DirectorEvent::Spawn { request, .. } = event {
+                    if request.kind == SpawnKind::Regular {
+                        let species = starsweep_content::VIRUS_SPECS
+                            .iter()
+                            .position(|spec| spec.id == request.virus)
+                            .expect("regular requests use a catalog virus");
+                        requested_regular[species] = requested_regular[species].saturating_add(1);
+                        regular_spawns_by_wave[wave] += 1;
+                    }
+                }
+            }
+
+            let mut live_regular = [0_u8; starsweep_content::VIRUS_SPECS.len()];
+            for &slot in world.viruses.slots.indices() {
+                let index = usize::from(slot);
+                if world.viruses.rank[index] == EnemyRank::Normal {
+                    if let Some(kind) = world.viruses.kind[index] {
+                        if let Some(species) = starsweep_content::VIRUS_SPECS
+                            .iter()
+                            .position(|spec| spec.id == kind)
+                        {
+                            live_regular[species] = live_regular[species].saturating_add(1);
+                        }
+                    }
+                }
+            }
+            assert!(requested_regular
+                .iter()
+                .zip(live_regular.iter())
+                .all(|(requested, live)| requested <= live));
+
+            while let Some(id) = world.viruses.slots.id_at(0) {
+                assert!(world.remove_virus(id));
+            }
+
+            if state.remaining_planned_enemies == 0 {
+                break;
+            }
+        }
+
+        assert_eq!(observed_budget_waves, [true; CAMPAIGN_WAVE_COUNT]);
+        assert!(regular_spawns_by_wave.iter().all(|count| *count > 0));
+        assert_eq!(world.director_state().unwrap().remaining_planned_enemies, 0);
     }
 
     fn authored_boss_world(boss: BossId) -> (SimWorld, crate::EntityId) {

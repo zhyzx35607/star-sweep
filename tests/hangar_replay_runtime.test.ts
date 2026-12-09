@@ -17,7 +17,7 @@ import {
 function campaignConfig() {
   return validateHangarConfig({
     mode: 'campaign',
-    level: 37,
+    level: 180,
     seed: 0x51a7_0021,
     squadSize: 2,
     ships: [
@@ -32,7 +32,7 @@ function validReplayCode(version: 1 | 2 = 2): string {
   const bytes = new Uint8Array(frameStart + 8 + 1 + 10 * 2 + 1)
   bytes.set([0x53, 0x53, 0x52, 0x50, version, 1, 0, 0])
   const view = new DataView(bytes.buffer)
-  view.setUint16(8, 5, true)
+  view.setUint16(8, 180, true)
   view.setBigUint64(10, 1234n, true)
   view.setUint32(18, 1, true)
 
@@ -76,7 +76,7 @@ describe('Hangar runtime bridge', () => {
 
     expect(result.squadSize).toBe(2)
     expect(calls).toEqual([
-      ['mode', 0, 37, 0x51a7_0021, 0n],
+      ['mode', 0, 180, 0x51a7_0021, 0n],
       ['squad', 2],
       ['ship', 0, 0, 15, true, false, 0],
       ['ship', 1, 2, 16, false, true, 3],
@@ -98,7 +98,7 @@ describe('Hangar runtime bridge', () => {
     expect(() => validateHangarConfig({
       mode: 'campaign', level: 1, seed: 1, squadSize: 1,
       ships: [{ primaryWeapon: 0, supportWeapon: 1, fusionId: 0 }],
-    })).toThrow(/fusion does not match/)
+    })).toThrow(/融合技与当前主武器、协战武器不匹配/)
   })
 
   it('routes the Hangar apply event into the WASM configuration calls and reports acceptance', async () => {
@@ -125,7 +125,7 @@ describe('Hangar runtime bridge', () => {
 
     expect(response.detail).toEqual({ accepted: true, message: 'WASM configured' })
     expect(calls).toHaveLength(4)
-    expect(calls[0]).toEqual(['mode', 0, 37, 0x51a7_0021, 0n])
+    expect(calls[0]).toEqual(['mode', 0, 180, 0x51a7_0021, 0n])
     expect(calls[3]).toEqual(['ship', 1, 2, 16, false, true, 3])
   })
 })
@@ -134,9 +134,9 @@ describe('Replay runtime bridge', () => {
   it('reads v2 setup metadata so imported codes recreate their mode, crew, loadouts, and evolutions', () => {
     const metadata = parseReplayMetadata(validReplayCode())
 
-    expect(metadata).toMatchObject({ seed: '1234', mode: 'campaign', modeCode: 0, level: 5, ticks: 60 })
+    expect(metadata).toMatchObject({ seed: '1234', mode: 'campaign', modeCode: 0, level: 180, ticks: 60 })
     expect(metadata.runConfig).toMatchObject({
-      mode: 'campaign', seed: 1234, level: 5, squadSize: 2,
+      mode: 'campaign', seed: 1234, level: 180, squadSize: 2,
       ships: [
         { primaryWeapon: 0, supportWeapon: 15, evolved: [true, false], fusionId: 0, personality: 'vanguard' },
         { primaryWeapon: 2, supportWeapon: 16, evolved: [false, true], fusionId: 3, personality: 'flanker' },

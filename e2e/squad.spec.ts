@@ -23,6 +23,7 @@ test('configurable wingmen follow live squad commands', async ({ page }) => {
     await expect(tutorial).not.toHaveAttribute('open', '')
   }
   await expect(page.locator('#score')).toContainText('编队 10 艘', { timeout: 20_000 })
+  await expect(page.locator('#hudShips')).toHaveText('10')
   await page.keyboard.press('e')
   await expect(page.getByRole('button', { name: /散开/ })).toHaveAttribute('aria-pressed', 'true')
   await page.keyboard.press('g')
