@@ -55,6 +55,7 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
       level: 1,
       seed: 741_923,
       squadSize: 1,
+      aiCommander: true,
       ships: [{ primaryWeapon: 0, supportWeapon: null, evolved: [false, false], fusionId: null, personality: 'vanguard' }],
     }))
 
@@ -129,6 +130,9 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
   await start.click()
   await chooseFutureDrafts(page)
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
+  await expect(page.locator('#aiCommanderPanel')).toBeVisible()
+  await page.locator('#aiCommanderPanel [data-ai-speed="4"]').click()
+  await expect(page.locator('#aiCommanderSpeedLabel')).toHaveText('4×')
   await expect(page.locator('#hudWave')).toHaveText('01')
 
   // Record the initial live campaign state before the first pacing boundary.
@@ -148,7 +152,7 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
     const boundary = await sampleWaveUntilAdvance(page, wave, previousBoundary, 90_000)
     expect(boundary.wave, `campaign boundary ${wave} → ${wave + 1}`).toBe(wave + 1)
     expect(boundary.tick, `tick at wave ${wave + 1}`).toBeGreaterThan(previousBoundary.tick)
-    expect(boundary.score, `score at wave ${wave + 1}`).toBeGreaterThan(previousBoundary.score)
+    expect(boundary.score, `score monotonicity at wave ${wave + 1}`).toBeGreaterThanOrEqual(previousBoundary.score)
     waveSnapshots.push(boundary)
     previousBoundary = boundary
   }

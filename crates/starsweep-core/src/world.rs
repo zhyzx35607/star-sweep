@@ -27,7 +27,7 @@ use crate::entities::{ShipPool, ShipSpec, VirusPool, VirusSpec, MAX_SHIPS, MAX_V
 use crate::events::{FxBuffer, FxEvent, FxKind};
 use crate::hash::StateHasher;
 use crate::ordnance::{
-    EnemyOrbPool, EnemyOrbSpec, ProjectilePool, ProjectileSpec, MAX_PROJECTILES, MAX_TRACE_LEGS,
+    EnemyOrbPool, EnemyOrbSpec, ProjectilePool, ProjectileSpec, MAX_PROJECTILES,
 };
 use crate::virus_behavior::{
     profile_for, species_index, step_ability, AbilityKind, AbilityPhaseState, ProjectilePattern,
@@ -54,7 +54,9 @@ static BENCH_PROFILE_NS: [std::sync::atomic::AtomicU64; 8] = [
 ];
 
 #[cfg(feature = "bench-profile")]
-static BENCH_PROJECTILE_PROFILE: [std::sync::atomic::AtomicU64; 4] = [
+static BENCH_PROJECTILE_PROFILE: [std::sync::atomic::AtomicU64; 6] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
@@ -1572,7 +1574,10 @@ impl SimWorld {
         self.tick_weapon_buff_durations();
 
         #[cfg(feature = "bench-profile")]
-        record_bench_phase!(7);
+        BENCH_PROFILE_NS[7].fetch_add(
+            profile_start.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.result(true)
     }
 
@@ -1594,7 +1599,7 @@ impl SimWorld {
     }
 
     #[cfg(feature = "bench-profile")]
-    pub fn bench_projectile_profile() -> [u64; 4] {
+    pub fn bench_projectile_profile() -> [u64; 6] {
         std::array::from_fn(|index| {
             BENCH_PROJECTILE_PROFILE[index].load(std::sync::atomic::Ordering::Relaxed)
         })
@@ -6334,6 +6339,10 @@ impl SimWorld {
         let mut contact_candidates = 0_u64;
         #[cfg(feature = "bench-profile")]
         let mut contact_collectors = 0_u64;
+        #[cfg(feature = "bench-profile")]
+        let mut hit_limited_contact_ns = 0_u64;
+        #[cfg(feature = "bench-profile")]
+        let mut hit_limited_contact_calls = 0_u64;
         let mut ordinal = 0;
         while ordinal < self.projectiles.slots.len() {
             let bullet_index = usize::from(self.projectiles.slots.indices()[ordinal]);
@@ -6416,7 +6425,15 @@ impl SimWorld {
                     }
                     contact
                 } else {
-                    self.first_projectile_contact(bullet_index)
+                    #[cfg(feature = "bench-profile")]
+                    let contact_start = std::time::Instant::now();
+                    let contact = self.first_projectile_contact(bullet_index);
+                    #[cfg(feature = "bench-profile")]
+                    {
+                        hit_limited_contact_ns += contact_start.elapsed().as_nanos() as u64;
+                        hit_limited_contact_calls += 1;
+                    }
+                    contact
                 };
                 let cloud_contact = self.first_spore_cloud_contact(bullet_index);
                 if let Some((cloud_time, cloud_slot)) = cloud_contact {
@@ -6551,6 +6568,8 @@ impl SimWorld {
                 contact_sort_ns,
                 contact_candidates,
                 contact_collectors,
+                hit_limited_contact_ns,
+                hit_limited_contact_calls,
             ]) {
                 metric.fetch_add(value, std::sync::atomic::Ordering::Relaxed);
             }
@@ -6660,7 +6679,6 @@ impl SimWorld {
         // is active, it also avoids initializing the contact collector. The
         // union may admit false positives between ricochet legs, which still
         // pass through the per-leg broadphase and exact CCD below.
-        let mut leg_queries = [None; MAX_TRACE_LEGS];
         let mut trace_min = Vec2::new(f32::INFINITY, f32::INFINITY);
         let mut trace_max = Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
         let has_virus_targets = !viruses.slots.is_empty();
@@ -6679,17 +6697,6 @@ impl SimWorld {
         if !trace_overlaps_virus_bounds && !has_active_bosses {
             return 0;
         }
-        if trace_overlaps_virus_bounds {
-            for (leg_index, leg) in traces.iter().enumerate() {
-                let query_bounds = swept_bounds(leg.start, leg.end, radius + max_virus_motion);
-                let overlaps_virus_bounds = query_bounds.max.x >= virus_bounds_min.x
-                    && query_bounds.min.x <= virus_bounds_max.x
-                    && query_bounds.max.y >= virus_bounds_min.y
-                    && query_bounds.min.y <= virus_bounds_max.y;
-                leg_queries[leg_index] = Some((query_bounds, overlaps_virus_bounds));
-            }
-        }
-
         self.projectile_contact_stamp = self.projectile_contact_stamp.wrapping_add(1);
         if self.projectile_contact_stamp == 0 {
             self.projectile_contact_stamps.fill(0);
@@ -6704,8 +6711,13 @@ impl SimWorld {
             current_stamp,
         );
 
-        for (leg_index, leg) in traces.iter().enumerate() {
-            if let Some((query_bounds, overlaps_virus_bounds)) = leg_queries[leg_index] {
+        for leg in traces {
+            if trace_overlaps_virus_bounds {
+                let query_bounds = swept_bounds(leg.start, leg.end, radius + max_virus_motion);
+                let overlaps_virus_bounds = query_bounds.max.x >= virus_bounds_min.x
+                    && query_bounds.min.x <= virus_bounds_max.x
+                    && query_bounds.max.y >= virus_bounds_min.y
+                    && query_bounds.min.y <= virus_bounds_max.y;
                 if overlaps_virus_bounds {
                     projectile_virus_grid.query_aabb(query_bounds, |slot| {
                         let Some(id) = viruses.slots.id_at(usize::from(slot)) else {
@@ -6819,18 +6831,13 @@ impl SimWorld {
         let traces = self.projectiles.traces[bullet_index].legs();
         let viruses = &self.viruses;
 
-        // Skip the per-leg broadphase for ordinary projectiles whose complete
-        // trace misses the aggregate virus bounds. The union can admit false
-        // positives between ricochet legs, which still pass through exact
-        // per-leg CCD below, and cannot discard a possible contact.
+        // Most hit-limited shots have one trace leg. Reject those misses using
+        // scalar ranges before constructing the swept AABB for the grid query.
         if viruses.slots.is_empty() {
             return None;
         }
         let padding = radius + self.max_virus_motion;
         if let [leg] = traces {
-            // Most persistent hit-limited projectiles have a single trace leg.
-            // Reject misses against the aggregate bounds using scalar ranges
-            // before constructing the per-leg AABB and query array below.
             let min_x = leg.start.x.min(leg.end.x) - padding;
             let max_x = leg.start.x.max(leg.end.x) + padding;
             let min_y = leg.start.y.min(leg.end.y) - padding;
@@ -6843,31 +6850,14 @@ impl SimWorld {
                 return None;
             }
         }
-        let mut trace_min = Vec2::new(f32::INFINITY, f32::INFINITY);
-        let mut trace_max = Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
-        let mut leg_queries = [None; MAX_TRACE_LEGS];
-        for (leg_index, leg) in traces.iter().enumerate() {
-            let query_bounds = swept_bounds(leg.start, leg.end, padding);
-            trace_min = trace_min.component_min(query_bounds.min);
-            trace_max = trace_max.component_max(query_bounds.max);
-            leg_queries[leg_index] = Some(query_bounds);
-        }
-        if trace_max.x < self.virus_bounds_min.x
-            || trace_min.x > self.virus_bounds_max.x
-            || trace_max.y < self.virus_bounds_min.y
-            || trace_min.y > self.virus_bounds_max.y
-        {
-            return None;
-        }
         let mut collision: Option<(f32, ProjectileTarget)> = None;
 
-        for (leg_index, leg) in traces.iter().enumerate() {
+        for leg in traces {
             // Virus bounds already include each target's radius. Expand by
             // the maximum target displacement since the grid was rebuilt so
             // fast targets remain discoverable along their previous path.
-            let query_bounds = leg_queries[leg_index].expect("trace leg query was prepared");
-            let overlaps_virus_bounds = !viruses.slots.is_empty()
-                && query_bounds.max.x >= self.virus_bounds_min.x
+            let query_bounds = swept_bounds(leg.start, leg.end, padding);
+            let overlaps_virus_bounds = query_bounds.max.x >= self.virus_bounds_min.x
                 && query_bounds.min.x <= self.virus_bounds_max.x
                 && query_bounds.max.y >= self.virus_bounds_min.y
                 && query_bounds.min.y <= self.virus_bounds_max.y;

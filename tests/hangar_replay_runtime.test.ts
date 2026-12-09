@@ -128,6 +128,48 @@ describe('Hangar runtime bridge', () => {
     expect(calls[0]).toEqual(['mode', 0, 180, 0x51a7_0021, 0n])
     expect(calls[3]).toEqual(['ship', 1, 2, 16, false, true, 3])
   })
+
+  it('returns the actionable Rust rejection reason to the Hangar instead of a generic failure', async () => {
+    const target = new EventTarget()
+    const game = {
+      set_run_mode: () => true,
+      set_squad_size: () => true,
+      configure_ship: () => false,
+    }
+    const responsePromise = new Promise<CustomEvent<{ accepted: boolean; message: string }>>(resolve => {
+      target.addEventListener('starsweep:configuration-applied', event => resolve(event as CustomEvent<{ accepted: boolean; message: string }>), { once: true })
+    })
+    bindHangarConfigurationEvents(target, config => configureWasmGame(game, config))
+
+    target.dispatchEvent(new CustomEvent('starsweep:configure-run', { detail: campaignConfig() }))
+    const response = await responsePromise
+
+    expect(response.detail.accepted).toBe(false)
+    expect(response.detail.message).toContain('战机 1的武器组合未被仿真引擎接受')
+    expect(response.detail.message).not.toContain('配置失败')
+  })
+
+  it('explains a locked weapon before the Rust configuration call can fail generically', async () => {
+    const target = new EventTarget()
+    const config = {
+      mode: 'campaign', level: 1, seed: 1, squadSize: 1,
+      ships: [{ primaryWeapon: 2, supportWeapon: null, evolved: [false, false] }],
+    }
+    const responsePromise = new Promise<CustomEvent<{ accepted: boolean; message: string }>>(resolve => {
+      target.addEventListener('starsweep:configuration-applied', event => resolve(event as CustomEvent<{ accepted: boolean; message: string }>), { once: true })
+    })
+    bindHangarConfigurationEvents(target, value => configureWasmGame({
+      set_run_mode: () => true,
+      set_squad_size: () => true,
+      configure_ship: () => false,
+    }, value))
+
+    target.dispatchEvent(new CustomEvent('starsweep:configure-run', { detail: config }))
+    const response = await responsePromise
+
+    expect(response.detail.accepted).toBe(false)
+    expect(response.detail.message).toContain('主武器「轨道激光」尚未解锁：需达到第 10 关')
+  })
 })
 
 describe('Replay runtime bridge', () => {

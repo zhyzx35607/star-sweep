@@ -2627,3 +2627,31 @@ body {
     line-height: 1.35;
   }
 }
+
+/* Give the battlefield the visual lead on desktop while keeping its portrait
+   play area centered between the console and the viewport edges. */
+@media (min-width: 761px) {
+  .sortie-view {
+    grid-template-columns: clamp(250px, 22vw, 300px) minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .viewport #gameCanvas {
+    width: min(calc(100% - 20px), calc((100dvh - 132px) * 0.5625));
+    height: calc(100% - 50px);
+  }
+
+  .telemetry-row {
+    border-color: rgba(103, 242, 221, 0.24);
+    background: rgba(3, 8, 20, 0.94);
+    box-shadow: 0 5px 16px rgba(0, 0, 0, 0.25);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .telemetry-row b {
+    color: #f2f8ff;
+    font-size: 1.04em;
+    font-weight: 700;
+  }
+}

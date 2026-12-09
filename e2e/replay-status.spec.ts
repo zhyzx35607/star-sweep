@@ -48,5 +48,19 @@ test('recording a live replay snapshot does not change the active sortie status'
   expect(snapshotResult.savedReplayCount).toBe(1)
   expect(snapshotResult.selectionEvents).toBe(0)
   expect(snapshotResult.status).toBe('引擎运行中 · 60 Hz')
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('starsweep:replay-selected', {
+      detail: {
+        id: 'preview-only',
+        shareCode: '',
+        seed: '1234',
+        mode: 'campaign',
+        level: 1,
+        ticks: 60,
+        createdAt: Date.now(),
+      },
+    }))
+  })
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz')
 })

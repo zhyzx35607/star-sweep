@@ -86,7 +86,10 @@ impl ProjectileVirusGrid {
                     let node_index = node as usize;
                     let entity = self.node_entity[node_index];
                     node = self.next_node[node_index];
-                    if self.overlaps_bounds(usize::from(entity), search_bounds) {
+                    // The expanded bounds are only needed to locate cells by
+                    // entity center. Refine against the actual query so
+                    // targets outside it do not trigger unnecessary CCD.
+                    if self.overlaps_bounds(usize::from(entity), bounds) {
                         visit(entity);
                     }
                 }
@@ -252,6 +255,26 @@ mod tests {
             |entity| distant.push(entity),
         );
         assert!(distant.is_empty());
+    }
+
+    #[test]
+    fn projectile_grid_uses_expanded_bounds_only_for_cell_selection() {
+        let mut grid = ProjectileVirusGrid::new();
+        grid.rebuild([
+            // This indexed body sets the search padding to eight pixels.
+            (1, Aabb::new(Vec2::new(20.0, 20.0), Vec2::new(36.0, 36.0))),
+            // Its center is inside the expanded cell range, but its AABB is
+            // entirely beyond the actual query and must not be visited.
+            (2, Aabb::new(Vec2::new(66.0, 30.0), Vec2::new(74.0, 38.0))),
+        ]);
+
+        let mut visited = Vec::new();
+        grid.query_aabb(
+            Aabb::new(Vec2::new(0.0, 0.0), Vec2::new(64.0, 64.0)),
+            |entity| visited.push(entity),
+        );
+
+        assert_eq!(visited, [1]);
     }
 
     #[test]

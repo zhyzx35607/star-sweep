@@ -947,14 +947,25 @@ export function bindHangarConfigurationEvents(
         detail: { accepted: true, message: message || '仿真引擎已接受本次出击配置。' },
       }))
     }).catch(error => {
+      const message = hangarConfigurationErrorMessage(error)
       target.dispatchEvent(new CustomEvent('starsweep:configuration-applied', {
         detail: {
           accepted: false,
-          message: error instanceof Error ? error.message : '仿真引擎拒绝了本次出击配置。',
+          message,
         },
       }))
     })
   })
+}
+
+function hangarConfigurationErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) return error.message.trim()
+  if (typeof error === 'string' && error.trim()) return error.trim()
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string' && message.trim()) return message.trim()
+  }
+  return '仿真引擎未能应用本次配置，请检查出击模式、解锁条件和武器组合后重试。'
 }
 
 export function getStoredHangarConfig(): HangarConfig {

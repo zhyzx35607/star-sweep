@@ -771,24 +771,29 @@ async function getWasmModule(): Promise<WasmModule> {
 async function createConfiguredGame(config: HangarConfig, save = progressionSave): Promise<RustGame> {
   const module = await getWasmModule()
   const candidate = new module.WasmGame(config.seed)
-  if (!candidate.load_progression(
-    save.creditsExact,
-    save.level,
-    save.progression.mainPower,
-    save.progression.mainRate,
-    save.progression.wingPower,
-    save.progression.wingRate,
-    save.techMask,
-    save.prestige,
-    save.starCoreShards,
-    save.campaignCompleted,
-    save.achievements,
-    save.encyclopedia,
-  )) throw new Error('游戏引擎无法读取当前飞行员档案。')
-  configureWasmGame(candidate, config)
-  if (!candidate.set_squad_command(selectedCommand)) throw new Error('无法应用当前小队指令。')
-  candidate.set_pointer(pointer.x, pointer.y, true)
-  return candidate
+  try {
+    if (!candidate.load_progression(
+      save.creditsExact,
+      save.level,
+      save.progression.mainPower,
+      save.progression.mainRate,
+      save.progression.wingPower,
+      save.progression.wingRate,
+      save.techMask,
+      save.prestige,
+      save.starCoreShards,
+      save.campaignCompleted,
+      save.achievements,
+      save.encyclopedia,
+    )) throw new Error('游戏引擎无法读取当前飞行员档案。')
+    configureWasmGame(candidate, config)
+    if (!candidate.set_squad_command(selectedCommand)) throw new Error('无法应用当前小队指令。')
+    candidate.set_pointer(pointer.x, pointer.y, true)
+    return candidate
+  } catch (error) {
+    candidate.free()
+    throw error
+  }
 }
 
 async function installGame(candidate: RustGame, config: HangarConfig, save = progressionSave): Promise<void> {
@@ -1434,7 +1439,15 @@ bindHangarConfigurationEvents(window, async config => {
   preparedConfigKey = configKey
   try {
     const candidate = await preparation
-    if (preparedGamePromise === preparation && !running) await installGame(candidate, config, save)
+    if (preparedGamePromise !== preparation || runtimeConfigKey(pendingHangarConfig, progressionSave) !== configKey) {
+      candidate.free()
+      throw new Error('机库配置在载入期间发生变化，请重新点击「应用本次出击配置」。')
+    }
+    if (running) {
+      candidate.free()
+      throw new Error('出击已启动，机库配置将在下一次出击前应用。')
+    }
+    await installGame(candidate, config, save)
   } catch (error) {
     if (preparedGamePromise === preparation) {
       preparedGamePromise = null
@@ -1447,7 +1460,9 @@ bindHangarConfigurationEvents(window, async config => {
 
 window.addEventListener('starsweep:replay-selected', event => {
   const record = (event as CustomEvent<ReplayRecord>).detail
-  if (record) status.textContent = `已选择回放 · ${runModeLabel(record.mode)} · 第 ${record.level} 关`
+  // Selecting an entry only previews it in the theatre; it does not replace
+  // the currently running campaign or its live status.
+  if (record && replayPlayback) status.textContent = `已选择回放 · ${runModeLabel(record.mode)} · 第 ${record.level} 关`
 })
 
 window.addEventListener('starsweep:replay-ghost', event => {
