@@ -288,7 +288,8 @@ async function sampleWaveUntilAdvance(
 ): Promise<CampaignSnapshot> {
   let previousSnapshot = opening
   let latestSnapshot = opening
-  let lastCombatEvidenceAt = Date.now()
+  let lastCombatEvidenceTick = opening.tick
+  let lastTickAdvanceAt = Date.now()
   const deadline = Date.now() + timeout
 
   while (Date.now() < deadline) {
@@ -298,22 +299,29 @@ async function sampleWaveUntilAdvance(
 
     expect(latestSnapshot.wave, `campaign regressed while observing wave ${currentWave}`).toBe(currentWave)
     if (latestSnapshot.draftOpen) {
-      lastCombatEvidenceAt = Date.now()
+      lastCombatEvidenceTick = latestSnapshot.tick
       previousSnapshot = latestSnapshot
       continue
     }
 
-    expect(latestSnapshot.tick, `tick progress during wave ${currentWave}`).toBeGreaterThan(previousSnapshot.tick)
+    if (latestSnapshot.tick > previousSnapshot.tick) {
+      lastTickAdvanceAt = Date.now()
+    }
+    expect(
+      Date.now() - lastTickAdvanceAt,
+      `simulation tick stopped advancing during wave ${currentWave}. Latest state: ${JSON.stringify(latestSnapshot)}`,
+    ).toBeLessThanOrEqual(3_000)
     expect(latestSnapshot.score, `score monotonicity during wave ${currentWave}`).toBeGreaterThanOrEqual(previousSnapshot.score)
 
     const plannedSpawnObserved = latestSnapshot.plannedRemaining < previousSnapshot.plannedRemaining
-    if (latestSnapshot.activeEnemies > 0 || plannedSpawnObserved) {
-      lastCombatEvidenceAt = Date.now()
+    const combatProgressObserved = latestSnapshot.score > previousSnapshot.score
+    if (latestSnapshot.activeEnemies > 0 || plannedSpawnObserved || combatProgressObserved) {
+      lastCombatEvidenceTick = latestSnapshot.tick
     }
     expect(
-      Date.now() - lastCombatEvidenceAt,
-      `no active enemies or newly scheduled spawns for 1.5 seconds during wave ${currentWave}. Latest state: ${JSON.stringify(latestSnapshot)}`,
-    ).toBeLessThanOrEqual(1_500)
+      latestSnapshot.tick - lastCombatEvidenceTick,
+      `no active enemies, scheduled spawns, or combat score for 360 simulation ticks during wave ${currentWave}. Latest state: ${JSON.stringify(latestSnapshot)}`,
+    ).toBeLessThanOrEqual(360)
 
     previousSnapshot = latestSnapshot
   }

@@ -60,6 +60,8 @@ const CAMPAIGN_SAMPLES: [u16; 32] = [
     150, 180, 200, 250, 295, 300, 350, 400,
 ];
 const CAMPAIGN_FINALE_LEVELS: [u16; 3] = [300, 400, 500];
+const PERF_MEAN_BUDGET_MS: f64 = 1.2;
+const PERF_P99_BUDGET_MS: f64 = 2.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EncounterMeasurement {
@@ -3180,9 +3182,12 @@ fn perf_bench() -> Result<(), String> {
         .ok_or_else(|| "performance benchmark produced no planner timings".to_owned())?;
     let simulation_p99 = percentile(&simulation_samples, 99)
         .ok_or_else(|| "performance benchmark produced no simulation timings".to_owned())?;
-    let over_budget_ticks = samples.iter().filter(|sample| **sample >= 2.5).count();
+    let ticks_at_or_over_p99_budget = samples
+        .iter()
+        .filter(|sample| **sample >= PERF_P99_BUDGET_MS)
+        .count();
     println!(
-        "512 viruses + 4,096 projectiles (1,000 persistent W1 ricochets) + 1,024 persistent hostile orbs + 10 ships (one pilot + nine production AI decisions per tick): samples={MEASURED_TICKS} mean={mean_ms:.4}ms/tick p99={p99:.4}ms/tick planner={planner_ms:.4}ms planner_p99={planner_p99:.4}ms simulation={simulation_ms:.4}ms simulation_p99={simulation_p99:.4}ms ticks_over_p99_budget={over_budget_ticks} state={:016x}",
+        "512 viruses + 4,096 projectiles (1,000 persistent W1 ricochets) + 1,024 persistent hostile orbs + 10 ships (one pilot + nine production AI decisions per tick): samples={MEASURED_TICKS} mean={mean_ms:.4}ms/tick p99={p99:.4}ms/tick planner={planner_ms:.4}ms planner_p99={planner_p99:.4}ms simulation={simulation_ms:.4}ms simulation_p99={simulation_p99:.4}ms ticks_at_or_over_p99_budget={ticks_at_or_over_p99_budget} budget=mean<{PERF_MEAN_BUDGET_MS:.2}ms/tick,p99<{PERF_P99_BUDGET_MS:.2}ms/tick state={:016x}",
         world.state_hash()
     );
     #[cfg(feature = "bench-profile")]
@@ -3219,9 +3224,9 @@ fn perf_bench() -> Result<(), String> {
             projectile[3] as f64 / MEASURED_TICKS as f64,
         );
     }
-    if mean_ms >= 1.2 || p99 >= 2.5 {
+    if mean_ms >= PERF_MEAN_BUDGET_MS || p99 >= PERF_P99_BUDGET_MS {
         return Err(format!(
-            "performance budget exceeded: mean={mean_ms:.4}ms p99={p99:.4}ms"
+            "performance budget exceeded: mean={mean_ms:.4}ms (budget <{PERF_MEAN_BUDGET_MS:.2}ms/tick), p99={p99:.4}ms (budget <{PERF_P99_BUDGET_MS:.2}ms/tick)"
         ));
     }
     Ok(())
