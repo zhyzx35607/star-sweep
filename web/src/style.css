@@ -2536,7 +2536,94 @@ body {
 
   .telemetry-row {
     justify-content: flex-start;
-    font-size: 11px;
-    line-height: 1.45;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .telemetry-row > span {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .overdrive-hud {
+    gap: 7px;
+    padding: 6px 8px;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .overdrive-hud > i {
+    width: clamp(48px, 18vw, 72px);
+    height: 6px;
+  }
+
+  .overdrive-hud > span:last-child {
+    min-width: 30px;
+  }
+
+  .readout {
+    display: none;
+  }
+
+  .viewport-foot > span:last-child {
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .mobile-overdrive {
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 360px) {
+  .arcade-hud {
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+    justify-items: stretch;
+  }
+
+  .telemetry-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    min-width: 0;
+    gap: 6px 8px;
+    padding: 7px;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .telemetry-row > span {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .telemetry-row > [data-stat="weapons"] {
+    grid-column: 1 / -1;
+  }
+
+  .telemetry-row b {
+    overflow-wrap: anywhere;
+  }
+
+  .boss-hud-label {
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+}
+
+@media (min-width: 361px) and (max-width: 400px) {
+  .boss-hud-label {
+    flex-wrap: wrap;
+    font-size: 12px;
+    line-height: 1.35;
   }
 }

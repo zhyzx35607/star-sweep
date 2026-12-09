@@ -14,6 +14,14 @@ type CampaignSnapshot = {
   shield: number
   runMode: string
   engineStatus: string
+  draftOpen: boolean
+  draftChoices: number
+  rafCallbacks: number
+  rafPending: number
+  rafLastDurationMs: number
+  rafMaxDurationMs: number
+  rafLastError: string
+  pageHeartbeat: number
 }
 
 test('a solo campaign keeps spawning, advances waves, and stays readable through extended w1 combat', async ({ page }) => {
@@ -56,13 +64,36 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
     // a practical CI interval without changing game state or bypassing WASM.
     let accelerateCombat = false
     let virtualTime = performance.now()
+    const diagnostics = {
+      rafCallbacks: 0,
+      rafPending: 0,
+      rafLastDurationMs: 0,
+      rafMaxDurationMs: 0,
+      rafLastError: '',
+      pageHeartbeat: 0,
+    }
+    Object.assign(window, { __campaignSoakDiagnostics: diagnostics })
+    window.setInterval(() => { diagnostics.pageHeartbeat++ }, 250)
     const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
     const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
     window.requestAnimationFrame = callback => {
       if (!accelerateCombat) return nativeRequestAnimationFrame(callback)
+      diagnostics.rafPending++
       return window.setTimeout(() => {
         virtualTime += 100
-        callback(virtualTime)
+        diagnostics.rafPending--
+        diagnostics.rafCallbacks++
+        const startedAt = performance.now()
+        try {
+          callback(virtualTime)
+        } catch (error) {
+          diagnostics.rafLastError = error instanceof Error ? error.stack ?? error.message : String(error)
+          throw error
+        } finally {
+          const duration = performance.now() - startedAt
+          diagnostics.rafLastDurationMs = duration
+          diagnostics.rafMaxDurationMs = Math.max(diagnostics.rafMaxDurationMs, duration)
+        }
       }, 16)
     }
     window.cancelAnimationFrame = handle => {
@@ -214,6 +245,15 @@ async function readCampaignSnapshot(page: import('@playwright/test').Page): Prom
     const shield = Number((document.querySelector('#hudShield')?.textContent ?? '0').replace(/[^0-9]/g, '')) || 0
     const runMode = (document.querySelector<HTMLSelectElement>('#runMode')?.value ?? 'unknown')
     const engineStatus = (document.querySelector('#status')?.textContent ?? '').trim()
+    const draft = document.querySelector<HTMLDialogElement>('#roguelikeDraft')
+    const diagnostics = (window as typeof window & { __campaignSoakDiagnostics?: {
+      rafCallbacks: number
+      rafPending: number
+      rafLastDurationMs: number
+      rafMaxDurationMs: number
+      rafLastError: string
+      pageHeartbeat: number
+    } }).__campaignSoakDiagnostics
     return {
       tick,
       score,
@@ -225,6 +265,14 @@ async function readCampaignSnapshot(page: import('@playwright/test').Page): Prom
       shield,
       runMode,
       engineStatus,
+      draftOpen: draft?.open ?? false,
+      draftChoices: draft?.querySelectorAll('[data-draft-choice]').length ?? 0,
+      rafCallbacks: diagnostics?.rafCallbacks ?? 0,
+      rafPending: diagnostics?.rafPending ?? 0,
+      rafLastDurationMs: diagnostics?.rafLastDurationMs ?? 0,
+      rafMaxDurationMs: diagnostics?.rafMaxDurationMs ?? 0,
+      rafLastError: diagnostics?.rafLastError ?? '',
+      pageHeartbeat: diagnostics?.pageHeartbeat ?? 0,
     }
   })
 }

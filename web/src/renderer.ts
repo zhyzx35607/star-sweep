@@ -1862,7 +1862,9 @@ const compositeFragmentShader = `#version 300 es
   vec3 toneMapAces(vec3 value) {
     value = clamp(value * 0.94, vec3(0.0), vec3(2.0));
     vec3 mapped = (value * (2.51 * value + 0.03)) / (value * (2.43 * value + 0.59) + 0.14);
-    return clamp(mapped, vec3(0.0), vec3(0.90));
+    // Leave display headroom for antialiasing, browser compositing, and dense
+    // stacks of saturated effects. No scene pixel should approach white.
+    return clamp(mapped, vec3(0.0), vec3(0.82));
   }
   void main() {
     vec2 cameraUv = (uv - 0.5) / max(0.5, uZoom) + 0.5 - uCameraOffset;

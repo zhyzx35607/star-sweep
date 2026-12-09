@@ -17,6 +17,7 @@ const EMPTY: u32 = u32::MAX;
 #[derive(Clone)]
 pub(crate) struct ProjectileVirusGrid {
     cell_head: Box<[u32; PROJECTILE_GRID_CELLS]>,
+    row_occupied: Box<[u32; PROJECTILE_GRID_ROWS]>,
     next_node: Box<[u32; PROJECTILE_GRID_NODES]>,
     node_entity: Box<[u16; PROJECTILE_GRID_NODES]>,
     overflow_entities: Box<[u16; MAX_VIRUSES]>,
@@ -30,6 +31,7 @@ impl ProjectileVirusGrid {
     pub(crate) fn new() -> Self {
         Self {
             cell_head: Box::new([EMPTY; PROJECTILE_GRID_CELLS]),
+            row_occupied: Box::new([0; PROJECTILE_GRID_ROWS]),
             next_node: Box::new([EMPTY; PROJECTILE_GRID_NODES]),
             node_entity: Box::new([0; PROJECTILE_GRID_NODES]),
             overflow_entities: Box::new([0; MAX_VIRUSES]),
@@ -45,6 +47,7 @@ impl ProjectileVirusGrid {
         I: IntoIterator<Item = (u16, Aabb)>,
     {
         self.cell_head.fill(EMPTY);
+        self.row_occupied.fill(0);
         self.overflow_len = 0;
         self.node_len = 0;
         self.max_indexed_radius = 0.0;
@@ -70,9 +73,15 @@ impl ProjectileVirusGrid {
         let max_col = cell(search_bounds.max.x, PROJECTILE_GRID_COLS);
         let min_row = cell(search_bounds.min.y, PROJECTILE_GRID_ROWS);
         let max_row = cell(search_bounds.max.y, PROJECTILE_GRID_ROWS);
+        let col_count = max_col - min_col + 1;
+        let col_mask = ((1_u32 << col_count) - 1) << min_col;
         for row in min_row..=max_row {
-            for col in min_col..=max_col {
-                let mut node = self.cell_head[row * PROJECTILE_GRID_COLS + col];
+            let mut occupied = self.row_occupied[row] & col_mask;
+            let row_start = row * PROJECTILE_GRID_COLS;
+            while occupied != 0 {
+                let col = occupied.trailing_zeros() as usize;
+                occupied &= occupied - 1;
+                let mut node = self.cell_head[row_start + col];
                 while node != EMPTY {
                     let node_index = node as usize;
                     let entity = self.node_entity[node_index];
@@ -112,11 +121,13 @@ impl ProjectileVirusGrid {
         }
         let center_x = (bounds.min.x + bounds.max.x) * 0.5;
         let center_y = (bounds.min.y + bounds.max.y) * 0.5;
-        let cell_index = cell(center_y, PROJECTILE_GRID_ROWS) * PROJECTILE_GRID_COLS
-            + cell(center_x, PROJECTILE_GRID_COLS);
+        let cell_row = cell(center_y, PROJECTILE_GRID_ROWS);
+        let cell_col = cell(center_x, PROJECTILE_GRID_COLS);
+        let cell_index = cell_row * PROJECTILE_GRID_COLS + cell_col;
         let node = self.node_len;
         self.next_node[node] = self.cell_head[cell_index];
         self.node_entity[node] = entity;
+        self.row_occupied[cell_row] |= 1_u32 << cell_col;
         self.cell_head[cell_index] = node as u32;
         self.node_len += 1;
         self.max_indexed_radius = self.max_indexed_radius.max(indexed_radius);
@@ -241,6 +252,31 @@ mod tests {
             |entity| distant.push(entity),
         );
         assert!(distant.is_empty());
+    }
+
+    #[test]
+    fn row_masks_preserve_cell_and_overflow_visit_order() {
+        let mut grid = ProjectileVirusGrid::new();
+        grid.rebuild([
+            (10, Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(23.0, 23.0))),
+            (20, Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(23.0, 23.0))),
+            (30, Aabb::new(Vec2::new(1.0, 17.0), Vec2::new(7.0, 23.0))),
+            (40, Aabb::new(Vec2::new(33.0, 1.0), Vec2::new(39.0, 7.0))),
+            (
+                50,
+                Aabb::new(Vec2::new(80.0, 80.0), Vec2::new(120.0, 120.0)),
+            ),
+        ]);
+
+        let mut visited = Vec::new();
+        grid.query_aabb(
+            Aabb::new(Vec2::new(0.0, 0.0), Vec2::new(450.0, 800.0)),
+            |entity| visited.push(entity),
+        );
+
+        // Query order remains row-major, each cell's linked-list insertion
+        // order remains newest-first, and oversized entities remain last.
+        assert_eq!(visited, [40, 30, 20, 10, 50]);
     }
 
     #[test]
