@@ -53,6 +53,7 @@ impl FxEvent {
     };
 }
 
+#[derive(Clone)]
 pub(crate) struct FxBuffer {
     events: [FxEvent; MAX_FX_EVENTS],
     len: usize,

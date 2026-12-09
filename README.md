@@ -1,12 +1,12 @@
-# StarSweep
+# StarSweep · 深空清道夫
 
 [![CI](https://github.com/zhyzx35607/star-sweep/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhyzx35607/star-sweep/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Play online](https://img.shields.io/badge/Play-GitHub%20Pages-36cfc9)](https://zhyzx35607.github.io/star-sweep/)
 
-StarSweep is a deterministic deep-space action game built on a 12-crate Rust simulation and a WebAssembly browser client.
+StarSweep 是一款确定性深空动作游戏，使用 12 个 Rust Crate 构建模拟核心，并通过 WebAssembly 在浏览器运行。
 
-**Play:** https://zhyzx35607.github.io/star-sweep/
+**在线游玩：** https://zhyzx35607.github.io/star-sweep/
 
-## Architecture
+## 架构
 
 ```text
 starsweep-math ─ starsweep-grid ─ starsweep-content
@@ -15,31 +15,81 @@ starsweep-combat ─ starsweep-director ─ starsweep-boss
                          │
 starsweep-roguelike ─ starsweep-economy ─ starsweep-ai
                          │
-starsweep-core ─ starsweep-replay ─ starsweep-wasm ─ WebGL2 client
+starsweep-core ─ starsweep-replay ─ starsweep-wasm ─ WebGL2 客户端
 ```
 
-The native simulation runs at a fixed 60 Hz. Its catalogs define 21 virus species, 20 authored bosses with three phases each, 18 support weapons and evolutions, 12 weapon fusions, six sectors, deterministic replays, squad tactics, and roguelike builds. The browser reads a packed linear-memory view of the Rust simulation.
+原生模拟以固定 60 Hz 运行，包含 21 种病毒、20 位各具三阶段机制的 Boss、18 把副武器及进化、12 种融合、六大星区、确定性录像、小队战术与肉鸽构筑。浏览器从同一模拟读取紧凑线性内存快照。
 
-## Weapon fusions
+## 副武器目录
 
-| Pair | Fusion |
+| ID | 武器 | 战术定位 | 元素 | 解锁关卡 |
+| --- | --- | --- | --- | ---: |
+| w1 | 能量弹珠炮 | 弹射 | 辐射 | L1 |
+| w2 | 日冕喷焰器 | 范围 | 热能 | L1 |
+| w3 | 轨道激光炮 | 精准 | 辐射 | L10 |
+| w4 | 追踪导弹 | 精准 | 热能 | L20 |
+| w5 | 星环浮游炮 | 护航 | 辐射 | L30 |
+| w6 | 先锋狙击机 | 支援 | 雷电 | L40 |
+| w7 | 双联增幅线 | 支援 | 辐射 | L50 |
+| w8 | 电锯切割器 | 范围 | 热能 | L60 |
+| w9 | 酸液喷射器 | 范围 | 腐蚀 | L70 |
+| w10 | 时间缓滞场 | 控制 | 极寒 | L80 |
+| w11 | 地狱塔 | 精准 | 热能 | L100 |
+| w12 | 引力晶泡机 | 控制 | 极寒 / 引力 | L120 |
+| w13 | 蜂群导弹 | 范围 | 雷电 | L130 |
+| w14 | 黑洞发生器 | 控制 | 引力 | L140 |
+| w15 | 圣光庇护 | 支援 | 辐射 | L150 |
+| w16 | 连锁闪电 | 连锁 | 雷电 | L160 |
+| w17 | 激光利刃 | 刃击 | 辐射 / 热能 | L170 |
+| w18 | 核弹发射器 | 终极 | 辐射 / 热能 | L180 |
+
+## Boss 战役
+
+每位 Boss 都有三阶段递进机制、明确预警的攻击与可破坏部件。下表概述各自的演出特色。
+
+| Boss | 名称 | 首次登场 | 标志机制 |
+| --- | --- | ---: | --- |
+| APEX-01 | 疾风迅影 | L5 | 冲刺攻击、追踪扇形弹幕与延迟爆发 |
+| TITAN-02 | 震荡巨像 | L10 | 反弹冲锋、引力弹幕与召唤支援 |
+| CHRONO-03 | 泥沼时钟 | L15 | 相位转移、延迟雷区与黑洞牵引 |
+| BROOD-04 | 霓虹母巢 | L20 | 召唤幼体、追踪弹幕与布雷 |
+| CYCLONE-05 | 飓风双镰 | L25 | 扫掠激光、折射墙与冲刺攻击 |
+| MIASMA-06 | 瘴气菌皇 | L30 | 安全通道与可破坏的减危节点 |
+| CRIMSON-07 | 猩红血皇 | L35 | 追踪弹幕、召唤与恢复阶段 |
+| FURY-08 | 熔核狂狮 | L40 | 穿越预警通道的连续冲锋与突进 |
+| NOVA-09 | 殉爆恒星 | L45 | 相位转移、延迟雷区与可破坏危险节点 |
+| LANCE-10 | 折跃枪骑 | L50 | 高速冲锋、突进与扫射激光 |
+| PULSAR-11 | 磁暴脉冲星 | L55 | 周期性极性场、螺旋弹幕与雷区 |
+| PRISM-12 | 棱镜光尊 | L60 | 折射弹幕墙、激光牢笼与相位转移 |
+| GLACIER-13 | 极寒霜后 | L65 | 相位转移、波幕弹幕与延迟雷区 |
+| HUNTER-14 | 天眼猎杀者 | L70 | 扫掠激光、追踪弹幕与召唤支援 |
+| AEGIS-15 | 圣盾堡垒 | L75 | 可破坏防御网络与相位变化攻击 |
+| WRAITH-16 | 量子魅影 | L80 | 相位转移、折射弹幕墙与延迟雷区 |
+| MAW-17 | 虚空巨噬 | L85 | 黑洞牵引、吞噬成长与召唤 |
+| SERAPH-18 | 纳米圣愈 | L90 | 恢复阶段、环形弹幕与安全通道 |
+| HYDRA-19 | 裂变九头蛇 | L95 | 可破坏网络、螺旋弹幕与延迟爆发 |
+| NEXUS-20 | 折跃枢纽 | L100 | 激光牢笼中的相位转移、召唤与可破坏节点 |
+
+## 武器融合
+
+| 组合 | 融合技 |
 | --- | --- |
-| w1 + w16 | Arc Ball Lightning Field |
-| w1 + w7 | Eternal Prism Array |
-| w2 + w9 | Volatile Melt |
-| w3 + w17 | Cross-Blade Verdict |
-| w4 + w13 | Saturation Strike Command |
-| w5 + w6 | Hunter Mark Network |
-| w8 + w15 | Holy Saw Bastion |
-| w10 + w14 | Gravitational Prison |
-| w11 + w9 | Melt Armor Ray |
-| w12 + w16 | Thunder Crystal Chain |
-| w14 + w1 | Orbital Marble Slingshot |
-| w18 + w10 | Nuclear Winter |
+| w1 + w16 | 电弧弹球场 |
+| w1 + w7 | 永动棱镜阵 |
+| w2 + w9 | 焦熔剧毒爆 |
+| w3 + w17 | 光刃十字裁决 |
+| w4 + w13 | 饱和打击指挥链 |
+| w5 + w6 | 猎杀蜂群网络 |
+| w8 + w15 | 神圣锯刃壁垒 |
+| w10 + w14 | 引力奇点监狱 |
+| w11 + w9 | 熔甲穿透射线 |
+| w12 + w16 | 雷爆晶泡链 |
+| w14 + w1 | 轨道弹球加速器 |
+| w18 + w10 | 时停核冬降临 |
 
-## Run locally
+## 本地运行
 
-Requirements are Rust stable with `wasm32-unknown-unknown`, `wasm-pack`, and Node.js 20 or newer.
+需要 Rust stable、`wasm32-unknown-unknown`、`wasm-pack` 和 Node.js 20 以上版本。
 
 ```sh
 npm ci
@@ -47,7 +97,7 @@ wasm-pack build crates/starsweep-wasm --target web --release --out-dir ../../web
 npm run dev
 ```
 
-Run validation and native simulation tools with:
+运行验证和原生仿真工具：
 
 ```sh
 npm run typecheck
@@ -62,6 +112,6 @@ cargo run --release -p starsweep-sim-cli -- ai-bench
 cargo run --release -p starsweep-sim-cli -- perf-bench
 ```
 
-The browser uses a WebGL2 renderer when available and falls back to Canvas2D. Its procedural Web Audio engine has independent master, music, and effects levels, a mute control, four music scenes, and 54 authored sound profiles. Legacy browser saves are copied to the v3 local-storage namespace while their original data remains intact.
+浏览器优先使用 WebGL2，环境不支持时自动回退到 Canvas2D。程序化 Web Audio 提供独立主音量、音乐和音效控制、一键静音、四种音乐场景及 56 种音效配置。旧版浏览器存档会复制到 v3 本地存储空间，并保留原始数据。
 
-This project is released under the MIT License. See [LICENSE](LICENSE).
+本项目使用 MIT License，详见 [LICENSE](LICENSE)。

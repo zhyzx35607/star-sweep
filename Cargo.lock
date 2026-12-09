@@ -93,8 +93,11 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "starsweep-ai"
 version = "3.0.0"
 dependencies = [
+ "starsweep-combat",
+ "starsweep-content",
  "starsweep-core",
  "starsweep-math",
+ "starsweep-roguelike",
 ]
 
 [[package]]
@@ -136,6 +139,7 @@ name = "starsweep-director"
 version = "3.0.0"
 dependencies = [
  "starsweep-content",
+ "starsweep-economy",
  "starsweep-math",
 ]
 
@@ -160,6 +164,7 @@ version = "3.0.0"
 dependencies = [
  "starsweep-core",
  "starsweep-math",
+ "starsweep-roguelike",
 ]
 
 [[package]]
@@ -171,6 +176,7 @@ name = "starsweep-sim-cli"
 version = "3.0.0"
 dependencies = [
  "rayon",
+ "starsweep-ai",
  "starsweep-combat",
  "starsweep-content",
  "starsweep-core",
@@ -182,9 +188,15 @@ dependencies = [
 name = "starsweep-wasm"
 version = "3.0.0"
 dependencies = [
+ "starsweep-ai",
+ "starsweep-combat",
  "starsweep-content",
  "starsweep-core",
+ "starsweep-director",
+ "starsweep-economy",
  "starsweep-math",
+ "starsweep-replay",
+ "starsweep-roguelike",
  "wasm-bindgen",
 ]
 

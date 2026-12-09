@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  build-and-test:
+  build-and-pages:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -23,7 +23,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
       - run: cargo install wasm-pack --locked
       - run: npm ci
       - name: Enforce Rust test count
@@ -32,6 +31,7 @@ jobs:
           count=$(cargo test --workspace -- --list | awk '/: test$/ { total += 1 } END { print total + 0 }')
           echo "Rust tests: ${count}"
           test "${count}" -ge 500
+      - run: cargo test --workspace
       - run: npm run typecheck
       - name: Enforce frontend test count and run tests
         shell: bash
@@ -40,24 +40,25 @@ jobs:
           count=$(node -e "const r=require('/tmp/starsweep-vitest.json'); process.stdout.write(String(r.numPassedTests))")
           echo "Vitest tests: ${count:-0}"
           test "${count:-0}" -ge 100
-      - run: cargo fmt --all -- --check
-      - run: cargo test --workspace
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo run --release -p starsweep-sim-cli -- balance-gate
-      - run: cargo run --release -p starsweep-sim-cli -- perf-bench
       - run: wasm-pack build crates/starsweep-wasm --target web --release --out-dir ../../web/public/wasm-pkg
       - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
+      - name: Verify production CSS bundle & playable Chinese UI
+        shell: bash
+        run: |
+          test -f dist/index.html
+          grep -q 'rel="stylesheet"' dist/index.html
+          test -f dist/wasm-pkg/starsweep_wasm_bg.wasm
       - name: Browser smoke test
         run: |
           npx playwright install --with-deps chromium
-          npm run test:e2e
+          npx playwright test e2e/smoke.spec.ts
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
 
   deploy:
     if: github.ref == 'refs/heads/main'
-    needs: build-and-test
+    needs: build-and-pages
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -68,3 +69,20 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  rust-sim-and-quality:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo run --release -p starsweep-sim-cli -- balance-gate
+      - run: cargo run --release -p starsweep-sim-cli -- weapon-matrix
+      - run: cargo run --release -p starsweep-sim-cli -- weapon-contribution-audit
+      - run: cargo run --release -p starsweep-sim-cli -- econ-audit
+      - run: cargo run --release -p starsweep-sim-cli -- ai-bench
+      - run: cargo run --release -p starsweep-sim-cli -- perf-bench

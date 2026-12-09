@@ -7,7 +7,10 @@ license.workspace = true
 
 [dependencies]
 starsweep-core = { path = "../starsweep-core" }
+starsweep-combat.workspace = true
+starsweep-content.workspace = true
 starsweep-math.workspace = true
+starsweep-roguelike = { path = "../starsweep-roguelike" }
 
 [lints]
 workspace = true

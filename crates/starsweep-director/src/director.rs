@@ -2,6 +2,7 @@ use starsweep_content::{
     boss_at_level, boss_spec, sector_for_level, virus_spec, BossId, FormationId, SectorId, VirusId,
     VirusRole, BOSS_SPECS, VIRUS_SPECS,
 };
+use starsweep_economy::EconomyCurve;
 
 pub const TICKS_PER_SECOND: u64 = 60;
 pub const GLOBAL_BOSS_CAP: u8 = 4;
@@ -464,6 +465,7 @@ struct Reservation {
     origin: QueueOrigin,
 }
 
+#[derive(Clone)]
 struct FixedQueue<T: Copy, const N: usize> {
     entries: [Option<T>; N],
     head: usize,
@@ -522,6 +524,7 @@ impl<T: Copy, const N: usize> FixedQueue<T, N> {
     }
 }
 
+#[derive(Clone)]
 pub struct SpawnDirector {
     level: u16,
     seed: u64,
@@ -853,7 +856,7 @@ impl SpawnDirector {
     }
 
     fn validate_request(&self, request: SpawnRequest) -> Result<SpawnRequest, QueueError> {
-        let normalized = request.normalized().ok_or_else(|| {
+        let mut normalized = request.normalized().ok_or_else(|| {
             if request.kind == SpawnKind::Boss {
                 QueueError::UnknownBoss
             } else {
@@ -871,36 +874,58 @@ impl SpawnDirector {
             if self.effective_boss_count() >= u16::from(GLOBAL_BOSS_CAP) {
                 return Err(QueueError::BossCapReached);
             }
-            return Ok(normalized);
+        } else {
+            let spec = virus_spec(normalized.virus).ok_or(QueueError::UnknownVirus)?;
+            match normalized.kind {
+                SpawnKind::Tutorial => {
+                    if spec.unlock_level <= self.level
+                        || spec.unlock_level.saturating_sub(self.level) > 5
+                    {
+                        return Err(QueueError::TutorialOutsideWindow {
+                            unlock_level: spec.unlock_level,
+                        });
+                    }
+                }
+                SpawnKind::Debut => {
+                    if spec.unlock_level != self.level {
+                        return Err(QueueError::LockedVirus {
+                            unlock_level: spec.unlock_level,
+                        });
+                    }
+                }
+                SpawnKind::Regular | SpawnKind::Elite => {
+                    if spec.unlock_level > self.level {
+                        return Err(QueueError::LockedVirus {
+                            unlock_level: spec.unlock_level,
+                        });
+                    }
+                }
+                SpawnKind::Boss => return Err(QueueError::InvalidRequest),
+            }
         }
-        let spec = virus_spec(normalized.virus).ok_or(QueueError::UnknownVirus)?;
-        match normalized.kind {
-            SpawnKind::Tutorial => {
-                if spec.unlock_level <= self.level
-                    || spec.unlock_level.saturating_sub(self.level) > 5
-                {
-                    return Err(QueueError::TutorialOutsideWindow {
-                        unlock_level: spec.unlock_level,
-                    });
-                }
-            }
-            SpawnKind::Debut => {
-                if spec.unlock_level != self.level {
-                    return Err(QueueError::LockedVirus {
-                        unlock_level: spec.unlock_level,
-                    });
-                }
-            }
-            SpawnKind::Regular | SpawnKind::Elite => {
-                if spec.unlock_level > self.level {
-                    return Err(QueueError::LockedVirus {
-                        unlock_level: spec.unlock_level,
-                    });
-                }
-            }
-            SpawnKind::Boss => return Err(QueueError::InvalidRequest),
-        }
+        normalized.health_scale_permille = self.campaign_health_scale(normalized);
         Ok(normalized)
+    }
+
+    fn campaign_health_scale(&self, request: SpawnRequest) -> u16 {
+        if matches!(request.kind, SpawnKind::Tutorial | SpawnKind::Debut) {
+            return request.health_scale_permille;
+        }
+
+        // These anchors match SimWorld::spawn_directed_virus. The curve is
+        // multiplicative so regular, elite, and boss health retain their
+        // authored level-one values. Tutorial and debut spawns keep fixed
+        // reduced health for safe previews.
+        let authored_health = match request.kind {
+            SpawnKind::Boss => 4_000.0 + f64::from(self.level) * 25.0,
+            SpawnKind::Elite => 90.0,
+            SpawnKind::Regular | SpawnKind::Tutorial | SpawnKind::Debut => 30.0,
+        };
+        let adjusted_health = EconomyCurve::default().enemy_health(self.level, authored_health);
+        let progression_scale = adjusted_health / authored_health;
+        (f64::from(request.health_scale_permille) * progression_scale)
+            .round()
+            .clamp(1.0, f64::from(u16::MAX)) as u16
     }
 
     fn enqueue_to(
@@ -1207,6 +1232,12 @@ impl SpawnDirector {
             let Ok(request) = self.validate_request(SpawnRequest::elite(virus)) else {
                 continue;
             };
+            let available_threat = self
+                .threat_budget()
+                .saturating_sub(self.active_threat_with_inflight());
+            if u16::from(request.threat_cost) > available_threat {
+                continue;
+            }
             if self.enqueue_to(QueueOrigin::Spawn, request, false).is_err() {
                 if self.deferred_queue.push_back(QueuedSpawn {
                     request,
@@ -1220,12 +1251,6 @@ impl SpawnDirector {
     }
 
     fn schedule_regular_wave(&mut self) {
-        if self.is_automatic_boss_encounter() && self.automatic_boss_encounter_active() {
-            return;
-        }
-        if self.level >= 250 && is_boss_level(self.level) {
-            return;
-        }
         let interval = self.wave_spawn_interval(self.budget_wave_index());
         if self.tick.saturating_sub(self.last_regular_schedule_tick) < interval {
             return;
@@ -1367,6 +1392,9 @@ impl SpawnDirector {
     }
 
     fn schedule_empty_screen_fallback(&mut self, events: &mut TickEvents) {
+        if self.remaining_planned_enemies() == 0 && !self.automatic_boss_encounter_active() {
+            return;
+        }
         let no_live_enemies = self.active_entity_count() == 0;
         let no_normal_requests = self.pending_non_boss_count() == 0;
         let elapsed_since_spawn = self.tick.saturating_sub(self.last_successful_spawn_tick);
@@ -1451,9 +1479,9 @@ impl SpawnDirector {
                 | (u32::from(self.finale_current_act.unwrap_or(0)) + 0xb055),
             (boss_index % 6) as u8,
         );
-        if self.validate_request(request).is_err() {
+        let Ok(request) = self.validate_request(request) else {
             return;
-        }
+        };
         let queued = QueuedSpawn {
             request,
             automatic_boss: true,
@@ -1608,10 +1636,6 @@ impl SpawnDirector {
 
     fn elapsed_ticks(&self) -> u64 {
         self.tick.saturating_sub(1)
-    }
-
-    fn is_automatic_boss_encounter(&self) -> bool {
-        is_boss_level(self.level)
     }
 
     fn update_tension(&mut self) {
@@ -1862,6 +1886,11 @@ mod tests {
         })
     }
 
+    fn expected_health_scale(level: u16, base_health: f64, base_scale: u16) -> u16 {
+        let adjusted_health = EconomyCurve::default().enemy_health(level, base_health);
+        (f64::from(base_scale) * adjusted_health / base_health).round() as u16
+    }
+
     fn contains_event(events: TickEvents, predicate: impl Fn(DirectorEvent) -> bool) -> bool {
         events.iter().any(predicate)
     }
@@ -1957,6 +1986,72 @@ mod tests {
     fn tutorial_request_gets_safe_health_scale() {
         let request = SpawnRequest::tutorial(VirusId::Fast).normalized().unwrap();
         assert_eq!(request.health_scale_permille, 350);
+    }
+
+    #[test]
+    fn campaign_health_curve_scales_directed_spawns_at_authored_health_anchors() {
+        let levels = [1, 47, 48, 62, 63, 180, 181, 250, 300];
+        let mut regular_scales = Vec::with_capacity(levels.len());
+        for level in levels {
+            let director = SpawnDirector::new(level);
+            let request = director
+                .validate_request(SpawnRequest::regular(VirusId::Normal))
+                .unwrap();
+            let expected = expected_health_scale(level, 30.0, 1_000);
+            assert_eq!(request.health_scale_permille, expected, "level {level}");
+            regular_scales.push(request.health_scale_permille);
+        }
+        assert!(regular_scales.windows(2).all(|pair| pair[1] > pair[0]));
+
+        let elite = SpawnDirector::new(180)
+            .validate_request(SpawnRequest::elite(VirusId::Normal))
+            .unwrap();
+        assert_eq!(
+            elite.health_scale_permille,
+            expected_health_scale(180, 90.0, 1_500)
+        );
+
+        let tutorial = SpawnDirector::new(4)
+            .validate_request(SpawnRequest::tutorial(VirusId::Fast))
+            .unwrap();
+        assert_eq!(tutorial.health_scale_permille, 350);
+
+        let debut = SpawnDirector::new(5)
+            .validate_request(SpawnRequest::debut(VirusId::Fast))
+            .unwrap();
+        assert_eq!(debut.health_scale_permille, 350);
+
+        let boss = SpawnDirector::new(180)
+            .validate_request(SpawnRequest::boss(BossId::Apex01).unwrap())
+            .unwrap();
+        assert_eq!(
+            boss.health_scale_permille,
+            expected_health_scale(180, 4_000.0 + 180.0 * 25.0, 1_000)
+        );
+    }
+
+    #[test]
+    fn automatic_boss_spawn_carries_campaign_health_scaling() {
+        let level = 55;
+        let mut director = SpawnDirector::new(level);
+        director
+            .remaining_species_budget
+            .fill([0; SPECIES_BUDGET_WIDTH]);
+        director.tutorial_spawn_scheduled = true;
+        director.debut_spawn_scheduled = true;
+        director.boss_warning_tick = Some(0);
+        let boss_request = (0..=BOSS_WARNING_TICKS)
+            .find_map(|_| {
+                spawn_events(director.advance(test_frame()))
+                    .find(|(_, request)| request.kind == SpawnKind::Boss)
+                    .map(|(_, request)| request)
+            })
+            .expect("automatic boss should dispatch after its warning");
+        let authored_boss_health = 4_000.0 + f64::from(level) * 25.0;
+        assert_eq!(
+            boss_request.health_scale_permille,
+            expected_health_scale(level, authored_boss_health, 1_000)
+        );
     }
 
     #[test]
@@ -2247,17 +2342,23 @@ mod tests {
         let mut first_ticket = None;
         for _ in 0..=BOSS_WARNING_TICKS {
             let events = director.advance(test_frame());
-            if first_ticket.is_none() {
-                first_ticket = spawn_events(events)
-                    .find(|(_, request)| request.kind == SpawnKind::Boss)
-                    .map(|(ticket, _)| ticket);
+            for (ticket, request) in spawn_events(events) {
+                if first_ticket.is_none() && request.kind == SpawnKind::Boss {
+                    first_ticket = Some(ticket);
+                }
+                director.report_spawn_result(ticket, true).unwrap();
             }
         }
-        let ticket = first_ticket.expect("first Boss should arrive after its warning");
-        director.report_spawn_result(ticket, true).unwrap();
+        assert!(
+            first_ticket.is_some(),
+            "first Boss should arrive after its warning"
+        );
         for _ in 0..BOSS_PHASE_COOLDOWN_TICKS - 1 {
             let events = director.advance(test_frame());
-            assert!(!spawn_events(events).any(|(_, request)| request.kind == SpawnKind::Boss));
+            for (ticket, request) in spawn_events(events) {
+                assert_ne!(request.kind, SpawnKind::Boss);
+                director.report_spawn_result(ticket, true).unwrap();
+            }
         }
         let events = director.advance(test_frame());
         assert!(spawn_events(events).any(|(_, request)| request.kind == SpawnKind::Boss));
@@ -2355,6 +2456,10 @@ mod tests {
     #[test]
     fn empty_screen_fallback_fires_after_twelve_seconds() {
         let mut director = SpawnDirector::new(250);
+        director
+            .remaining_species_budget
+            .fill([0; SPECIES_BUDGET_WIDTH]);
+        director.boss_warning_tick = Some(0);
         let mut fallback = false;
         for _ in 0..EMPTY_SCREEN_FALLBACK_TICKS {
             let events = director.advance(test_frame());
@@ -2363,6 +2468,116 @@ mod tests {
             });
         }
         assert!(fallback);
+    }
+
+    #[test]
+    fn exhausted_l70_and_l75_runs_clear_after_their_queued_boss_spawns() {
+        for level in [70, 75] {
+            let mut director = SpawnDirector::new(level);
+            director
+                .remaining_species_budget
+                .fill([0; SPECIES_BUDGET_WIDTH]);
+            director.tutorial_spawn_scheduled = true;
+            director.debut_spawn_scheduled = true;
+            director.boss_warning_tick = Some(0);
+
+            let mut bosses_spawned = 0;
+            for _ in 0..=BOSS_WARNING_TICKS {
+                let events = director.advance(test_frame());
+                assert!(!contains_event(events, |event| matches!(
+                    event,
+                    DirectorEvent::EmptyScreenFallback { .. }
+                )));
+                for (ticket, request) in spawn_events(events) {
+                    if request.kind == SpawnKind::Boss {
+                        bosses_spawned += 1;
+                    }
+                    director.report_spawn_result(ticket, true).unwrap();
+                }
+            }
+            assert_eq!(bosses_spawned, 1, "level {level}");
+            assert!(!director.automatic_boss_encounter_active());
+
+            for _ in 0..=EMPTY_SCREEN_FALLBACK_TICKS {
+                let events = director.advance(test_frame());
+                assert!(!contains_event(events, |event| matches!(
+                    event,
+                    DirectorEvent::EmptyScreenFallback { .. }
+                )));
+                assert_eq!(spawn_events(events).count(), 0, "level {level}");
+            }
+
+            assert_eq!(director.remaining_planned_enemies(), 0);
+            assert_eq!(director.spawn_queue_len(), 0);
+            assert_eq!(director.deferred_queue_len(), 0);
+            assert_eq!(director.in_flight_len(), 0);
+            assert_eq!(director.effective_boss_count(), 0);
+        }
+    }
+
+    #[test]
+    fn campaign_regular_waves_continue_during_high_level_boss_encounters() {
+        for level in [250, 300] {
+            let mut director = SpawnDirector::new(level);
+            let initial_planned_enemies = director.remaining_planned_enemies();
+            let expected_bosses = if is_endgame_boss_level(level) {
+                20
+            } else {
+                usize::from(boss_pack_size(level))
+            };
+            let mut bosses_spawned = 0;
+            let mut regular_spawns = 0_u32;
+            let mut regulars_overlapped_boss_encounter = false;
+
+            for _ in 0..10_000 {
+                let events = director.advance(test_frame());
+                assert!(
+                    events.state().effective_boss_count <= u16::from(GLOBAL_BOSS_CAP),
+                    "level {level} exceeded the global Boss cap"
+                );
+                for (ticket, request) in spawn_events(events) {
+                    if request.kind == SpawnKind::Boss {
+                        bosses_spawned += 1;
+                    } else if request.kind == SpawnKind::Regular {
+                        regular_spawns += 1;
+                        regulars_overlapped_boss_encounter |= bosses_spawned < expected_bosses;
+                    }
+                    director.report_spawn_result(ticket, true).unwrap();
+                    assert!(director.effective_boss_count() <= u16::from(GLOBAL_BOSS_CAP));
+                }
+                if bosses_spawned == expected_bosses && regular_spawns > 0 {
+                    break;
+                }
+            }
+
+            assert_eq!(bosses_spawned, expected_bosses, "level {level}");
+            assert!(
+                regular_spawns > 0,
+                "level {level} did not schedule regular waves"
+            );
+            assert!(
+                regulars_overlapped_boss_encounter,
+                "level {level} paused regular-wave scheduling until its Boss pack finished"
+            );
+            let pending_regular_spawns = director
+                .spawn_queue
+                .iter()
+                .chain(director.deferred_queue.iter())
+                .chain(
+                    director
+                        .in_flight
+                        .iter()
+                        .flatten()
+                        .map(|reservation| reservation.queued),
+                )
+                .filter(|queued| queued.request.kind == SpawnKind::Regular)
+                .count() as u32;
+            assert_eq!(
+                initial_planned_enemies,
+                director.remaining_planned_enemies() + regular_spawns + pending_regular_spawns,
+                "level {level} regular-wave scheduling must conserve its campaign budget"
+            );
+        }
     }
 
     #[test]

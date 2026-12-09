@@ -207,6 +207,7 @@ pub(crate) struct Shot {
     pub(crate) recent: RecentHits,
 }
 
+#[derive(Clone)]
 pub(crate) struct ProjectilePool {
     pub(crate) slots: Slots<MAX_PROJECTILES>,
     ricochet_split_count: usize,
@@ -410,6 +411,7 @@ impl ProjectilePool {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct EnemyOrbPool {
     pub(crate) slots: Slots<MAX_ENEMY_ORBS>,
     pub(crate) current: Box<[Vec2]>,

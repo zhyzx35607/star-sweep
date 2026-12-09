@@ -167,6 +167,7 @@ pub enum SpawnError {
     Invalid,
 }
 
+#[derive(Clone)]
 pub(crate) struct ShipPool {
     pub(crate) slots: Slots<MAX_SHIPS>,
     pub(crate) current: Box<[Vec2]>,
@@ -420,6 +421,7 @@ impl ShipPool {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct VirusPool {
     pub(crate) slots: Slots<MAX_VIRUSES>,
     pub(crate) current: Box<[Vec2]>,

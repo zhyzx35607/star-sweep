@@ -20,6 +20,7 @@ impl EntityId {
 ///
 /// Inserts append to the dense list. Removing an entry swaps in the last
 /// live index. Freed indices are reused most-recently-freed first.
+#[derive(Clone)]
 pub struct Slots<const CAPACITY: usize> {
     generations: Box<[u16]>,
     dense_positions: Box<[u32]>,

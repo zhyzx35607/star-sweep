@@ -44,6 +44,7 @@ pub struct BossHud {
     pub parts: [Option<BossPartView>; MAX_BOSS_PARTS],
 }
 
+#[derive(Clone)]
 pub(crate) struct BossEncounters {
     runtimes: Box<[Option<BossRuntime>]>,
     owners: Box<[Option<EntityId>; MAX_VIRUSES]>,

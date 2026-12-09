@@ -12,7 +12,13 @@ wasm-opt = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+starsweep-ai = { path = "../starsweep-ai" }
+starsweep-combat = { path = "../starsweep-combat" }
 starsweep-core = { path = "../starsweep-core" }
+starsweep-director = { path = "../starsweep-director" }
+starsweep-economy = { path = "../starsweep-economy" }
+starsweep-replay = { path = "../starsweep-replay" }
+starsweep-roguelike = { path = "../starsweep-roguelike" }
 starsweep-math.workspace = true
 starsweep-content.workspace = true
 wasm-bindgen = "0.2"

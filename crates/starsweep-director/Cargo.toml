@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 starsweep-content = { path = "../starsweep-content" }
+starsweep-economy = { path = "../starsweep-economy" }
 starsweep-math = { path = "../starsweep-math" }
 
 [lints]

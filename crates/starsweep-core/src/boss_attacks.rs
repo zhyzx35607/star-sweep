@@ -202,6 +202,7 @@ struct AttackRecord {
     end_tick: u64,
 }
 
+#[derive(Clone)]
 pub struct BossAttacks {
     records: [Option<AttackRecord>; MAX_BOSS_ATTACKS],
     len: usize,

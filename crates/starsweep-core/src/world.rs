@@ -645,6 +645,7 @@ pub enum CombatBuffKind {
     PowerAndRate,
 }
 
+#[derive(Clone)]
 pub struct SimWorld {
     tick: u64,
     seed: u32,
@@ -1383,6 +1384,16 @@ impl SimWorld {
                     .overdrive()
                     .charge_basis_points(),
             ) / 10_000.0
+        })
+    }
+
+    /// Returns whether any live ship is inside its authoritative overdrive window.
+    #[must_use]
+    pub fn any_overdrive_active(&self) -> bool {
+        self.ships.slots.indices().iter().any(|&slot| {
+            self.ship_combat[usize::from(slot)]
+                .overdrive()
+                .is_active(self.tick)
         })
     }
 
@@ -6455,23 +6466,38 @@ impl SimWorld {
         let bosses = &self.bosses;
 
         // Most long-lived ricochets spend many ticks outside the aggregate
-        // virus bounds. Reject the complete trace before initializing the
-        // contact collector, while retaining the per-leg bounds below for
-        // traces that only partly cross the actor bounds.
+        // virus bounds. This check skips per-leg AABBs on a miss; if no boss
+        // is active, it also avoids initializing the contact collector. The
+        // union may admit false positives between ricochet legs, which still
+        // pass through the per-leg broadphase and exact CCD below.
         let mut leg_queries = [None; MAX_TRACE_LEGS];
-        let mut any_virus_bounds_overlap = false;
-        for (leg_index, leg) in traces.iter().enumerate() {
-            let query_bounds = swept_bounds(leg.start, leg.end, radius + max_virus_motion);
-            let overlaps_virus_bounds = !viruses.slots.is_empty()
-                && query_bounds.max.x >= virus_bounds_min.x
-                && query_bounds.min.x <= virus_bounds_max.x
-                && query_bounds.max.y >= virus_bounds_min.y
-                && query_bounds.min.y <= virus_bounds_max.y;
-            leg_queries[leg_index] = Some((query_bounds, overlaps_virus_bounds));
-            any_virus_bounds_overlap |= overlaps_virus_bounds;
+        let mut trace_min = Vec2::new(f32::INFINITY, f32::INFINITY);
+        let mut trace_max = Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let has_virus_targets = !viruses.slots.is_empty();
+        if has_virus_targets {
+            let padding = Vec2::splat(radius + max_virus_motion);
+            for leg in traces {
+                trace_min = trace_min.component_min(leg.start.component_min(leg.end) - padding);
+                trace_max = trace_max.component_max(leg.start.component_max(leg.end) + padding);
+            }
         }
-        if !any_virus_bounds_overlap && !has_active_bosses {
+        let trace_overlaps_virus_bounds = has_virus_targets
+            && trace_max.x >= virus_bounds_min.x
+            && trace_min.x <= virus_bounds_max.x
+            && trace_max.y >= virus_bounds_min.y
+            && trace_min.y <= virus_bounds_max.y;
+        if !trace_overlaps_virus_bounds && !has_active_bosses {
             return 0;
+        }
+        if trace_overlaps_virus_bounds {
+            for (leg_index, leg) in traces.iter().enumerate() {
+                let query_bounds = swept_bounds(leg.start, leg.end, radius + max_virus_motion);
+                let overlaps_virus_bounds = query_bounds.max.x >= virus_bounds_min.x
+                    && query_bounds.min.x <= virus_bounds_max.x
+                    && query_bounds.max.y >= virus_bounds_min.y
+                    && query_bounds.min.y <= virus_bounds_max.y;
+                leg_queries[leg_index] = Some((query_bounds, overlaps_virus_bounds));
+            }
         }
 
         self.projectile_contact_stamp = self.projectile_contact_stamp.wrapping_add(1);
@@ -6489,44 +6515,44 @@ impl SimWorld {
         );
 
         for (leg_index, leg) in traces.iter().enumerate() {
-            let (query_bounds, overlaps_virus_bounds) =
-                leg_queries[leg_index].expect("each projectile trace leg has cached bounds");
-            if overlaps_virus_bounds {
-                projectile_virus_grid.query_aabb(query_bounds, |slot| {
-                    let Some(id) = viruses.slots.id_at(usize::from(slot)) else {
-                        return;
-                    };
-                    if shot.recent.blocked(id, tick, HIT_COOLDOWN_TICKS) {
-                        return;
-                    }
-                    let index = id.index();
-                    if viruses.kind[index] == Some(VirusId::Ghost)
-                        && viruses.ability[index].phase == AbilityPhaseState::Active
-                    {
-                        return;
-                    }
-                    let target_start =
-                        viruses.previous[index].lerp(viruses.current[index], leg.time_start);
-                    let target_end =
-                        viruses.previous[index].lerp(viruses.current[index], leg.time_end);
-                    let relative_start = leg.start - target_start;
-                    let relative_end = leg.end - target_end;
-                    let combined_radius = radius + viruses.radius[index];
-                    if relative_start.x.min(relative_end.x) > combined_radius
-                        || relative_start.x.max(relative_end.x) < -combined_radius
-                        || relative_start.y.min(relative_end.y) > combined_radius
-                        || relative_start.y.max(relative_end.y) < -combined_radius
-                    {
-                        return;
-                    }
-                    let Some(time) =
-                        circle_contact_time(relative_start, relative_end, combined_radius)
-                    else {
-                        return;
-                    };
-                    let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
-                    collector.record(ProjectileTarget::Body(id), 0, global_time);
-                });
+            if let Some((query_bounds, overlaps_virus_bounds)) = leg_queries[leg_index] {
+                if overlaps_virus_bounds {
+                    projectile_virus_grid.query_aabb(query_bounds, |slot| {
+                        let Some(id) = viruses.slots.id_at(usize::from(slot)) else {
+                            return;
+                        };
+                        if shot.recent.blocked(id, tick, HIT_COOLDOWN_TICKS) {
+                            return;
+                        }
+                        let index = id.index();
+                        if viruses.kind[index] == Some(VirusId::Ghost)
+                            && viruses.ability[index].phase == AbilityPhaseState::Active
+                        {
+                            return;
+                        }
+                        let target_start =
+                            viruses.previous[index].lerp(viruses.current[index], leg.time_start);
+                        let target_end =
+                            viruses.previous[index].lerp(viruses.current[index], leg.time_end);
+                        let relative_start = leg.start - target_start;
+                        let relative_end = leg.end - target_end;
+                        let combined_radius = radius + viruses.radius[index];
+                        if relative_start.x.min(relative_end.x) > combined_radius
+                            || relative_start.x.max(relative_end.x) < -combined_radius
+                            || relative_start.y.min(relative_end.y) > combined_radius
+                            || relative_start.y.max(relative_end.y) < -combined_radius
+                        {
+                            return;
+                        }
+                        let Some(time) =
+                            circle_contact_time(relative_start, relative_end, combined_radius)
+                        else {
+                            return;
+                        };
+                        let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
+                        collector.record(ProjectileTarget::Body(id), 0, global_time);
+                    });
+                }
             }
 
             if has_active_bosses {
@@ -7254,13 +7280,27 @@ impl SimWorld {
                         80.0,
                     );
                     if self.weapon_fusions[ship_index] == Some(FusionId::HolySawBastion) {
-                        self.enemy_orbs.clear_all();
+                        let center = self.ships.current[ship_index];
+                        let radius = fusion_spec(FusionId::HolySawBastion).radius * 1.6;
+                        let radius_squared = radius * radius;
+                        let mut ordinal = 0;
+                        while ordinal < self.enemy_orbs.slots.len() {
+                            let orb_index = usize::from(self.enemy_orbs.slots.indices()[ordinal]);
+                            if (self.enemy_orbs.current[orb_index] - center).length_squared()
+                                <= radius_squared
+                            {
+                                let orb_id = self.enemy_orbs.slots.id_at(orb_index).unwrap();
+                                self.enemy_orbs.slots.remove(orb_id);
+                            } else {
+                                ordinal += 1;
+                            }
+                        }
                         self.resolve_weapon_area(
                             ship_index as u8,
                             AreaKind::SawArc,
-                            self.ships.current[ship_index],
+                            center,
                             Vec2::new(0.0, -1.0),
-                            104.0,
+                            radius,
                             self.ships.fire_damage[ship_index] * 1.6,
                             Some(Element::Radiant),
                             self.ships.fire_damage[ship_index],
@@ -7789,6 +7829,82 @@ mod tests {
         assert_eq!(world.weapon_ward_charges[ship.index()], 0);
         assert!(world.enemy_orbs.slots.is_empty());
         assert!(world.virus(enemy).unwrap().hit_points < before);
+    }
+
+    #[test]
+    fn holy_saw_bastion_extends_ward_counterattack_and_clears_nearby_orbs_only() {
+        let mut world = SimWorld::new(0xA6E1_0002);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 430.0),
+                hit_points: 100.0,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let center = world.ships.current[ship.index()];
+        let enemy = world
+            .spawn_virus(VirusSpec {
+                hit_points: 10_000.0,
+                ..VirusSpec::normal(VirusId::Normal, center + Vec2::new(0.0, -145.0))
+            })
+            .unwrap();
+        assert!(world.configure_weapon_loadout(
+            ship,
+            WeaponId::W08Saw,
+            Some(WeaponId::W15HolyWard),
+            [false, false],
+        ));
+        // Keep the periodic support pulse out of this tick so the seeded
+        // charge can exercise the fusion's collision response in isolation.
+        world.weapon_states[ship.index()][1].cooldown_ticks = 2;
+
+        // Seed one ready Ward charge so this exercises the actual collision
+        // path without waiting for its periodic pulse.
+        world.weapon_ward_charges[ship.index()] = 1;
+        world
+            .spawn_enemy_orb(EnemyOrbSpec {
+                position: center,
+                velocity: Vec2::ZERO,
+                radius: 3.0,
+                lifespan: Some(20),
+                damage: 99.0,
+            })
+            .unwrap();
+        world
+            .spawn_enemy_orb(EnemyOrbSpec {
+                position: center + Vec2::new(130.0, 0.0),
+                velocity: Vec2::ZERO,
+                radius: 3.0,
+                lifespan: Some(20),
+                damage: 1.0,
+            })
+            .unwrap();
+        world
+            .spawn_enemy_orb(EnemyOrbSpec {
+                position: center + Vec2::new(180.0, 0.0),
+                velocity: Vec2::ZERO,
+                radius: 3.0,
+                lifespan: Some(20),
+                damage: 1.0,
+            })
+            .unwrap();
+        let before = world.virus(enemy).unwrap().hit_points;
+
+        world.step(FrameInput::default());
+
+        assert_eq!(world.ship(ship).unwrap().hit_points, 100.0);
+        assert_eq!(world.weapon_ward_charges[ship.index()], 0);
+        assert!(world.virus(enemy).unwrap().hit_points < before);
+        assert!(world.enemy_orbs.slots.indices().iter().any(|slot| {
+            (world.enemy_orbs.current[usize::from(*slot)] - (center + Vec2::new(180.0, 0.0)))
+                .length_squared()
+                < 1.0
+        }));
+        assert!(!world.enemy_orbs.slots.indices().iter().any(|slot| {
+            (world.enemy_orbs.current[usize::from(*slot)] - (center + Vec2::new(130.0, 0.0)))
+                .length_squared()
+                < 1.0
+        }));
     }
 
     #[test]
@@ -10656,6 +10772,7 @@ mod tests {
         assert!(overdriven.ship_combat[ship.index()]
             .overdrive()
             .is_active(0));
+        assert!(overdriven.any_overdrive_active());
         assert_eq!(overdriven.overdrive_charge(ship), Some(0.0));
         assert!(overdriven
             .fx_events()

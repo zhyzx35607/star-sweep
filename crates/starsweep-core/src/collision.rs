@@ -14,6 +14,7 @@ const EMPTY: u32 = u32::MAX;
 /// Other weapon-area queries keep using the general 48px spatial grid. Finer
 /// cells reduce candidate scans in projectile-heavy waves while cell and
 /// overflow visitation remain deterministic and allocation-free per tick.
+#[derive(Clone)]
 pub(crate) struct ProjectileVirusGrid {
     cell_head: Box<[u32; PROJECTILE_GRID_CELLS]>,
     next_node: Box<[u32; PROJECTILE_GRID_NODES]>,

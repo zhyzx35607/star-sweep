@@ -5,10 +5,11 @@
 //! remain in the simulation engine.
 
 use crate::{
-    EntityId, FrameInput, ShipSpec, SimWorld, SpawnError, TickResult, Vec2, VirusSpec, ARENA_H,
-    ARENA_W,
+    EnemyRank, EntityId, FrameInput, ShipSpec, SimWorld, SpawnError, TickResult, Vec2, VirusSpec,
+    ARENA_H, ARENA_W,
 };
-use starsweep_content::VirusId;
+use starsweep_boss::BossPhase;
+use starsweep_content::{boss_spec, BossId, VirusId, WeaponId};
 
 /// Seed used when a sandbox is created without an explicit seed.
 pub const VIRUS_SANDBOX_DEFAULT_SEED: u32 = 0x5357_4E44;
@@ -20,6 +21,10 @@ pub enum SandboxError {
     VirusNotSelected,
     /// The underlying simulation rejected one of the preset actors.
     Spawn(SpawnError),
+    /// A selected weapon combination could not be installed on the sandbox ship.
+    InvalidLoadout,
+    /// The requested scripted Boss phase could not be reached by the simulation.
+    BossPhaseUnavailable,
 }
 
 impl From<SpawnError> for SandboxError {
@@ -36,28 +41,101 @@ pub struct VirusSandbox {
     virus_id: VirusId,
 }
 
+/// The subject and requested stage of a live encyclopedia sandbox.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SandboxSubject {
+    Virus { species: VirusId, rank: EnemyRank },
+    Boss { id: BossId, phase: u8 },
+}
+
+/// Weapon configuration applied to the sandbox's player ship.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SandboxLoadout {
+    pub primary: WeaponId,
+    pub support: Option<WeaponId>,
+    pub evolved: [bool; 2],
+}
+
+impl Default for SandboxLoadout {
+    fn default() -> Self {
+        Self {
+            primary: WeaponId::W01Ricochet,
+            support: None,
+            evolved: [false; 2],
+        }
+    }
+}
+
+/// Complete deterministic setup for one interactive encyclopedia encounter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SandboxConfig {
+    pub seed: u32,
+    pub subject: SandboxSubject,
+    pub loadout: SandboxLoadout,
+}
+
 impl VirusSandbox {
     /// Creates the preset scene with the default deterministic seed.
     ///
     /// Passing `None` returns [`SandboxError::VirusNotSelected`] before a world
     /// or any actors are created.
     pub fn new(virus_id: Option<VirusId>) -> Result<Self, SandboxError> {
-        Self::build(virus_id, VIRUS_SANDBOX_DEFAULT_SEED)
+        Self::build_legacy(virus_id, VIRUS_SANDBOX_DEFAULT_SEED)
     }
 
     /// Creates the preset scene with an explicit deterministic seed.
     pub fn with_seed(virus_id: Option<VirusId>, seed: u32) -> Result<Self, SandboxError> {
-        Self::build(virus_id, seed)
+        Self::build_legacy(virus_id, seed)
     }
 
-    fn build(virus_id: Option<VirusId>, seed: u32) -> Result<Self, SandboxError> {
-        let virus_id = virus_id.ok_or(SandboxError::VirusNotSelected)?;
-        let mut world = SimWorld::new(seed);
+    /// Creates a single-engine demonstration or trial scene with an authored
+    /// virus rank or scripted Boss phase and the requested weapon pair.
+    pub fn with_config(config: SandboxConfig) -> Result<Self, SandboxError> {
+        let mut world = SimWorld::new(config.seed);
         let ship = world.spawn_ship(preset_ship_spec())?;
-        let virus = world.spawn_virus(VirusSpec::normal(
-            virus_id,
-            Vec2::new(ARENA_W * 0.5, ARENA_H * 0.4125),
-        ))?;
+        if !world.configure_weapon_loadout(
+            ship,
+            config.loadout.primary,
+            config.loadout.support,
+            config.loadout.evolved,
+        ) {
+            return Err(SandboxError::InvalidLoadout);
+        }
+
+        let (virus, virus_id) = match config.subject {
+            SandboxSubject::Virus { species, rank } => {
+                if rank == EnemyRank::Boss {
+                    return Err(SandboxError::BossPhaseUnavailable);
+                }
+                let mut spec = ranked_virus_spec(species, rank);
+                spec.position = Vec2::new(ARENA_W * 0.5, ARENA_H * 0.4125);
+                (world.spawn_virus(spec)?, species)
+            }
+            SandboxSubject::Boss { id, phase } => {
+                if !(1..=3).contains(&phase) {
+                    return Err(SandboxError::BossPhaseUnavailable);
+                }
+                let boss = boss_spec(id).ok_or(SandboxError::BossPhaseUnavailable)?;
+                let mut spec =
+                    VirusSpec::normal(boss.virus, Vec2::new(ARENA_W * 0.5, ARENA_H * 0.25));
+                spec.rank = EnemyRank::Boss;
+                spec.radius = 42.0;
+                spec.hit_points = 2_000.0;
+                spec.max_stagger = 900.0;
+                let virus = world.spawn_scripted_boss(id, spec)?;
+                let start_health = match phase {
+                    1 => 2_000.0,
+                    2 => 1_200.0,
+                    3 => 500.0,
+                    _ => unreachable!("Boss phase was validated"),
+                };
+                if !world.set_sandbox_boss_health(virus, start_health, 2_000.0) {
+                    return Err(SandboxError::BossPhaseUnavailable);
+                }
+                prepare_boss_phase(&mut world, virus, phase)?;
+                (virus, boss.virus)
+            }
+        };
 
         Ok(Self {
             world,
@@ -65,6 +143,28 @@ impl VirusSandbox {
             virus,
             virus_id,
         })
+    }
+
+    fn build_legacy(virus_id: Option<VirusId>, seed: u32) -> Result<Self, SandboxError> {
+        let virus_id = virus_id.ok_or(SandboxError::VirusNotSelected)?;
+        let mut world = SimWorld::new(seed);
+        let ship = world.spawn_ship(preset_ship_spec())?;
+        let virus = world.spawn_virus(VirusSpec::normal(
+            virus_id,
+            Vec2::new(ARENA_W * 0.5, ARENA_H * 0.4125),
+        ))?;
+        Ok(Self {
+            world,
+            ship,
+            virus,
+            virus_id,
+        })
+    }
+
+    /// Transfers the prepared authoritative world and actor handles to a host
+    /// such as the WASM game runtime without copying or rebuilding the scene.
+    pub fn into_parts(self) -> (SimWorld, EntityId, EntityId) {
+        (self.world, self.ship, self.virus)
     }
 
     /// Returns the simulation world owned and driven by this sandbox.
@@ -98,6 +198,70 @@ impl VirusSandbox {
     }
 }
 
+fn ranked_virus_spec(species: VirusId, rank: EnemyRank) -> VirusSpec {
+    let mut spec = VirusSpec::normal(species, Vec2::new(ARENA_W * 0.5, ARENA_H * 0.4125));
+    match rank {
+        EnemyRank::Normal => {}
+        EnemyRank::Elite => {
+            spec.rank = EnemyRank::Elite;
+            spec.radius = 21.0;
+            spec.hit_points = 120.0;
+            spec.shield = if species == VirusId::Shield {
+                50.0
+            } else {
+                24.0
+            };
+            spec.armor = 0.12;
+            spec.max_stagger = 240.0;
+        }
+        EnemyRank::MiniBoss => {
+            spec.rank = EnemyRank::MiniBoss;
+            spec.radius = 31.0;
+            spec.hit_points = 500.0;
+            spec.shield = if species == VirusId::Shield {
+                160.0
+            } else {
+                90.0
+            };
+            spec.armor = 0.28;
+            spec.max_stagger = 720.0;
+        }
+        EnemyRank::Boss => unreachable!("boss rank is configured with a scripted Boss ID"),
+    }
+    spec
+}
+
+fn prepare_boss_phase(
+    world: &mut SimWorld,
+    boss: EntityId,
+    requested_phase: u8,
+) -> Result<(), SandboxError> {
+    let expected = match requested_phase {
+        1 => BossPhase::PhaseOne,
+        2 => BossPhase::PhaseTwo,
+        3 => BossPhase::PhaseThree,
+        _ => return Err(SandboxError::BossPhaseUnavailable),
+    };
+    let frame = FrameInput::IDLE;
+    for _ in 0..600 {
+        if world
+            .boss_hud(boss)
+            .is_some_and(|hud| hud.phase == expected)
+        {
+            return Ok(());
+        }
+        world.step(frame);
+    }
+    if world
+        .boss_hud(boss)
+        .is_some_and(|hud| hud.phase == expected)
+    {
+        Ok(())
+    } else {
+        Err(SandboxError::BossPhaseUnavailable)
+    }
+}
+
 fn preset_ship_spec() -> ShipSpec {
     ShipSpec {
         position: Vec2::new(ARENA_W * 0.5, ARENA_H * 0.4875),
@@ -109,10 +273,13 @@ fn preset_ship_spec() -> ShipSpec {
 
 #[cfg(test)]
 mod tests {
-    use super::{SandboxError, VirusSandbox, VIRUS_SANDBOX_DEFAULT_SEED};
+    use super::{
+        SandboxConfig, SandboxError, SandboxLoadout, SandboxSubject, VirusSandbox,
+        VIRUS_SANDBOX_DEFAULT_SEED,
+    };
     use crate::{
-        EntityId, FrameInput, FxKind, MoveIntent, PilotInput, ShipSpec, Vec2, VirusSpec, ARENA_H,
-        ARENA_W, MAX_SHIPS,
+        BossId, EnemyRank, EntityId, FrameInput, FxKind, MoveIntent, PilotInput, ShipSpec, Vec2,
+        VirusSpec, WeaponId, ARENA_H, ARENA_W, MAX_SHIPS,
     };
     use starsweep_content::VirusId;
 
@@ -328,5 +495,84 @@ mod tests {
         assert_eq!(ship.max_hit_points, 300.0);
         assert_eq!(ship.lives, ShipSpec::default().lives);
         assert!(ship.pilot);
+    }
+
+    #[test]
+    fn configured_virus_sandbox_applies_rank_and_fusion_loadout() {
+        let sandbox = VirusSandbox::with_config(SandboxConfig {
+            seed: 0xEC0_0001,
+            subject: SandboxSubject::Virus {
+                species: VirusId::Spore,
+                rank: EnemyRank::Elite,
+            },
+            loadout: SandboxLoadout {
+                primary: WeaponId::W01Ricochet,
+                support: Some(WeaponId::W16ChainLightning),
+                evolved: [true, false],
+            },
+        })
+        .unwrap();
+
+        let virus = sandbox.world().virus(sandbox.virus_handle()).unwrap();
+        assert_eq!(virus.kind, VirusId::Spore);
+        assert_eq!(virus.rank, EnemyRank::Elite);
+        assert_eq!(virus.max_hit_points, 120.0);
+        assert_eq!(
+            sandbox.world().weapon_loadout(sandbox.ship_handle()),
+            Some([
+                Some(WeaponId::W01Ricochet),
+                Some(WeaponId::W16ChainLightning)
+            ])
+        );
+    }
+
+    #[test]
+    fn configured_boss_sandbox_starts_in_each_requested_authored_phase() {
+        for phase in 1..=3 {
+            let sandbox = VirusSandbox::with_config(SandboxConfig {
+                seed: 0xB055_0001,
+                subject: SandboxSubject::Boss {
+                    id: BossId::Apex01,
+                    phase,
+                },
+                loadout: SandboxLoadout::default(),
+            })
+            .unwrap();
+
+            let hud = sandbox.world().boss_hud(sandbox.virus_handle()).unwrap();
+            assert_eq!(hud.boss, BossId::Apex01);
+            assert_eq!(hud.phase as u8, phase);
+            assert!(sandbox.world().tick() > 0);
+        }
+    }
+
+    #[test]
+    fn configured_sandbox_rejects_invalid_subject_and_weapon_pair() {
+        let invalid_boss = VirusSandbox::with_config(SandboxConfig {
+            seed: 1,
+            subject: SandboxSubject::Boss {
+                id: BossId::Apex01,
+                phase: 4,
+            },
+            loadout: SandboxLoadout::default(),
+        });
+        assert!(matches!(
+            invalid_boss,
+            Err(SandboxError::BossPhaseUnavailable)
+        ));
+
+        let invalid_loadout = VirusSandbox::with_config(SandboxConfig {
+            seed: 1,
+            subject: SandboxSubject::Virus {
+                species: VirusId::Normal,
+                rank: EnemyRank::Normal,
+            },
+            loadout: SandboxLoadout {
+                primary: WeaponId::W01Ricochet,
+                support: Some(WeaponId::W01Ricochet),
+                evolved: [false, false],
+            },
+        });
+        assert!(matches!(invalid_loadout, Err(SandboxError::InvalidLoadout)));
     }
 }

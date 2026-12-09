@@ -71,15 +71,16 @@ pub struct RebuildReport {
 /// A linear pool provides four links per entity slot on average. A body that
 /// needs more than 16 links or cannot fit in the remaining pool is checked from
 /// a fixed overflow list. Queries cost the visited cell links plus that list.
+#[derive(Clone)]
 pub struct SpatialHashGrid<const MAX_ENTITIES: usize, const NUM_CELLS: usize = GRID_CELLS> {
-    cell_head: [u32; NUM_CELLS],
-    next_node: [[u32; NODES_PER_ENTITY]; MAX_ENTITIES],
-    node_entity: [[u32; NODES_PER_ENTITY]; MAX_ENTITIES],
-    entity_bounds: [[f32; 4]; MAX_ENTITIES],
-    inserted: [bool; MAX_ENTITIES],
-    visit_stamp: [u32; MAX_ENTITIES],
+    cell_head: Box<[u32]>,
+    next_node: Box<[[u32; NODES_PER_ENTITY]]>,
+    node_entity: Box<[[u32; NODES_PER_ENTITY]]>,
+    entity_bounds: Box<[[f32; 4]]>,
+    inserted: Box<[bool]>,
+    visit_stamp: Box<[u32]>,
     current_stamp: u32,
-    overflow_entities: [u32; MAX_ENTITIES],
+    overflow_entities: Box<[u32]>,
     overflow_len: usize,
     entity_len: usize,
     node_len: usize,
@@ -88,14 +89,14 @@ pub struct SpatialHashGrid<const MAX_ENTITIES: usize, const NUM_CELLS: usize = G
 impl<const MAX_ENTITIES: usize, const NUM_CELLS: usize> SpatialHashGrid<MAX_ENTITIES, NUM_CELLS> {
     pub fn new() -> Self {
         Self {
-            cell_head: [EMPTY; NUM_CELLS],
-            next_node: [[EMPTY; NODES_PER_ENTITY]; MAX_ENTITIES],
-            node_entity: [[0; NODES_PER_ENTITY]; MAX_ENTITIES],
-            entity_bounds: [[0.0; 4]; MAX_ENTITIES],
-            inserted: [false; MAX_ENTITIES],
-            visit_stamp: [0; MAX_ENTITIES],
+            cell_head: vec![EMPTY; NUM_CELLS].into_boxed_slice(),
+            next_node: vec![[EMPTY; NODES_PER_ENTITY]; MAX_ENTITIES].into_boxed_slice(),
+            node_entity: vec![[0; NODES_PER_ENTITY]; MAX_ENTITIES].into_boxed_slice(),
+            entity_bounds: vec![[0.0; 4]; MAX_ENTITIES].into_boxed_slice(),
+            inserted: vec![false; MAX_ENTITIES].into_boxed_slice(),
+            visit_stamp: vec![0; MAX_ENTITIES].into_boxed_slice(),
             current_stamp: 0,
-            overflow_entities: [0; MAX_ENTITIES],
+            overflow_entities: vec![0; MAX_ENTITIES].into_boxed_slice(),
             overflow_len: 0,
             entity_len: 0,
             node_len: 0,

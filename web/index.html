@@ -1,22 +1,349 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#070b1b" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#050814" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <meta name="description" content="StarSweep is a deterministic Rust-powered deep-space survival game." />
-    <title>StarSweep — Deep Space Survival</title>
+    <link rel="stylesheet" href="./src/features.css" />
+    <link rel="stylesheet" href="./src/style.css" />
+    <meta name="description" content="病毒猎手 · STARSWEEP，一款由 Rust 与 WebAssembly 驱动的深空弹幕生存游戏。" />
+    <title>病毒猎手 · STARSWEEP</title>
   </head>
   <body>
-    <main class="layout">
-      <header class="masthead"><a class="wordmark" href="#">STAR<span>SWEEP</span></a><div class="status"><i></i><span id="status">SIMULATION STANDBY</span></div><button id="studioToggle" class="quiet">STUDIO</button></header>
-      <section class="hero"><div class="copy"><p class="eyebrow">DEEP SPACE · SURVIVAL PROTOCOL 03</p><h1>Hold the line<br /><em>against the void.</em></h1><p class="intro">A deterministic, fixed-tick action simulation. Pilot the Rust core directly from your browser.</p><div class="actions"><button id="start" class="launch">Initialize simulation <span>↗</span></button><label class="volume">MASTER <input id="volume" type="range" min="0" max="100" value="80" /></label><label class="volume">MUSIC <input id="musicVolume" type="range" min="0" max="100" value="48" /></label><label class="volume">SFX <input id="effectsVolume" type="range" min="0" max="100" value="70" /></label><button id="mute" class="quiet" aria-pressed="false">MUTE</button></div><div class="readout" id="score">AWAITING CORE INITIALIZATION</div></div>
-        <div class="viewport"><div class="viewport-head"><span>LIVE ARENA</span><span>450 × 800</span></div><canvas id="gameCanvas" aria-label="StarSweep live simulation"></canvas><div class="viewport-foot"><span>MOVE · POINTER</span><span>OVERDRIVE · SPACE</span></div></div></section>
-      <section class="lower"><div><span class="index">01 / CORE</span><h2>One simulation.<br />Every mode.</h2><p>Campaign, sandbox, and encounter tooling share the deterministic Rust runtime.</p></div><div><span class="index">02 / SYSTEMS</span><h2>12 Rust crates<br />working in concert.</h2><p>Fixed-tick combat, authored bosses, elemental reactions, squad tactics, and replay protocols.</p></div><div><span class="index">03 / BUILD</span><h2>Open-source<br />deep-space craft.</h2><p>Build the WebAssembly runtime with wasm-pack, then launch a local encounter.</p></div></section>
-      <aside id="studio" class="studio" hidden><div class="studio-head"><div><span class="index">LIVE ENCYCLOPEDIA · 21 SPECIES</span><h2>Single-engine sandbox</h2></div><span class="live-indicator">● CONNECTED TO RUST CORE</span></div><p>Choose a virus and spawn it into the live Rust simulation. Each entry uses the same species ID and behavior as campaign encounters.</p><div class="studio-controls"><label>SPECIES<select id="virusKind" aria-label="Virus species"></select></label><p id="virusDescription" class="species-description" aria-live="polite">Baseline swarm unit</p><button id="addVirus" class="quiet">DEMONSTRATE IN ARENA ↗</button></div></aside>
-      <footer><span>STARSWEEP · RUST / WEBASSEMBLY</span><span>DETERMINISTIC BY DESIGN</span></footer>
+    <main class="layout cockpit">
+      <header class="masthead">
+        <a class="wordmark" href="#" aria-label="病毒猎手 STARSWEEP">病毒猎手 <span>STARSWEEP</span></a>
+        <div class="status"><i aria-hidden="true"></i><span id="status">等待出击</span></div>
+        <button id="studioToggle" class="quiet" type="button" hidden>平衡实验室</button>
+        <button id="languageToggle" class="quiet" type="button" data-locale-control aria-label="切换到 English" aria-pressed="false">EN</button>
+      </header>
+
+      <nav class="cockpit-tabs" aria-label="游戏模块">
+        <label class="cockpit-tab">
+          <input id="tab-sortie" type="radio" name="cockpit-view" aria-controls="sortieView" checked />
+          <span>出击作战</span>
+        </label>
+        <label class="cockpit-tab">
+          <input id="tab-hangar" type="radio" name="cockpit-view" aria-controls="hangar" />
+          <span>机库整备</span>
+        </label>
+        <label class="cockpit-tab">
+          <input id="tab-encyclopedia" type="radio" name="cockpit-view" aria-controls="encyclopediaPanel" />
+          <span>病毒图鉴</span>
+        </label>
+        <label class="cockpit-tab">
+          <input id="tab-replay" type="radio" name="cockpit-view" aria-controls="replayTheatre" />
+          <span>回放剧场</span>
+        </label>
+        <label class="cockpit-tab">
+          <input id="tab-laboratory" type="radio" name="cockpit-view" aria-controls="balanceStudio" />
+          <span>平衡实验室</span>
+        </label>
+      </nav>
+
+      <div class="view-stack">
+        <section id="sortieView" class="sortie-view cockpit-view" aria-label="出击作战" tabindex="-1">
+          <aside class="sortie-console">
+            <div class="console-heading">
+              <h1>出击作战</h1>
+            </div>
+            <div class="actions">
+              <button id="start" class="launch" type="button">开始出击 <span aria-hidden="true">↗</span></button>
+              <button id="pause" class="quiet" type="button" disabled>暂停</button>
+              <button id="tutorialReplay" class="quiet" type="button">操作指南</button>
+              <details class="audio-controls">
+                <summary>音量</summary>
+                <div class="audio-mixer">
+                  <label class="volume">总音量 <input id="volume" type="range" min="0" max="100" value="80" /></label>
+                  <label class="volume">音乐 <input id="musicVolume" type="range" min="0" max="100" value="48" /></label>
+                  <label class="volume">音效 <input id="effectsVolume" type="range" min="0" max="100" value="70" /></label>
+                </div>
+              </details>
+              <button id="mute" class="quiet mute-button" type="button" aria-pressed="false">静音</button>
+            </div>
+            <section class="squad-console" aria-label="小队配置与指令">
+              <div class="squad-config"><label for="squadSize">小队规模</label><select id="squadSize" aria-label="小队规模"><option value="1">1 艘 · 单舰</option><option value="2">2 艘</option><option value="3">3 艘</option><option value="4" selected>4 艘</option><option value="5">5 艘</option><option value="6">6 艘</option><option value="7">7 艘</option><option value="8">8 艘</option><option value="9">9 艘</option><option value="10">10 艘</option></select></div>
+              <label class="wireframe-toggle"><input id="tacticalOverlay" type="checkbox" />AI 战术线框</label>
+              <div class="command-heading"><span>战术指令</span><span>Q · E · R · F · G</span></div>
+              <div class="command-wheel" role="group" aria-label="小队战术指令">
+                <button class="command-button" type="button" data-squad-command="1" data-command-label="FOCUS FIRE" aria-pressed="false"><kbd>Q</kbd><span>集火</span></button>
+                <button class="command-button" type="button" data-squad-command="2" data-command-label="SPREAD" aria-pressed="false"><kbd>E</kbd><span>散开</span></button>
+                <button class="command-button" type="button" data-squad-command="3" data-command-label="ESCORT" aria-pressed="false"><kbd>R</kbd><span>护航</span></button>
+                <button class="command-button" type="button" data-squad-command="0" data-command-label="FREE HUNT" aria-pressed="true"><kbd>F</kbd><span>自由猎杀</span></button>
+                <button class="command-button" type="button" data-squad-command="4" data-command-label="ALL-OUT" aria-pressed="false"><kbd>G</kbd><span>全力进攻</span></button>
+              </div>
+              <p class="squad-readout" id="squadReadout" aria-live="polite">4 艘战机 · 3 架僚机 · 自由猎杀</p>
+            </section>
+            <details id="aiCommanderPanel" class="ai-commander-panel" hidden>
+              <summary><span>AI COMMANDER</span><strong>舰队观战</strong><b id="aiCommanderSpeedLabel">1×</b></summary>
+              <div class="ai-commander-body">
+                <div class="ai-commander-speed" role="group" aria-label="AI 指挥官观战速度">
+                  <span>速度</span>
+                  <button type="button" data-ai-speed="1" aria-pressed="true">1×</button>
+                  <button type="button" data-ai-speed="2" aria-pressed="false">2×</button>
+                  <button type="button" data-ai-speed="4" aria-pressed="false">4×</button>
+                </div>
+                <section class="ai-commander-dps" aria-label="舰队实时每机 DPS">
+                  <div class="ai-commander-dps-heading"><h2>每机 DPS</h2><span>近 5 秒</span></div>
+                  <div id="aiCommanderStats" class="ai-commander-stats" role="list" aria-live="polite"><p>等待战斗数据</p></div>
+                </section>
+              </div>
+            </details>
+          </aside>
+
+          <div class="viewport">
+            <div class="viewport-head"><span>作战区域</span><label for="graphicsQuality">画质 <select id="graphicsQuality" aria-label="画质"><option value="high" selected>高</option><option value="medium">中</option><option value="low">低</option></select></label></div>
+            <div class="arcade-hud" aria-label="战斗状态">
+              <div class="telemetry-row"><span>HP <b id="hudHp">100%</b></span><span>护盾 <b id="hudShield">0%</b></span><span>波次 <b id="hudWave">01</b></span><span>分数 <b id="hudScore">0</b></span><span>编队 <b id="hudShips">1</b></span></div>
+              <div class="boss-hud-label" id="bossHud" hidden><span>BOSS</span><span id="bossHudPhase">核心状态</span><i class="boss-health-track"><b id="bossHudHealth"></b></i><span>失衡</span><i class="boss-stagger-track"><b id="bossHudStagger"></b></i></div>
+              <div class="overdrive-hud"><span>暴走充能</span><i><b id="hudOverdrive"></b></i><span id="hudOverdriveValue">0%</span></div>
+              <p class="readout" id="score">等待出击</p>
+            </div>
+            <canvas id="gameCanvas" aria-label="STARSWEEP 实时战场。使用指针、WASD、方向键或手柄摇杆移动。"></canvas>
+            <div class="viewport-foot"><span>移动 · 指针 / WASD / 手柄</span><button id="mobileOverdrive" class="mobile-overdrive" type="button" aria-label="按住释放暴走">长按 · 暴走</button><span>暴走 · SPACE / 手柄</span></div>
+          </div>
+        </section>
+
+        <dialog id="controlsTutorial" class="controls-tutorial" aria-labelledby="tutorialTitle" aria-describedby="tutorialBody">
+          <div class="tutorial-eyebrow">飞行速览 <span id="tutorialStepCount">第 1 步 / 共 4 步</span></div>
+          <h2 id="tutorialTitle">驾驶战机</h2>
+          <p id="tutorialBody">将指针移入战场、滑动手指，或使用 WASD / 方向键移动。也可通过手柄左摇杆操控。</p>
+          <div class="tutorial-actions">
+            <button id="tutorialPrevious" class="quiet" type="button" disabled>上一步</button>
+            <button id="tutorialSkip" class="quiet" type="button">跳过</button>
+            <button id="tutorialNext" class="launch" type="button">下一步</button>
+          </div>
+        </dialog>
+
+        <dialog id="roguelikeDraft" class="roguelike-draft" aria-labelledby="roguelikeDraftTitle" aria-describedby="roguelikeDraftHelp">
+          <div class="draft-eyebrow"><span>战术强化 · BREATHER</span><span>三选一</span></div>
+          <h2 id="roguelikeDraftTitle">选择强化</h2>
+          <p id="roguelikeDraftHelp">选择一项改写本局战术的强化，按 1 / 2 / 3 快速选择。</p>
+          <div id="draftChoices" class="draft-choices"></div>
+        </dialog>
+
+        <section id="hangar" class="operations-panel cockpit-view" aria-labelledby="hangarTitle">
+          <div class="operations-heading">
+            <div><span class="index">出击配置</span><h2 id="hangarTitle">机库整备</h2></div>
+          </div>
+          <div class="hangar-grid">
+            <label class="hangar-field">作战模式
+              <select id="runMode" aria-label="作战模式"><option value="campaign">战役</option><option value="endless">无尽</option><option value="boss-rush">Boss 车轮战</option><option value="daily">每日挑战</option></select>
+            </label>
+            <label class="hangar-field" id="levelField">战役关卡
+              <input id="campaignLevel" type="number" min="1" max="300" value="1" />
+            </label>
+            <label class="hangar-field">随机种子
+              <input id="runSeed" type="number" min="0" max="4294967295" value="20260417" />
+            </label>
+            <label class="hangar-field">小队预设
+              <select id="squadPreset" aria-label="载入小队预设"></select>
+            </label>
+            <label class="hangar-field local-coop-toggle" for="localCoop"><span>本地双人协作</span><span><input id="localCoop" type="checkbox" aria-label="启用本地双人协作" /> 启用第二名玩家</span></label>
+            <div class="hangar-evolutions" role="group" aria-label="驾驶与联机模式">
+              <label for="aiCommander"><input id="aiCommander" type="checkbox" aria-describedby="aiCommanderHelp" /> <span>AI 指挥官观战</span></label>
+              <label for="peerCoop"><input id="peerCoop" type="checkbox" aria-describedby="peerCoopHelp" /> <span>WebRTC P2P 直连协作</span></label>
+            </div>
+            <p id="aiCommanderHelp" class="hangar-summary-note">AI 操控主舰，你负责下达战术指令。</p>
+            <p id="peerCoopHelp" class="hangar-summary-note">启用第二驾驶位，与队友交换 WebRTC 信令码。</p>
+            <details id="peerSignaling" class="progression-panel peer-signaling" hidden>
+              <summary>配置 P2P 信令 · 手动交换连接码</summary>
+              <p>一方创建邀请并发送给队友；队友生成应答后发回。ICE 收集完成后再复制代码。</p>
+              <div class="hangar-grid">
+                <label class="hangar-field" for="peerRole">本机角色
+                  <select id="peerRole" aria-label="WebRTC 联机角色"><option value="host">房主 · 创建邀请</option><option value="guest">队友 · 加入邀请</option></select>
+                </label>
+                <div class="hangar-field" style="align-content:end"><span>连接状态</span><strong id="peerStatus" role="status" aria-live="polite">未连接</strong></div>
+              </div>
+              <section id="peerHostControls" class="hangar-grid" aria-label="房主信令控制">
+                <div class="hangar-field"><span>1 · 创建邀请</span><button id="peerCreateOffer" class="quiet" type="button">生成邀请代码</button></div>
+                <label class="hangar-field" for="peerOfferOutput">2 · 发送给队友
+                  <textarea id="peerOfferOutput" rows="5" readonly spellcheck="false" placeholder="生成后，复制并发送给队友"></textarea>
+                  <button class="quiet" type="button" data-copy-target="peerOfferOutput">复制邀请代码</button>
+                </label>
+                <label class="hangar-field" for="peerAnswerInput">3 · 粘贴队友应答
+                  <textarea id="peerAnswerInput" rows="5" spellcheck="false" placeholder="粘贴队友返回的应答代码"></textarea>
+                  <button id="peerAcceptAnswer" class="launch" type="button">连接队友</button>
+                </label>
+              </section>
+              <section id="peerGuestControls" class="hangar-grid" aria-label="队友信令控制" hidden>
+                <label class="hangar-field" for="peerOfferInput">1 · 粘贴房主邀请
+                  <textarea id="peerOfferInput" rows="5" spellcheck="false" placeholder="粘贴房主发送的邀请代码"></textarea>
+                  <button id="peerCreateAnswer" class="launch" type="button">生成应答代码</button>
+                </label>
+                <label class="hangar-field" for="peerAnswerOutput">2 · 发回给房主
+                  <textarea id="peerAnswerOutput" rows="5" readonly spellcheck="false" placeholder="生成后，复制并返回房主"></textarea>
+                  <button class="quiet" type="button" data-copy-target="peerAnswerOutput">复制应答代码</button>
+                </label>
+              </section>
+              <p id="peerNotice" class="hangar-summary-note" role="status" aria-live="polite">勾选 P2P 联机后开始信令。</p>
+              <button id="peerClose" class="quiet" type="button">关闭连接</button>
+            </details>
+            <label class="hangar-field">主武器
+              <select id="pilotPrimary" aria-label="飞行员主武器"></select>
+            </label>
+            <label class="hangar-field">副武器
+              <select id="pilotSupport" aria-label="飞行员副武器"></select>
+            </label>
+            <label class="hangar-field">跨武器融合
+              <select id="pilotFusion" aria-label="飞行员融合武器"><option value="">无融合</option></select>
+            </label>
+          </div>
+          <p id="presetDescription" class="hangar-summary-note" aria-live="polite">自定义小队 · 配置各舰后应用出击。</p>
+          <fieldset id="sectorRoute" class="sector-route">
+            <legend>战役航线 · 选择起始星区</legend>
+            <div class="sector-route-options">
+              <button type="button" data-sector-level="1" aria-pressed="false"><strong>I</strong><span>近地蓝星</span><small>L1–50</small></button>
+              <button type="button" data-sector-level="51" aria-pressed="false"><strong>II</strong><span>琥珀星云</span><small>L51–100</small></button>
+              <button type="button" data-sector-level="101" aria-pressed="false"><strong>III</strong><span>极寒晶界</span><small>L101–150</small></button>
+              <button type="button" data-sector-level="151" aria-pressed="false"><strong>IV</strong><span>腐化瘴域</span><small>L151–200</small></button>
+              <button type="button" data-sector-level="201" aria-pressed="false"><strong>V</strong><span>熔核星缘</span><small>L201–250</small></button>
+              <button type="button" data-sector-level="251" aria-pressed="false"><strong>VI</strong><span>虚空回廊</span><small>L251–300</small></button>
+            </div>
+          </fieldset>
+          <p id="hangarSummary" class="hangar-summary" role="status" aria-live="polite"></p>
+          <section class="progression-panel" aria-labelledby="progressionTitle">
+            <div class="progression-heading">
+              <div><span class="index">飞行员档案</span><h3 id="progressionTitle">成长与升级</h3></div>
+              <label class="hangar-field">存档槽<select id="saveSlot" aria-label="当前存档槽"><option value="1">槽位 1</option><option value="2">槽位 2</option><option value="3">槽位 3</option></select></label>
+            </div>
+            <div class="progression-readout" aria-live="polite">
+              <span>战役 <strong id="progressCampaign">第 1 关</strong></span><span>信用点 <strong id="progressCredits">0</strong></span><span>声望 <strong id="progressPrestige">0</strong></span><span>星核 <strong id="progressShards">0</strong></span>
+            </div>
+            <div class="upgrade-grid" role="group" aria-label="永久武器升级">
+              <button type="button" data-upgrade="0"><span>主炮威力</span><strong id="upgradeLevel0">等级 1</strong><small id="upgradeCost0">— 信用点</small><small class="upgrade-preview" id="upgradePreview0" aria-label="主炮威力理论伤害与每秒伤害预览">载入理论预览…</small></button>
+              <button type="button" data-upgrade="1"><span>主炮射速</span><strong id="upgradeLevel1">等级 8</strong><small id="upgradeCost1">— 信用点</small><small class="upgrade-preview" id="upgradePreview1" aria-label="主炮射速理论伤害与每秒伤害预览">载入理论预览…</small></button>
+              <button type="button" data-upgrade="2"><span>副武器威力</span><strong id="upgradeLevel2">等级 1</strong><small id="upgradeCost2">— 信用点</small><small class="upgrade-preview" id="upgradePreview2" aria-label="副武器威力理论伤害与每秒伤害预览">载入理论预览…</small></button>
+              <button type="button" data-upgrade="3"><span>副武器射速</span><strong id="upgradeLevel3">等级 1</strong><small id="upgradeCost3">— 信用点</small><small class="upgrade-preview" id="upgradePreview3" aria-label="副武器射速理论伤害与每秒伤害预览">载入理论预览…</small></button>
+            </div>
+            <p id="upgradeMilestoneSummary" class="upgrade-milestone-summary" aria-live="polite"></p>
+            <p class="upgrade-preview-note">理论值按 Rust 主炮成长、18 把武器基础伤害与冷却公式估算；副武器为当前主舰配装的单目标理论 DPS，不计场域覆盖、多目标、进化与融合额外效果。</p>
+            <div class="tech-tree-heading"><h4>舰载科技</h4><span>升级将在下次出击生效</span></div>
+            <div id="techTree" class="tech-tree" role="group" aria-label="飞行员科技解锁"></div>
+            <div class="save-actions">
+              <button id="saveExport" class="quiet" type="button">导出档案</button>
+              <label class="quiet file-control">导入档案<input id="saveImport" type="file" accept="application/json,.json" /></label>
+            </div>
+            <details id="careerArchive" class="career-archive">
+              <summary>生涯成就 <span id="achievementProgress" aria-live="polite">等待引擎载入</span></summary>
+              <div class="career-archive-controls">
+                <label>分类
+                  <select id="achievementCategory" aria-label="成就分类"><option value="all">全部</option></select>
+                </label>
+                <label>状态
+                  <select id="achievementState" aria-label="成就状态"><option value="all">全部</option><option value="unlocked">已解锁</option><option value="locked">未解锁</option></select>
+                </label>
+              </div>
+              <div id="achievementList" class="achievement-list" role="list" aria-live="polite"></div>
+            </details>
+            <div class="progression-actions"><button id="prestigeButton" class="quiet" type="button">声望升阶</button><p id="progressionNotice" role="status" aria-live="polite">应用出击配置以载入存档。</p></div>
+          </section>
+          <div class="hangar-evolutions" aria-label="飞行员武器进化">
+            <label><input id="pilotPrimaryEvolved" type="checkbox" /> <span>主武器进化</span></label>
+            <label><input id="pilotSupportEvolved" type="checkbox" /> <span>副武器进化</span></label>
+          </div>
+          <section class="weapon-build-map" aria-labelledby="weaponBuildTitle">
+            <div class="weapon-build-heading"><div><span class="index">18 进化 · 12 融合</span><h3 id="weaponBuildTitle">武器构筑图谱</h3></div><p>高亮标记当前主舰配装</p></div>
+            <div class="weapon-build-legend" aria-label="图谱标记说明"><span data-map-legend="primary">主武器</span><span data-map-legend="support">副武器</span><span data-map-legend="evolved">已进化</span><span data-map-legend="fusion">已配置融合</span></div>
+            <h4 class="weapon-map-subtitle">武器进化</h4>
+            <div id="weaponEvolutionMap" class="weapon-evolution-map" role="list" aria-label="18 把副武器及其进化名称"></div>
+            <h4 class="weapon-map-subtitle">跨武器融合配对</h4>
+            <div id="weaponFusionMap" class="weapon-fusion-map" role="list" aria-label="12 组融合武器配对"></div>
+          </section>
+          <div class="hangar-crew-heading"><h3>小队配置</h3><span>逐舰设置人格与武器</span></div>
+          <div id="crewSlots" class="crew-slots" aria-live="polite"></div>
+          <div class="hangar-actions">
+            <button id="applyHangar" class="launch" type="button">应用出击配置 <span aria-hidden="true">↗</span></button>
+            <p id="hangarNotice" role="status" aria-live="polite">配置已保存在本地，等待引擎载入。</p>
+          </div>
+        </section>
+
+        <section id="replayTheatre" class="operations-panel replay-panel cockpit-view" aria-labelledby="replayTitle">
+          <div class="operations-heading">
+            <div><span class="index">确定性战局档案</span><h2 id="replayTitle">回放剧场</h2></div>
+            <p>重播、分享录像，并从选定帧接管战斗。</p>
+          </div>
+          <div class="replay-layout">
+            <div class="replay-library">
+              <div class="replay-library-heading"><h3>最近战局</h3><span id="replayCount">0 / 15</span></div>
+              <ol id="replayList" class="replay-list" aria-label="已保存录像"></ol>
+              <label class="replay-import">导入分享码<textarea id="replayImportCode" rows="3" spellcheck="false" placeholder="粘贴 Base64 录像码"></textarea></label>
+              <div class="replay-actions"><button id="replayImport" class="quiet" type="button">导入录像</button><button id="replayExport" class="quiet" type="button" disabled>导出所选</button></div>
+              <label class="replay-import">分享码<textarea id="replayShareCode" rows="3" readonly spellcheck="false" placeholder="选择一场战局以查看分享码"></textarea></label>
+            </div>
+            <div class="replay-player">
+              <div class="replay-selected"><span>当前录像</span><strong id="replaySelection">尚未选择录像</strong></div>
+              <label class="replay-seek">播放位置 <input id="replaySeek" type="range" min="0" max="0" value="0" disabled /><span id="replayTick">0 / 0</span></label>
+              <label class="replay-speed">播放速度
+                <select id="replaySpeed" aria-label="回放速度"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
+              </label>
+              <div class="replay-actions replay-transport"><button id="replayPlay" class="launch" type="button" disabled>播放录像</button><button id="replayPause" class="quiet" type="button" disabled>暂停</button><button id="replayGhost" class="quiet" type="button" disabled aria-pressed="false">显示轨迹幽灵</button><button id="replayTakeover" class="quiet" type="button" disabled>从此帧接管</button></div>
+              <p id="replayNotice" role="status" aria-live="polite">暂无录像。</p>
+            </div>
+          </div>
+        </section>
+
+        <aside id="studio" class="studio cockpit-view" aria-label="病毒图鉴与平衡实验室">
+          <section id="encyclopediaPanel" class="encyclopedia-panel" aria-labelledby="encyclopediaTitle">
+            <div class="studio-head"><div><span class="index">21 种病毒 · 实战物种目录</span><h2 id="encyclopediaTitle">病毒图鉴</h2></div><span class="live-indicator">● 已连接 Rust 核心</span></div>
+            <p>在同一套 Rust 仿真中预览病毒形态、Boss 阶段与武器构筑，随后直接接管试打。</p>
+            <div class="studio-controls">
+              <label id="encyclopediaVirusField">病毒种类<select id="virusKind" aria-label="病毒种类"></select></label>
+              <label>形态<select id="virusRank" aria-label="病毒形态"><option value="0">普通</option><option value="1">精英</option><option value="2">小 Boss</option><option value="3">Boss</option></select></label>
+              <label id="encyclopediaBossField" hidden>Boss 剧本<select id="encyclopediaBoss" aria-label="Boss 剧本"></select></label>
+              <label id="encyclopediaPhaseField" hidden>入场阶段<select id="encyclopediaPhase" aria-label="Boss 入场阶段"><option value="1">阶段 I</option><option value="2">阶段 II</option><option value="3">阶段 III</option></select></label>
+              <label>主武器<select id="encyclopediaPrimary" aria-label="图鉴试炼主武器"></select></label>
+              <label>副武器<select id="encyclopediaSupport" aria-label="图鉴试炼副武器"></select></label>
+              <label>融合技<select id="encyclopediaFusion" aria-label="图鉴试炼融合技"><option value="">无融合</option></select></label>
+              <label><span>主武器进化</span><input id="encyclopediaPrimaryEvolved" type="checkbox" /></label>
+              <label><span>副武器进化</span><input id="encyclopediaSupportEvolved" type="checkbox" /></label>
+              <p id="virusDescription" class="species-description" aria-live="polite">基础集群单位</p>
+              <button id="encyclopediaPreview" class="launch" type="button">放招预览 <span aria-hidden="true">↗</span></button>
+              <button id="encyclopediaTakeover" class="quiet" type="button" hidden>亲自接管试打</button>
+              <button id="encyclopediaAiPreview" class="quiet" type="button" hidden>AI 继续演示</button>
+              <button id="encyclopediaExit" class="quiet" type="button" hidden>结束试炼</button>
+              <button id="addVirus" class="quiet" type="button">加入当前战场</button>
+            </div>
+            <p id="encyclopediaNotice" class="studio-notice" role="status" aria-live="polite">选择形态、Boss 阶段与武器后开始预览。</p>
+          </section>
+          <section id="balanceStudio" class="balance-studio" aria-labelledby="balanceStudioTitle">
+            <div class="studio-head"><div><span class="index">确定性战役分析</span><h2 id="balanceStudioTitle">平衡实验室</h2></div><span class="live-indicator">● WASM 仿真工作线程</span></div>
+            <p>编排波次或选择 Boss，通过 Rust 引擎与小队规划器运行确定性仿真。</p>
+            <div class="balance-config">
+              <label>仿真场景<select id="studioScenarioKind" aria-label="仿真场景"><option value="campaign">战役关卡</option><option value="custom-wave">自定义病毒波次</option><option value="boss-encounter">Boss 战</option></select></label>
+              <label>关卡<input id="studioLevel" type="number" min="1" max="300" step="1" value="5" /></label>
+              <label>小队<select id="studioSquadSize" aria-label="仿真小队人数"><option value="1">1 艘</option><option value="2">2 艘</option><option value="3">3 艘</option><option value="4" selected>4 艘</option><option value="5">5 艘</option><option value="6">6 艘</option><option value="7">7 艘</option><option value="8">8 艘</option><option value="9">9 艘</option><option value="10">10 艘</option></select></label>
+              <label>副武器<select id="studioWeapon" aria-label="仿真副武器">
+                <option value="0">W01 · 弹射炮</option><option value="1">W02 · 日冕火焰</option><option value="2">W03 · 轨道激光</option><option value="3">W04 · 追踪导弹</option><option value="4">W05 · 环轨无人机</option><option value="5">W06 · 先锋突击</option><option value="6">W07 · 双线推进</option><option value="7">W08 · 锯刃环轨</option><option value="8">W09 · 酸蚀池</option><option value="9">W10 · 时间力场</option><option value="10">W11 · 地狱火塔</option><option value="11">W12 · 泡沫陷阱</option><option value="12">W13 · 蜂群导弹</option><option value="13">W14 · 黑洞</option><option value="14">W15 · 圣光护卫</option><option value="15">W16 · 连锁闪电</option><option value="16">W17 · 刀锋弧斩</option><option value="17">W18 · 核子打击</option>
+              </select></label>
+              <label>样本数<select id="studioSampleCount" aria-label="仿真样本数"><option value="50">50 局</option><option value="200">200 局</option><option value="500">500 局</option></select></label>
+              <label>随机种子<input id="studioSeed" type="number" min="0" max="4294967295" step="1" value="1369894913" /></label>
+              <label id="studioTierField" hidden>难度层级<input id="studioTier" type="number" min="1" max="20" step="1" value="1" /></label>
+              <label id="studioBossField" hidden>Boss<select id="studioBoss" aria-label="Boss 战遭遇">
+                <option value="0">APEX-01 · 疾风迅影</option><option value="1">TITAN-02 · 震荡巨像</option><option value="2">CHRONO-03 · 泥沼时钟</option><option value="3">BROOD-04 · 霓虹母巢</option><option value="4">CYCLONE-05 · 飓风双镰</option><option value="5">MIASMA-06 · 瘴气菌皇</option><option value="6">CRIMSON-07 · 猩红血皇</option><option value="7">FURY-08 · 熔核狂狮</option><option value="8">NOVA-09 · 殉爆恒星</option><option value="9">LANCE-10 · 折跃枪骑</option><option value="10">PULSAR-11 · 磁暴脉冲星</option><option value="11">PRISM-12 · 棱镜光尊</option><option value="12">GLACIER-13 · 极寒霜后</option><option value="13">HUNTER-14 · 天眼猎杀者</option><option value="14">AEGIS-15 · 圣盾堡垒</option><option value="15">WRAITH-16 · 量子魅影</option><option value="16">MAW-17 · 虚空巨噬</option><option value="17">SERAPH-18 · 纳米圣愈</option><option value="18">HYDRA-19 · 裂变九头蛇</option><option value="19">NEXUS-20 · 折跃枢纽</option>
+              </select></label>
+              <label id="studioEnemyCountField" hidden>敌人数量<input id="studioEnemyCount" type="number" min="1" max="48" step="1" value="12" /></label>
+              <label id="studioVirusRosterField" class="studio-roster-field" hidden>病毒编队<select id="studioVirusRoster" aria-label="自定义波次病毒编队" multiple size="5">
+                <option value="0" selected>普通</option><option value="1" selected>迅捷</option><option value="2">中型</option><option value="3">重装</option><option value="4">蝌蚪</option><option value="5">扇形</option><option value="6">孢子</option><option value="7">吸血</option><option value="8">狂暴</option><option value="9">爆裂</option><option value="10">冲锋</option><option value="11">磁暴</option><option value="12">反射</option><option value="13">寒霜</option><option value="14">追踪</option><option value="15">护盾</option><option value="16">幽灵</option><option value="17">吞噬</option><option value="18">治疗</option><option value="19">分裂</option><option value="20">召唤</option>
+              </select></label>
+            </div>
+            <p id="studioScenarioDescription" class="studio-notice" aria-live="polite"></p>
+            <div class="studio-actions"><button id="studioRun" class="launch" type="button">开始仿真</button><button id="studioExport" class="quiet" type="button">导出配置</button><label class="quiet file-control">导入配置<input id="studioImport" type="file" accept="application/json,.json" /></label></div>
+            <p id="studioConfigNotice" class="studio-notice" role="status" aria-live="polite"></p>
+            <p id="studioProgress" class="studio-progress" role="status" aria-live="polite">就绪 · 已选 50 局</p>
+            <div id="studioResults" class="studio-results" aria-live="polite"></div>
+          </section>
+        </aside>
+      </div>
     </main>
     <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/hangar.ts"></script>
+    <script type="module" src="/src/replay-theatre.ts"></script>
+    <script type="module" src="/src/webrtc-ui.ts"></script>
+    <script type="module" src="/src/i18n.ts"></script>
   </body>
 </html>

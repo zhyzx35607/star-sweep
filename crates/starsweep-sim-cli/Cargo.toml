@@ -9,6 +9,7 @@ license.workspace = true
 rayon.workspace = true
 starsweep-combat.workspace = true
 starsweep-content.workspace = true
+starsweep-ai = { path = "../starsweep-ai" }
 starsweep-core = { path = "../starsweep-core" }
 starsweep-economy = { path = "../starsweep-economy" }
 starsweep-math.workspace = true
