@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures'
+import { expect, selectCockpitTab, test } from './fixtures'
 import type { BrowserContext, Page } from '@playwright/test'
 import { LOCKSTEP_INPUT_DELAY_TICKS } from '../web/src/webrtc-session'
 
@@ -47,10 +47,9 @@ test('legacy saves survive reload and the live Rust event bridge drives audio on
     legacy: { keepsake: { imported: true } },
   })
 
-  await page.locator('.cockpit-tab').filter({ hasText: '平衡实验室' }).click()
+  await selectCockpitTab(page, '#tab-laboratory', '平衡实验室')
   await expect.poll(async () => page.evaluate(() => (window as Window & { __audioOscillators?: number }).__audioOscillators ?? 0)).toBeGreaterThan(0)
-  await page.locator('.cockpit-tab').filter({ hasText: '出击作战' }).click()
-  await expect(page.locator('#tab-sortie')).toBeChecked()
+  await selectCockpitTab(page, '#tab-sortie', '开始玩')
   await expect(page.locator('#start')).toBeEnabled()
 
   await page.getByRole('button', { name: /开始出击/ }).click()
@@ -207,8 +206,8 @@ test('WebRTC connects real peers, transports lockstep input, and takes over with
     })
 
     await Promise.all([
-      host.locator('.cockpit-tab').filter({ hasText: '出击作战' }).click(),
-      guest.locator('.cockpit-tab').filter({ hasText: '出击作战' }).click(),
+      selectCockpitTab(host, '#tab-sortie', '开始玩'),
+      selectCockpitTab(guest, '#tab-sortie', '开始玩'),
     ])
     await Promise.all([
       host.getByRole('button', { name: /开始出击/ }).click(),
@@ -237,7 +236,7 @@ test('WebRTC connects real peers, transports lockstep input, and takes over with
 
 async function configurePeerPage(page: Page, role: 'host' | 'guest'): Promise<void> {
   await page.goto('/')
-  await page.locator('.cockpit-tab').filter({ hasText: '机库整备' }).click()
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
   await page.locator('#peerCoop').check()
   await page.locator('#peerRole').selectOption(role)
   await page.locator('#applyHangar').click()
@@ -250,7 +249,7 @@ function readTick(value: string | null): number {
 
 test('Hangar career archive shows the Rust achievement catalog and filters each save slot', async ({ page }) => {
   await page.goto('/')
-  await page.locator('.cockpit-tab').filter({ hasText: '机库整备' }).click()
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
   await page.locator('#careerArchive > summary').click()
   await expect(page.locator('#achievementProgress')).toHaveText('0 / 60 已解锁')
   await expect(page.locator('#achievementList [role="listitem"]')).toHaveCount(60)

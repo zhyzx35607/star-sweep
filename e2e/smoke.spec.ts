@@ -76,10 +76,11 @@ test('WASM runtime, Studio controls, and responsive shell load without browser e
   const migrated = await page.evaluate(() => JSON.parse(localStorage.getItem('starsweep.v3.slot.1') ?? 'null'))
   expect(migrated).toMatchObject({ schema: 3, level: 23, credits: 700, progression: { mainPower: 4 } })
   await expect(page.getByRole('link', { name: '病毒猎手 STARSWEEP' })).toBeVisible()
-  await expect(page.getByRole('radio', { name: '出击作战' })).toBeChecked()
-  for (const label of ['出击作战', '机库整备', '病毒图鉴', '回放剧场', '平衡实验室']) {
-    await expect(page.getByRole('radio', { name: label })).toBeVisible()
-  }
+  await expect(page.locator('#tab-sortie')).toBeChecked()
+  await expect(page.locator('#tab-hangar')).toBeAttached()
+  const toolsMenu = page.locator('.cockpit-tools-menu')
+  await expect(toolsMenu).not.toHaveAttribute('open', '')
+  await expect(page.locator('.cockpit-tools-list')).toBeHidden()
   await expect(page.locator('#gameCanvas')).toBeVisible()
   await expect(page.locator('#stageWelcomeOverlay')).toBeVisible()
   const viewportFit = await page.evaluate(() => {
@@ -105,8 +106,7 @@ test('WASM runtime, Studio controls, and responsive shell load without browser e
       canvasVisible: box.width > 0 && box.height > 0,
       mobileTouchTargets: window.innerWidth <= 760
         ? [
-            document.querySelector<HTMLElement>('.cockpit-tab')!.getBoundingClientRect().height,
-            document.querySelector<HTMLElement>('.command-button')!.getBoundingClientRect().height,
+            document.querySelector<HTMLElement>('.cockpit-tab.is-primary-tab')!.getBoundingClientRect().height,
             document.querySelector<HTMLElement>('#mobileOverdrive')!.getBoundingClientRect().height,
           ]
         : [],
@@ -121,16 +121,46 @@ test('WASM runtime, Studio controls, and responsive shell load without browser e
   expect(viewportFit.actionHudOverlap).toBe(false)
   expect(viewportFit.canvasVisible).toBe(true)
   for (const height of viewportFit.mobileTouchTargets) expect(height).toBeGreaterThanOrEqual(40)
-  for (const [tab, heading] of [
-    ['机库整备', '机库整备'],
-    ['病毒图鉴', '病毒图鉴'],
-    ['回放剧场', '回放剧场'],
-    ['平衡实验室', '平衡实验室'],
-  ]) {
-    await page.locator('.cockpit-tab').filter({ hasText: tab }).click()
+
+  await page.locator('.cockpit-tab.is-primary-tab').filter({ hasText: '机库升级' }).click()
+  await expect(page.locator('#tab-hangar')).toBeChecked()
+  await expect(page.locator('#hangarTitle')).toBeVisible()
+  await page.locator('.cockpit-tab.is-primary-tab').filter({ hasText: '开始玩' }).click()
+  await expect(page.locator('#sortieView')).toBeVisible()
+
+  const selectTool = async (radioId: string, label: string, heading: string) => {
+    if (!(await toolsMenu.evaluate(element => (element as HTMLDetailsElement).open))) {
+      await toolsMenu.locator(':scope > summary').click()
+    }
+    await toolsMenu.locator('.cockpit-tab').filter({ hasText: label }).click()
+    await expect(page.locator(radioId)).toBeChecked()
     await expect(page.getByRole('heading', { name: heading })).toBeVisible()
   }
-  await page.locator('.cockpit-tab').filter({ hasText: '出击作战' }).click()
+
+  await selectTool('#tab-encyclopedia', '病毒图鉴', '病毒图鉴')
+  await selectTool('#tab-replay', '回放剧场', '回放剧场')
+  await selectTool('#tab-laboratory', '平衡实验室', '平衡实验室')
+  await page.locator('.cockpit-tab.is-primary-tab').filter({ hasText: '开始玩' }).click()
+  await expect(page.locator('#sortieView')).toBeVisible()
+
+  const squadConsole = page.locator('.squad-console')
+  await expect(squadConsole).not.toHaveAttribute('open', '')
+  await expect(page.getByRole('group', { name: '小队战术指令' })).toBeHidden()
+  await squadConsole.locator(':scope > summary').click()
+  await expect(page.getByRole('combobox', { name: '小队规模' })).toHaveValue('1')
+  const squadButtons = page.locator('.command-button')
+  await expect(squadButtons).toHaveCount(5)
+  await expect(page.getByRole('group', { name: '小队战术指令' })).toBeVisible()
+  if (viewportFit.innerWidth <= 760) {
+    const squadButtonHeights = await squadButtons.evaluateAll(buttons =>
+      buttons.map(button => button.getBoundingClientRect().height),
+    )
+    for (const height of squadButtonHeights) expect(height).toBeGreaterThanOrEqual(40)
+  }
+  await page.getByRole('button', { name: /集火/ }).click()
+  await expect(page.locator('.command-button[data-squad-command="1"]')).toHaveAttribute('aria-pressed', 'true')
+  await squadConsole.locator(':scope > summary').click()
+
   await page.getByRole('button', { name: /开始出击/ }).click()
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz')
   await expect(page.locator('#score')).toContainText('帧')
@@ -178,7 +208,7 @@ test('WASM runtime, Studio controls, and responsive shell load without browser e
   await expect(muteButton).toHaveAttribute('aria-pressed', 'true')
   await muteButton.click()
   await expect(muteButton).toHaveAttribute('aria-pressed', 'false')
-  await page.locator('.cockpit-tab').filter({ hasText: '病毒图鉴' }).click()
+  await selectTool('#tab-encyclopedia', '病毒图鉴', '病毒图鉴')
   await expect(page.getByRole('heading', { name: '病毒图鉴' })).toBeVisible()
   await expect(page.getByRole('combobox', { name: '病毒种类' }).locator('option')).toHaveCount(21)
   await page.getByRole('combobox', { name: '病毒种类' }).selectOption('20')

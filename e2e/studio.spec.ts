@@ -1,10 +1,14 @@
-import { expect, test } from './fixtures'
+import { expect, selectCockpitTab, test } from './fixtures'
+
+async function openBalanceStudio(page: import('@playwright/test').Page): Promise<void> {
+  await page.goto('/')
+  await selectCockpitTab(page, '#tab-laboratory', '平衡实验室')
+  await expect(page.getByRole('heading', { name: '平衡实验室' })).toBeVisible()
+}
 
 test('Balance Studio runs and reports real WASM campaign samples', async ({ page }) => {
   test.setTimeout(120_000)
-  await page.goto('/')
-  await page.locator('.cockpit-tab').filter({ hasText: '平衡实验室' }).click()
-  await expect(page.getByRole('heading', { name: '平衡实验室' })).toBeVisible()
+  await openBalanceStudio(page)
   await page.locator('#studioLevel').fill('5')
   await page.locator('#studioSquadSize').selectOption('2')
   await page.locator('#studioWeapon').selectOption('0')
@@ -28,8 +32,7 @@ test('Balance Studio runs and reports real WASM campaign samples', async ({ page
 
 test('custom-wave Studio unlocks late weapons from the selected sortie level', async ({ page }) => {
   test.setTimeout(120_000)
-  await page.goto('/')
-  await page.locator('.cockpit-tab').filter({ hasText: '平衡实验室' }).click()
+  await openBalanceStudio(page)
   await page.locator('#studioScenarioKind').selectOption('custom-wave')
   await expect(page.locator('#studioLevel')).toBeEnabled()
   await page.locator('#studioLevel').fill('180')
@@ -56,8 +59,7 @@ test('custom-wave Studio unlocks late weapons from the selected sortie level', a
 
 test('Boss Studio runs the selected authored encounter and reports arrivals', async ({ page }) => {
   test.setTimeout(120_000)
-  await page.goto('/')
-  await page.locator('.cockpit-tab').filter({ hasText: '平衡实验室' }).click()
+  await openBalanceStudio(page)
   await page.locator('#studioScenarioKind').selectOption('boss-encounter')
   await expect(page.locator('#studioLevel')).toBeDisabled()
   await expect(page.locator('#studioBossField')).toBeVisible()

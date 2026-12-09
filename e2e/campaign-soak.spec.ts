@@ -1,5 +1,7 @@
 import { expect, test } from './fixtures'
 import { chooseFutureDrafts } from './fixtures'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 
 type CampaignSnapshot = {
   tick: number
@@ -89,50 +91,86 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
   await expect(page.locator('#hudWave')).toHaveText('01')
 
-  const firstSnapshot = await waitForTick(page, 2_000, 90_000)
+  // Record the initial live campaign state before the first pacing boundary.
+  // Watching each boundary keeps this soak from passing just because it reached
+  // a later tick while the visible wave counter was stuck.
+  await expect.poll(async () => (await readCampaignSnapshot(page)).tick, {
+    timeout: 30_000,
+    intervals: [50, 100, 250],
+  }).toBeGreaterThan(30)
+  const opening = await readCampaignSnapshot(page)
+  expect(opening.runMode).toBe('campaign')
+  expect(opening.wave).toBe(1)
+
+  const waveTwo = await waitForCampaignWave(page, 2, 90_000)
+  expect(waveTwo.wave).toBe(2)
+  expect(waveTwo.tick).toBeGreaterThan(opening.tick)
+  expect(waveTwo.score).toBeGreaterThan(opening.score)
+  expect(waveTwo.remaining + waveTwo.plannedRemaining, JSON.stringify(waveTwo)).toBeGreaterThan(0)
+  const waveThree = await waitForCampaignWave(page, 3, 90_000)
+  expect(waveThree.wave).toBe(3)
+  expect(waveThree.tick).toBeGreaterThan(waveTwo.tick)
+  expect(waveThree.remaining + waveThree.plannedRemaining).toBeGreaterThan(0)
+
+  // Sample actual combat after the reported flashbang threshold. A quiet
+  // between-wave frame does not prove that the battlefield remains readable.
+  const firstSnapshot = await waitForActiveCombatTick(page, 2_000, 120_000)
+  expect(firstSnapshot.wave).toBeGreaterThanOrEqual(3)
+  expect(firstSnapshot.score).toBeGreaterThan(opening.score)
   const firstImage = await captureArenaReadability(page, firstSnapshot.tick)
+  await saveArenaEvidence(firstSnapshot, firstImage)
   expect(firstImage.whitePixelRatio, `white pixel ratio at tick ${firstSnapshot.tick}`).toBeLessThan(0.20)
   expect(firstImage.meanLuminance, `mean arena luminance at tick ${firstSnapshot.tick}`).toBeLessThan(0.70)
   expect(firstImage.nonBlackPixelRatio, `non-black pixel ratio at tick ${firstSnapshot.tick}`).toBeGreaterThan(0.03)
-  await test.info().attach(`arena-tick-${firstSnapshot.tick}.png`, {
-    body: firstImage.png,
-    contentType: 'image/png',
-  })
 
   const extendedSnapshot = await waitForTick(page, 8_000, 150_000)
+  expect(extendedSnapshot.wave).toBeGreaterThan(firstSnapshot.wave)
+  expect(extendedSnapshot.score).toBeGreaterThan(firstSnapshot.score)
+  expect(extendedSnapshot.engineStatus).toContain('战役通关')
   const extendedImage = await captureArenaReadability(page, extendedSnapshot.tick)
+  await saveArenaEvidence(extendedSnapshot, extendedImage)
   expect(extendedImage.whitePixelRatio, `white pixel ratio at tick ${extendedSnapshot.tick}`).toBeLessThan(0.20)
   expect(extendedImage.meanLuminance, `mean arena luminance at tick ${extendedSnapshot.tick}`).toBeLessThan(0.70)
   expect(extendedImage.nonBlackPixelRatio, `non-black pixel ratio at tick ${extendedSnapshot.tick}`).toBeGreaterThan(0.03)
-  await test.info().attach(`arena-tick-${extendedSnapshot.tick}.png`, {
-    body: extendedImage.png,
-    contentType: 'image/png',
-  })
 
-  await waitForCampaignWave(page, 2, 120_000)
+  // Completion is a valid terminal state: the simulation should stop cleanly
+  // after all campaign work is done rather than wait for another enemy forever.
+  await page.waitForTimeout(1_000)
+  const completedSnapshot = await readCampaignSnapshot(page)
+  expect(completedSnapshot.engineStatus).toContain('战役通关')
+  expect(completedSnapshot.wave).toBe(extendedSnapshot.wave)
+  expect(completedSnapshot.tick).toBe(extendedSnapshot.tick)
+  expect(completedSnapshot.score).toBe(extendedSnapshot.score)
 
-  const afterWaveTwo = await readCampaignSnapshot(page)
-  expect(afterWaveTwo.tick).toBeGreaterThan(extendedSnapshot.tick)
-  expect(afterWaveTwo.score).toBeGreaterThan(firstSnapshot.score)
-  await expect.poll(async () => (await readCampaignSnapshot(page)).remaining, {
-    timeout: 20_000,
-    intervals: [250, 500, 1_000],
-  }).toBeGreaterThan(0)
-
-  const progressSamples: CampaignSnapshot[] = [afterWaveTwo]
-  for (let sample = 0; sample < 5; sample++) {
-    await page.waitForTimeout(1_000)
-    progressSamples.push(await readCampaignSnapshot(page))
-  }
-  expect(progressSamples.at(-1)!.tick).toBeGreaterThan(progressSamples[0]!.tick)
-  expect(progressSamples.at(-1)!.score).toBeGreaterThan(progressSamples[0]!.score)
-  expect(progressSamples.some(snapshot => snapshot.wave > 1 && snapshot.remaining > 0)).toBe(true)
+  const journey = [opening, waveTwo, waveThree, firstSnapshot, extendedSnapshot, completedSnapshot]
+  expect(journey.every(snapshot => snapshot.runMode === 'campaign')).toBe(true)
+  expect(journey.every((snapshot, index) => index === 0 || snapshot.wave >= journey[index - 1]!.wave)).toBe(true)
+  const journeyPath = test.info().outputPath('campaign-journey.json')
+  await mkdir(dirname(journeyPath), { recursive: true })
+  await writeFile(journeyPath, JSON.stringify(journey, null, 2))
+  await test.info().attach('campaign-journey.json', { path: journeyPath, contentType: 'application/json' })
 })
 
 async function waitForTick(page: import('@playwright/test').Page, target: number, timeout: number): Promise<CampaignSnapshot> {
   await expect.poll(async () => (await readCampaignSnapshot(page)).tick, {
     timeout,
     intervals: [100, 250, 500, 1_000],
+  }).toBeGreaterThanOrEqual(target)
+  return readCampaignSnapshot(page)
+}
+
+async function waitForActiveCombatTick(
+  page: import('@playwright/test').Page,
+  target: number,
+  timeout: number,
+): Promise<CampaignSnapshot> {
+  await expect.poll(async () => {
+    const snapshot = await readCampaignSnapshot(page)
+    return snapshot.tick >= target && snapshot.remaining > 0 ? snapshot.tick : 0
+  }, {
+    timeout,
+    intervals: [50, 100, 250],
+    message: `No active campaign combat was sampled at or after tick ${target}`,
   }).toBeGreaterThanOrEqual(target)
   return readCampaignSnapshot(page)
 }
@@ -167,28 +205,43 @@ async function waitForCampaignWave(
   page: import('@playwright/test').Page,
   targetWave: number,
   timeout: number,
-): Promise<void> {
+): Promise<CampaignSnapshot> {
   try {
     await expect.poll(async () => (await readCampaignSnapshot(page)).wave, {
       timeout,
-      intervals: [250, 500, 1_000],
-    }).toBeGreaterThanOrEqual(targetWave)
+      intervals: [50, 100, 250],
+    }).toBe(targetWave)
+    return readCampaignSnapshot(page)
   } catch (error) {
     const snapshot = await readCampaignSnapshot(page)
-    await test.info().attach('campaign-wave-timeout.json', {
-      body: JSON.stringify(snapshot, null, 2),
-      contentType: 'application/json',
-    })
+    const outputPath = test.info().outputPath('campaign-wave-timeout.json')
+    await mkdir(dirname(outputPath), { recursive: true })
+    await writeFile(outputPath, JSON.stringify(snapshot, null, 2))
+    await test.info().attach('campaign-wave-timeout.json', { path: outputPath, contentType: 'application/json' })
     const screenshot = await page.screenshot({ fullPage: true, timeout: 10_000 }).catch(() => null)
     if (screenshot) {
-      await test.info().attach('campaign-wave-timeout.png', {
-        body: screenshot,
-        contentType: 'image/png',
-      })
+      const screenshotPath = test.info().outputPath('campaign-wave-timeout.png')
+      await writeFile(screenshotPath, screenshot)
+      await test.info().attach('campaign-wave-timeout.png', { path: screenshotPath, contentType: 'image/png' })
     }
     const cause = error instanceof Error ? error.message : String(error)
-    throw new Error(`Campaign did not reach wave ${targetWave}. Latest state: ${JSON.stringify(snapshot)}\n${cause}`)
+    throw new Error(`Campaign did not observe wave ${targetWave}. Latest state: ${JSON.stringify(snapshot)}\n${cause}`)
   }
+}
+
+async function saveArenaEvidence(
+  snapshot: CampaignSnapshot,
+  image: { png: Buffer; whitePixelRatio: number; nonBlackPixelRatio: number; meanLuminance: number },
+): Promise<void> {
+  const info = test.info()
+  const suffix = `tick-${snapshot.tick}`
+  const imagePath = info.outputPath(`arena-${suffix}.png`)
+  const metricsPath = info.outputPath(`arena-${suffix}.json`)
+  await mkdir(dirname(imagePath), { recursive: true })
+  await writeFile(imagePath, image.png)
+  await writeFile(metricsPath, JSON.stringify({ ...snapshot, ...image, png: undefined }, null, 2))
+  await info.attach(`arena-${suffix}.png`, { path: imagePath, contentType: 'image/png' })
+  await info.attach(`arena-${suffix}.json`, { path: metricsPath, contentType: 'application/json' })
 }
 
 async function captureArenaReadability(

@@ -484,6 +484,19 @@ struct ThreatProjection {
     soft_radius_squared: f32,
 }
 
+#[derive(Clone, Copy)]
+struct WeaponSynergyWeapon {
+    role: WeaponRole,
+    element_mask: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TargetAuctionValue {
+    species_bonus: f32,
+    health_penalty: f32,
+    compatible_weapon_mask: u8,
+}
+
 #[derive(Clone, Copy, Default)]
 struct ThreatCellNode {
     threat_index: u16,
@@ -608,16 +621,32 @@ impl ThreatGrid {
             let mut min_y = f32::INFINITY;
             let mut max_x = f32::NEG_INFINITY;
             let mut max_y = f32::NEG_INFINITY;
-            for position in self.projections[index].positions {
+            let projected_positions = &self.projections[index].positions;
+            if threat.velocity == Vec2::ZERO {
+                // A stationary threat has identical bounds at every horizon;
+                // retain the first projected point to preserve the same
+                // position + velocity * horizon floating-point result.
+                let position = projected_positions[0];
                 if !grid_position_is_indexable(position) {
                     self.global.push(index);
-                    min_x = f32::NAN;
-                    break;
+                    continue;
                 }
-                min_x = min_x.min(position.x);
-                min_y = min_y.min(position.y);
-                max_x = max_x.max(position.x);
-                max_y = max_y.max(position.y);
+                min_x = position.x;
+                min_y = position.y;
+                max_x = position.x;
+                max_y = position.y;
+            } else {
+                for position in *projected_positions {
+                    if !grid_position_is_indexable(position) {
+                        self.global.push(index);
+                        min_x = f32::NAN;
+                        break;
+                    }
+                    min_x = min_x.min(position.x);
+                    min_y = min_y.min(position.y);
+                    max_x = max_x.max(position.x);
+                    max_y = max_y.max(position.y);
+                }
             }
             if !min_x.is_finite() {
                 continue;
@@ -1256,7 +1285,7 @@ struct AuctionScratch {
     assignments: Vec<Option<usize>>,
     owners: Vec<Option<usize>>,
     prices: Vec<f32>,
-    target_values: Vec<(f32, f32)>,
+    target_values: Vec<TargetAuctionValue>,
     scores: Vec<f32>,
     offers: Vec<Option<(usize, f32)>>,
 }
@@ -1556,11 +1585,10 @@ fn auction_targets(
     prices.clear();
     prices.resize(target_count, 0.0_f32);
     target_values.clear();
-    target_values.extend(perception.viruses.iter().map(|target| {
-        (
-            species_priority(target.kind),
-            target.hit_points.max(0.0) as f32 * 0.001,
-        )
+    target_values.extend(perception.viruses.iter().map(|target| TargetAuctionValue {
+        species_bonus: species_priority(target.kind),
+        health_penalty: target.hit_points.max(0.0) as f32 * 0.001,
+        compatible_weapon_mask: reaction_compatible_weapon_mask(target.active_elements),
     }));
     // The auction revisits the same ship-target pairs across all bid rounds,
     // the completion pass, and its final fallback. Scores depend only on the
@@ -1579,16 +1607,24 @@ fn auction_targets(
             .unwrap_or_default()
             .sanitized();
         let role = roles.get(ship_slot).copied().unwrap_or_default();
+        let synergy_weapons = ship.weapons.map(|weapon| {
+            weapon.map(|weapon| {
+                let spec = weapon_spec(weapon);
+                WeaponSynergyWeapon {
+                    role: spec.role,
+                    element_mask: spec.element_mask,
+                }
+            })
+        });
         scores.extend(perception.viruses.iter().zip(target_values.iter()).map(
-            |(target, (target_species_bonus, target_health_penalty))| {
+            |(target, target_value)| {
                 assignment_score(
                     *target,
-                    *target_species_bonus,
-                    *target_health_penalty,
+                    *target_value,
                     ship.position,
                     personality,
                     role,
-                    ship.weapons,
+                    synergy_weapons,
                 )
             },
         ));
@@ -1748,6 +1784,11 @@ fn evaluate_movement(
 ) -> (Vec2, f32) {
     let preferred = preferred.normalized();
     let threat_scoring = ThreatScoringProfile::for_ship(ship, threat_grid);
+    let prediction_margin = ship.radius.max(0.0);
+    let moving_effective_seconds =
+        MOVEMENT_HORIZONS.map(|horizon| movement_effective_seconds(ship, horizon, true));
+    let stationary_effective_seconds =
+        MOVEMENT_HORIZONS.map(|horizon| movement_effective_seconds(ship, horizon, false));
     // The 23 non-stationary candidates form a fixed radial pattern. Rotate a
     // precomputed unit direction by the preferred vector instead of evaluating
     // sin/cos for every candidate on every ship's per-tick plan.
@@ -1768,8 +1809,20 @@ fn evaluate_movement(
             )
         };
         let base_score = movement_preference_score(preferred, movement);
-        let predicted_positions =
-            MOVEMENT_HORIZONS.map(|horizon| predicted_ship_position(ship, movement, horizon));
+        let effective_seconds = if movement.length_squared() > 0.0 {
+            &moving_effective_seconds
+        } else {
+            &stationary_effective_seconds
+        };
+        let predicted_positions = std::array::from_fn(|horizon_index| {
+            predicted_ship_position_with_effective_seconds(
+                ship,
+                movement,
+                effective_seconds[horizon_index],
+                PILOT_MOVEMENT_SPEED,
+                prediction_margin,
+            )
+        });
         let (baseline_score, baseline_danger) = movement_non_threat_score(
             ship,
             base_score,
@@ -2073,6 +2126,7 @@ fn movement_threat_penalty_at_positions(
     (score, danger, exceeded_budget)
 }
 
+#[cfg(test)]
 fn predicted_ship_position(ship: &ShipObservation, movement: Vec2, horizon: f32) -> Vec2 {
     predicted_ship_position_at_speed(ship, movement, horizon, PILOT_MOVEMENT_SPEED)
 }
@@ -2095,15 +2149,30 @@ fn predicted_ship_position_at_speed(
     speed: f32,
 ) -> Vec2 {
     let margin = ship.radius.max(0.0);
+    let effective_seconds =
+        movement_effective_seconds(ship, horizon, movement.length_squared() > 0.0);
+    predicted_ship_position_with_effective_seconds(ship, movement, effective_seconds, speed, margin)
+}
+
+fn movement_effective_seconds(ship: &ShipObservation, horizon: f32, moving: bool) -> f32 {
     let future_ticks = horizon.max(0.0) * 60.0;
-    let frozen_movement_ticks = if movement.length_squared() > 0.0 {
+    let frozen_movement_ticks = if moving {
         f32::from(ship.frozen_ticks.saturating_add(5) / 6)
     } else {
         f32::from(ship.frozen_ticks)
     };
     let after_freeze = (future_ticks - frozen_movement_ticks).max(0.0);
     let slowed_ticks = after_freeze.min(f32::from(ship.slow_ticks));
-    let effective_seconds = (after_freeze - slowed_ticks + slowed_ticks * 0.55) / 60.0;
+    (after_freeze - slowed_ticks + slowed_ticks * 0.55) / 60.0
+}
+
+fn predicted_ship_position_with_effective_seconds(
+    ship: &ShipObservation,
+    movement: Vec2,
+    effective_seconds: f32,
+    speed: f32,
+    margin: f32,
+) -> Vec2 {
     Vec2::new(
         (ship.position.x + movement.x * speed * effective_seconds).clamp(margin, ARENA_W - margin),
         (ship.position.y + movement.y * speed * effective_seconds).clamp(margin, ARENA_H - margin),
@@ -2510,12 +2579,11 @@ fn desired_position(
 
 fn assignment_score(
     target: TargetObservation,
-    target_species_bonus: f32,
-    target_health_penalty: f32,
+    target_value: TargetAuctionValue,
     position: Vec2,
     personality: AIPersonality,
     role: TacticalRole,
-    weapons: [Option<WeaponId>; 2],
+    weapons: [Option<WeaponSynergyWeapon>; 2],
 ) -> f32 {
     let distance_squared = (target.position - position).length_squared();
     let specialist_bonus = match role {
@@ -2530,8 +2598,8 @@ fn assignment_score(
         + if target.break_ticks > 0 { 500.0 } else { 0.0 }
         + personality.aggression * 8.0
         + specialist_bonus
-        + target_species_bonus
-        + weapon_synergy(target, weapons)
+        + target_value.species_bonus
+        + weapon_synergy(target, weapons, target_value.compatible_weapon_mask)
         // Ghosts in their active phase ignore projectiles. Keep that target
         // below ordinary targets even when rank and element bonuses stack.
         - if target.phased {
@@ -2540,7 +2608,7 @@ fn assignment_score(
             0.0
         }
         - distance_squared.sqrt() * 0.025
-        - target_health_penalty
+        - target_value.health_penalty
 }
 
 fn target_score(target: &TargetObservation) -> f32 {
@@ -2564,11 +2632,14 @@ fn species_priority(kind: VirusId) -> f32 {
     }
 }
 
-fn weapon_synergy(target: TargetObservation, weapons: [Option<WeaponId>; 2]) -> f32 {
+fn weapon_synergy(
+    target: TargetObservation,
+    weapons: [Option<WeaponSynergyWeapon>; 2],
+    compatible_weapon_mask: u8,
+) -> f32 {
     let mut bonus = 0.0_f32;
     for weapon in weapons.into_iter().flatten() {
-        let spec = weapon_spec(weapon);
-        bonus = bonus.max(match spec.role {
+        bonus = bonus.max(match weapon.role {
             WeaponRole::Precision if target.rank_priority >= 3.0 => 28.0,
             WeaponRole::Precision
                 if matches!(
@@ -2590,14 +2661,19 @@ fn weapon_synergy(target: TargetObservation, weapons: [Option<WeaponId>; 2]) -> 
             WeaponRole::Support if target.rank_priority >= 3.0 => 10.0,
             _ => 0.0,
         });
-        if completes_element_reaction(spec.element_mask, target.active_elements) {
+        if weapon.element_mask & compatible_weapon_mask != 0 {
             bonus += 65.0;
         }
     }
     bonus
 }
 
+#[cfg(test)]
 fn completes_element_reaction(weapon_elements: u8, active_elements: u8) -> bool {
+    weapon_elements & reaction_compatible_weapon_mask(active_elements) != 0
+}
+
+fn reaction_compatible_weapon_mask(active_elements: u8) -> u8 {
     const REACTION_COMPATIBLE_MASKS: [u8; 6] = [
         (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5), // thermal
         (1 << 0) | (1 << 3) | (1 << 4),            // cryo
@@ -2612,7 +2688,7 @@ fn completes_element_reaction(weapon_elements: u8, active_elements: u8) -> bool 
             compatible_weapons |= compatible_mask;
         }
     }
-    weapon_elements & compatible_weapons != 0
+    compatible_weapons
 }
 
 fn active_element_mask(statuses: &starsweep_combat::ElementalStates, tick: u64) -> u8 {

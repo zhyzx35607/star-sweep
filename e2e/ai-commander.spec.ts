@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures'
+import { expect, selectCockpitTab, test } from './fixtures'
 
 test('AI Commander exposes live squad DPS and applies the selected spectator speed', async ({ page }) => {
   test.setTimeout(90_000)
@@ -20,11 +20,11 @@ test('AI Commander exposes live squad DPS and applies the selected spectator spe
   })
 
   await page.goto('/')
-  await page.locator('.cockpit-tab').filter({ hasText: '机库整备' }).click()
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
   await page.locator('#aiCommander').check()
   await page.locator('#applyHangar').click()
   await expect(page.locator('#hangarNotice')).toContainText('出击配置已载入')
-  await page.locator('.cockpit-tab').filter({ hasText: '出击作战' }).click()
+  await selectCockpitTab(page, '#tab-sortie', '开始玩')
   await page.getByRole('button', { name: /开始出击/ }).click()
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
 

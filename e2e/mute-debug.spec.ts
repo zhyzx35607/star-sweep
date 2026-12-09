@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 test('inspect mute state during gameplay in mobile browser', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: /开始出击/ }).click()
+  await page.screenshot({ path: '/tmp/starsweep-mobile-after-start.png' })
   const mute = page.locator('#mute')
   console.log('before', await mute.count(), await mute.evaluate(button => button.outerHTML))
   await mute.click()

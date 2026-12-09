@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+bench-profile = ["starsweep-core/bench-profile"]
+
 [dependencies]
 rayon.workspace = true
 starsweep-combat.workspace = true

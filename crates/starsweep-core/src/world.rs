@@ -1,45 +1,65 @@
 use starsweep_boss::patterns::PatternEmitter;
 use starsweep_boss::scheduler::{
-    BossInstance, CancellationReason, SkillCandidate, SkillClass, MAX_ACTIVE_BOSSES,
-    MAX_SKILL_CANDIDATES,
+    BossInstance, CancellationReason, MAX_ACTIVE_BOSSES, MAX_SKILL_CANDIDATES, SkillCandidate,
+    SkillClass,
 };
 use starsweep_boss::{
     BossAbility, BossCommand, BossEvent, BossFrame, BossPhase, BossRuntime, BossSummonRank,
     PatternKind,
 };
 use starsweep_combat::{
-    fusion_for, fusion_spec, tick_weapon, AreaKind, FieldKind, FusionEffect, FusionId, WeaponEvent,
-    WeaponFrame, WeaponState, WeaponTarget, WEAPON_POWER_MAX, WEAPON_RATE_MAX,
+    AreaKind, FieldKind, FusionEffect, FusionId, WEAPON_POWER_MAX, WEAPON_RATE_MAX, WeaponEvent,
+    WeaponFrame, WeaponState, WeaponTarget, fusion_for, fusion_spec, tick_weapon,
 };
 use starsweep_combat::{
-    DamageKind, DamagePacket, Element, GrazeContact, GrazeRing, MainRateMilestone, ReactionKind,
-    ShipCombat, StatusApplication, GRAZE_RING_EXTRA_RADIUS,
+    DamageKind, DamagePacket, Element, GRAZE_RING_EXTRA_RADIUS, GrazeContact, GrazeRing,
+    MainRateMilestone, ReactionKind, ShipCombat, StatusApplication,
 };
 use starsweep_director::{
     DirectorEvent, DirectorFrame, DirectorState, RunMode, SpawnDirector, SpawnKind, SpawnRequest,
     TickEvents,
 };
-use starsweep_grid::{SpatialHashGrid, CELL_SIZE, GRID_COLS, GRID_ROWS};
+use starsweep_grid::{CELL_SIZE, GRID_COLS, GRID_ROWS, SpatialHashGrid};
 use starsweep_math::GameRng;
 
-use crate::collision::{circle_contact_time, swept_bounds, ProjectileVirusGrid};
-use crate::entities::{ShipPool, ShipSpec, VirusPool, VirusSpec, MAX_SHIPS, MAX_VIRUSES};
+use crate::collision::{ProjectileVirusGrid, circle_contact_time, swept_bounds};
+use crate::entities::{MAX_SHIPS, MAX_VIRUSES, ShipPool, ShipSpec, VirusPool, VirusSpec};
 use crate::events::{FxBuffer, FxEvent, FxKind};
 use crate::hash::StateHasher;
 use crate::ordnance::{
-    EnemyOrbPool, EnemyOrbSpec, ProjectilePool, ProjectileSpec, MAX_PROJECTILES, MAX_TRACE_LEGS,
+    EnemyOrbPool, EnemyOrbSpec, MAX_PROJECTILES, MAX_TRACE_LEGS, ProjectilePool, ProjectileSpec,
 };
 use crate::virus_behavior::{
-    profile_for, species_index, step_ability, AbilityKind, AbilityPhaseState, ProjectilePattern,
-    VirusAbilityInput, VirusAbilityOutput, VirusAbilityProfile,
+    AbilityKind, AbilityPhaseState, ProjectilePattern, VirusAbilityInput, VirusAbilityOutput,
+    VirusAbilityProfile, profile_for, species_index, step_ability,
 };
 use crate::{
-    EnemyRank, EntityId, FrameInput, SpawnError, Vec2, VirusView, ARENA_H, ARENA_W, DT,
-    MAX_ENEMY_ORBS,
+    ARENA_H, ARENA_W, DT, EnemyRank, EntityId, FrameInput, MAX_ENEMY_ORBS, SpawnError, Vec2,
+    VirusView,
 };
 use starsweep_content::{
-    boss_spec, virus_spec, weapon_spec, BossId, FormationId, VirusId, VirusRole, WeaponId,
+    BossId, FormationId, VirusId, VirusRole, WeaponId, boss_spec, virus_spec, weapon_spec,
 };
+
+#[cfg(feature = "bench-profile")]
+static BENCH_PROFILE_NS: [std::sync::atomic::AtomicU64; 8] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+#[cfg(feature = "bench-profile")]
+static BENCH_PROJECTILE_PROFILE: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 
 #[path = "boss_encounter.rs"]
 pub(crate) mod boss_encounter;
@@ -1449,6 +1469,19 @@ impl SimWorld {
             return self.result(false);
         }
 
+        #[cfg(feature = "bench-profile")]
+        let mut profile_start = std::time::Instant::now();
+        #[cfg(feature = "bench-profile")]
+        macro_rules! record_bench_phase {
+            ($phase:expr) => {{
+                BENCH_PROFILE_NS[$phase].fetch_add(
+                    profile_start.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                profile_start = std::time::Instant::now();
+            }};
+        }
+
         self.fx.clear();
         if self.nuke_active_until != 0 && self.tick == self.nuke_active_until {
             self.nuke_damage_budgets.fill(NukeDamageBudget::default());
@@ -1496,12 +1529,16 @@ impl SimWorld {
         self.ships
             .move_all_with_speed_modifiers(&input, &move_speed_permille);
         self.tick_weapon_buff_durations();
+        #[cfg(feature = "bench-profile")]
+        record_bench_phase!(0);
         self.enemy_orbs.step();
         self.enemy_orbs.step_boss(
             self.nearest_ship_position(Vec2::new(ARENA_W * 0.5, ARENA_H * 0.5)),
             self.tick,
         );
         self.resolve_orb_interactions(&input);
+        #[cfg(feature = "bench-profile")]
+        record_bench_phase!(1);
         self.step_director();
         self.advance_formation_entries();
         self.step_virus_abilities();
@@ -1510,21 +1547,57 @@ impl SimWorld {
         self.resolve_virus_boundaries();
         self.step_boss_encounters();
         self.resolve_death_spells();
+        #[cfg(feature = "bench-profile")]
+        record_bench_phase!(2);
         self.emit_main_fire(&input);
         self.emit_subweapons();
         self.projectiles.step();
+        #[cfg(feature = "bench-profile")]
+        record_bench_phase!(3);
         self.process_evolved_boost_gates();
         self.refresh_w1_at_fusion_gates();
         self.spawn_weapon_ricochet_children();
         self.resolve_w1_ricochet_arcs();
         self.rebuild_virus_grid();
+        #[cfg(feature = "bench-profile")]
+        record_bench_phase!(4);
         self.tick_actor_statuses();
+        #[cfg(feature = "bench-profile")]
+        record_bench_phase!(5);
         self.resolve_projectile_hits();
+        #[cfg(feature = "bench-profile")]
+        record_bench_phase!(6);
         self.tick_weapon_effects();
         self.tick = self.tick.saturating_add(1);
         self.tick_weapon_buff_durations();
 
+        #[cfg(feature = "bench-profile")]
+        record_bench_phase!(7);
         self.result(true)
+    }
+
+    #[cfg(feature = "bench-profile")]
+    pub fn reset_bench_profile() {
+        for phase in &BENCH_PROFILE_NS {
+            phase.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        for metric in &BENCH_PROJECTILE_PROFILE {
+            metric.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(feature = "bench-profile")]
+    pub fn bench_profile_ns() -> [u64; 8] {
+        std::array::from_fn(|index| {
+            BENCH_PROFILE_NS[index].load(std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+
+    #[cfg(feature = "bench-profile")]
+    pub fn bench_projectile_profile() -> [u64; 4] {
+        std::array::from_fn(|index| {
+            BENCH_PROJECTILE_PROFILE[index].load(std::sync::atomic::Ordering::Relaxed)
+        })
     }
 
     fn step_director(&mut self) {
@@ -6178,6 +6251,14 @@ impl SimWorld {
         // unlimited-hit shot. Cache this once per tick so an empty boss roster
         // does not need to be rediscovered for every projectile trace.
         let has_active_bosses = self.bosses.active_owners().next().is_some();
+        #[cfg(feature = "bench-profile")]
+        let mut contact_collection_ns = 0_u64;
+        #[cfg(feature = "bench-profile")]
+        let mut contact_sort_ns = 0_u64;
+        #[cfg(feature = "bench-profile")]
+        let mut contact_candidates = 0_u64;
+        #[cfg(feature = "bench-profile")]
+        let mut contact_collectors = 0_u64;
         let mut ordinal = 0;
         while ordinal < self.projectiles.slots.len() {
             let bullet_index = usize::from(self.projectiles.slots.indices()[ordinal]);
@@ -6195,8 +6276,18 @@ impl SimWorld {
             let mut candidate_count = 0;
             let mut candidate_cursor = 0;
             if use_contact_snapshot {
+                #[cfg(feature = "bench-profile")]
+                let collect_start = std::time::Instant::now();
                 candidate_count = self.collect_projectile_contacts(bullet_index, has_active_bosses);
+                #[cfg(feature = "bench-profile")]
+                {
+                    contact_collection_ns += collect_start.elapsed().as_nanos() as u64;
+                    contact_candidates += candidate_count as u64;
+                    contact_collectors += 1;
+                }
                 if candidate_count > 1 {
+                    #[cfg(feature = "bench-profile")]
+                    let sort_start = std::time::Instant::now();
                     self.projectile_contact_candidates[..candidate_count].sort_unstable_by(
                         |left, right| {
                             let left = left.expect("candidate prefix is populated");
@@ -6206,6 +6297,10 @@ impl SimWorld {
                                 .then_with(|| left.order.cmp(&right.order))
                         },
                     );
+                    #[cfg(feature = "bench-profile")]
+                    {
+                        contact_sort_ns += sort_start.elapsed().as_nanos() as u64;
+                    }
                 }
             }
 
@@ -6372,6 +6467,17 @@ impl SimWorld {
             }
             if self.projectiles.slots.id_at(bullet_index).is_some() {
                 ordinal += 1;
+            }
+        }
+        #[cfg(feature = "bench-profile")]
+        {
+            for (metric, value) in BENCH_PROJECTILE_PROFILE.iter().zip([
+                contact_collection_ns,
+                contact_sort_ns,
+                contact_candidates,
+                contact_collectors,
+            ]) {
+                metric.fetch_add(value, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }
@@ -7426,23 +7532,23 @@ impl SimWorld {
 
 #[cfg(test)]
 mod tests {
-    use starsweep_boss::patterns::PatternEmitter;
     use starsweep_boss::BossPhase;
+    use starsweep_boss::patterns::PatternEmitter;
     use starsweep_combat::{
-        AreaKind, Element, FieldKind, FusionId, GrazeContact, GrazeRing, WeaponEvent,
-        GRAZE_RING_EXTRA_RADIUS,
+        AreaKind, Element, FieldKind, FusionId, GRAZE_RING_EXTRA_RADIUS, GrazeContact, GrazeRing,
+        WeaponEvent,
     };
-    use starsweep_content::{BossId, VirusId, BOSS_SPECS};
+    use starsweep_content::{BOSS_SPECS, BossId, VirusId};
 
     use super::{
-        combine_move_speed_permille, crit_chance_with_combat_bonuses, profile_for, species_index,
         AbilityPhaseState, FxKind, ProjectileTarget, SimWorld, SweptCircleAabb, TickResult,
-        TimeFieldTargetDamage,
+        TimeFieldTargetDamage, combine_move_speed_permille, crit_chance_with_combat_bonuses,
+        profile_for, species_index,
     };
     use crate::{
-        CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput,
-        ProjectileSpec, RunMode, ShipSpec, Vec2, VirusSpec, ARENA_H, ARENA_W, MAX_SHIPS,
-        MAX_VIRUSES,
+        ARENA_H, ARENA_W, CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, FrameInput,
+        MAX_SHIPS, MAX_VIRUSES, MoveIntent, PilotInput, ProjectileSpec, RunMode, ShipSpec, Vec2,
+        VirusSpec,
     };
     use starsweep_content::WeaponId;
 
@@ -7556,10 +7662,12 @@ mod tests {
                     }
                 }
             }
-            assert!(requested_regular
-                .iter()
-                .zip(live_regular.iter())
-                .all(|(requested, live)| requested <= live));
+            assert!(
+                requested_regular
+                    .iter()
+                    .zip(live_regular.iter())
+                    .all(|(requested, live)| requested <= live)
+            );
 
             while let Some(id) = world.viruses.slots.id_at(0) {
                 assert!(world.remove_virus(id));
@@ -7608,9 +7716,11 @@ mod tests {
                 hud.part_count,
                 starsweep_boss::boss_script(spec.id).unwrap().part_count
             );
-            assert!(hud.parts[..usize::from(hud.part_count)]
-                .iter()
-                .all(Option::is_some));
+            assert!(
+                hud.parts[..usize::from(hud.part_count)]
+                    .iter()
+                    .all(Option::is_some)
+            );
             for left in 0..usize::from(hud.part_count) {
                 for right in (left + 1)..usize::from(hud.part_count) {
                     assert_ne!(
@@ -7670,10 +7780,12 @@ mod tests {
         assert_eq!(world.boss_hud(boss).unwrap().phase, BossPhase::PhaseTwo);
         assert_eq!(world.result(false).live_enemy_orbs, 0);
         assert_eq!(world.overdrive_charge(ship), Some(0.01));
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::BossOrbConverted));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::BossOrbConverted)
+        );
     }
 
     #[test]
@@ -7683,20 +7795,20 @@ mod tests {
         for _ in 0..200 {
             world.step(idle_frame());
         }
-        assert!(world
-            .bosses
-            .attack_pool()
-            .views(world.tick())
-            .next()
-            .is_some());
+        assert!(
+            world
+                .bosses
+                .attack_pool()
+                .views(world.tick())
+                .next()
+                .is_some()
+        );
         assert!(!world.enemy_orbs.slots.is_empty());
-        assert!(world
-            .bosses
-            .attack_pool()
-            .views(world.tick())
-            .all(|attack| attack.lane.half_width * 2.0 >= 22.4
+        assert!(world.bosses.attack_pool().views(world.tick()).all(
+            |attack| attack.lane.half_width * 2.0 >= 22.4
                 && attack.lane.center_x - attack.lane.half_width >= 0.0
-                && attack.lane.center_x + attack.lane.half_width <= ARENA_W));
+                && attack.lane.center_x + attack.lane.half_width <= ARENA_W
+        ));
         assert!(world.boss_hud(boss).is_some());
     }
 
@@ -7734,10 +7846,12 @@ mod tests {
         let hud = world.boss_hud(boss).unwrap();
         assert_eq!(hud.parts[0].unwrap().hit_points, 0.0);
         assert!(world.virus(boss).unwrap().stagger > 0.0);
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::BossPartBroken));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::BossPartBroken)
+        );
     }
 
     #[test]
@@ -8222,19 +8336,21 @@ mod tests {
 
         assert!(world.virus(first).unwrap().hit_points < first_before);
         assert!(world.virus(second).unwrap().hit_points < second_before);
-        assert!(!world
-            .active_weapon_effects
-            .iter()
-            .flatten()
-            .any(|active| matches!(
-                active.event,
-                WeaponEvent::Field {
-                    weapon: WeaponId::W12Bubble,
-                    kind: FieldKind::Bubble,
-                    magnitude_permille: 1_500,
-                    ..
-                }
-            )));
+        assert!(
+            !world
+                .active_weapon_effects
+                .iter()
+                .flatten()
+                .any(|active| matches!(
+                    active.event,
+                    WeaponEvent::Field {
+                        weapon: WeaponId::W12Bubble,
+                        kind: FieldKind::Bubble,
+                        magnitude_permille: 1_500,
+                        ..
+                    }
+                ))
+        );
     }
 
     #[test]
@@ -8610,9 +8726,11 @@ mod tests {
             .filter(|index| *index != parent_index)
             .collect::<Vec<_>>();
         assert_eq!(children.len(), 2);
-        assert!(children
-            .iter()
-            .all(|index| { world.projectiles.shots[*index].hit_limit == Some(3) }));
+        assert!(
+            children
+                .iter()
+                .all(|index| { world.projectiles.shots[*index].hit_limit == Some(3) })
+        );
     }
 
     #[test]
@@ -9358,12 +9476,14 @@ mod tests {
                     .expires_at
                     .is_none()
         }));
-        assert!(world
-            .projectiles
-            .slots
-            .indices()
-            .iter()
-            .any(|slot| world.projectiles.shots[usize::from(*slot)].ricochet_splits_done > 0));
+        assert!(
+            world
+                .projectiles
+                .slots
+                .indices()
+                .iter()
+                .any(|slot| world.projectiles.shots[usize::from(*slot)].ricochet_splits_done > 0)
+        );
         assert!(world.projectiles.slots.indices().iter().any(|slot| {
             let shot = world.projectiles.shots[usize::from(*slot)];
             shot.weapon_id == WeaponId::W01Ricochet as u8
@@ -9416,17 +9536,21 @@ mod tests {
         }
 
         world.step(idle_frame());
-        assert!(world
-            .fx_events()
-            .iter()
-            .all(|event| event.kind != FxKind::RicochetArc));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .all(|event| event.kind != FxKind::RicochetArc)
+        );
         let initial_health = world.virus(target).unwrap().hit_points;
         world.step(idle_frame());
 
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == FxKind::RicochetArc));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == FxKind::RicochetArc)
+        );
         assert!(world.virus(target).unwrap().hit_points < initial_health);
     }
 
@@ -9470,10 +9594,12 @@ mod tests {
             .unwrap();
             let tick = world.tick();
             world.bosses.attack_pool_mut().clear();
-            assert!(world
-                .bosses
-                .attack_pool_mut()
-                .schedule(boss, tick, &emission));
+            assert!(
+                world
+                    .bosses
+                    .attack_pool_mut()
+                    .schedule(boss, tick, &emission)
+            );
             for _ in 0..64 {
                 world.tick = world.tick.saturating_add(1);
                 world.advance_boss_projectiles();
@@ -9602,14 +9728,16 @@ mod tests {
         assert!(world.director_state().is_none());
         assert!(world.director_events().is_none());
         assert!(SimWorld::with_run_mode(3, RunMode::Campaign { level: 0 }).is_none());
-        assert!(SimWorld::with_run_mode(
-            3,
-            RunMode::Endless {
-                tier: 0,
-                ascension: 0
-            }
-        )
-        .is_none());
+        assert!(
+            SimWorld::with_run_mode(
+                3,
+                RunMode::Endless {
+                    tier: 0,
+                    ascension: 0
+                }
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -9697,12 +9825,16 @@ mod tests {
         for _ in 0..starsweep_director::FORMATION_LOCK_TICKS {
             world.step(idle);
         }
-        assert!(members
-            .iter()
-            .all(|index| world.viruses.formation[*index].is_none()));
-        assert!(members
-            .iter()
-            .all(|index| world.viruses.velocity[*index].y > 0.0));
+        assert!(
+            members
+                .iter()
+                .all(|index| world.viruses.formation[*index].is_none())
+        );
+        assert!(
+            members
+                .iter()
+                .all(|index| world.viruses.velocity[*index].y > 0.0)
+        );
     }
 
     #[test]
@@ -9983,12 +10115,16 @@ mod tests {
             .map(|slot| usize::from(*slot))
             .collect();
         assert_eq!(offspring.len(), 2);
-        assert!(offspring
-            .iter()
-            .all(|child| world.viruses.split_level[*child] == 1));
-        assert!(offspring
-            .iter()
-            .all(|child| world.viruses.expires_at[*child].is_some()));
+        assert!(
+            offspring
+                .iter()
+                .all(|child| world.viruses.split_level[*child] == 1)
+        );
+        assert!(
+            offspring
+                .iter()
+                .all(|child| world.viruses.expires_at[*child].is_some())
+        );
     }
 
     #[test]
@@ -10009,10 +10145,12 @@ mod tests {
         }
         let view = world.virus(target).unwrap();
         assert!(view.infected);
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::VirusWarning));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::VirusWarning)
+        );
     }
 
     #[test]
@@ -10167,10 +10305,12 @@ mod tests {
         assert_eq!(result.living_viruses, 0);
         assert!(world.virus(virus).is_none());
         assert_eq!(world.eliminations(), 1);
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::Destruction));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::Destruction)
+        );
     }
 
     #[test]
@@ -10530,13 +10670,15 @@ mod tests {
         collision_world.enemy_orbs.current[orb_index] = orb_end;
         let ship_position = collision_world.ship(ship).unwrap().position;
         let ship_radius = collision_world.ships.radius[ship.index()];
-        assert!(SweptCircleAabb::new(
-            ship_position,
-            ship_position,
-            ship_radius,
-            GRAZE_RING_EXTRA_RADIUS,
-        )
-        .overlaps(SweptCircleAabb::new(orb_start, orb_end, 2.0, 0.0)));
+        assert!(
+            SweptCircleAabb::new(
+                ship_position,
+                ship_position,
+                ship_radius,
+                GRAZE_RING_EXTRA_RADIUS,
+            )
+            .overlaps(SweptCircleAabb::new(orb_start, orb_end, 2.0, 0.0))
+        );
         assert_eq!(
             GrazeRing::new(ship_radius).classify_sweep(
                 ship_position,
@@ -10573,13 +10715,15 @@ mod tests {
             .unwrap();
         let ship_position = world.ship(ship).unwrap().position;
         let ship_radius = world.ships.radius[ship.index()];
-        assert!(!SweptCircleAabb::new(
-            ship_position,
-            ship_position,
-            ship_radius,
-            GRAZE_RING_EXTRA_RADIUS,
-        )
-        .overlaps(SweptCircleAabb::new(orb_position, orb_position, 2.0, 0.0)));
+        assert!(
+            !SweptCircleAabb::new(
+                ship_position,
+                ship_position,
+                ship_radius,
+                GRAZE_RING_EXTRA_RADIUS,
+            )
+            .overlaps(SweptCircleAabb::new(orb_position, orb_position, 2.0, 0.0))
+        );
 
         let before = world.state_hash();
         world.resolve_orb_interactions(&idle_frame());
@@ -10739,9 +10883,11 @@ mod tests {
                 .spawn_virus(VirusSpec::normal(VirusId::Normal, Vec2::new(10.0, 10.0)))
                 .unwrap();
         }
-        assert!(world
-            .spawn_virus(VirusSpec::normal(VirusId::Normal, Vec2::new(10.0, 10.0)))
-            .is_err());
+        assert!(
+            world
+                .spawn_virus(VirusSpec::normal(VirusId::Normal, Vec2::new(10.0, 10.0)))
+                .is_err()
+        );
         for _ in 0..crate::MAX_PROJECTILES {
             world
                 .spawn_projectile(ProjectileSpec {
@@ -10785,12 +10931,14 @@ mod tests {
             assert!(world.spawn_projectile(spec).is_err());
         }
         assert_eq!(world.result(false).live_projectiles, 0);
-        assert!(world
-            .spawn_enemy_orb(EnemyOrbSpec {
-                damage: f64::NAN,
-                ..EnemyOrbSpec::default()
-            })
-            .is_err());
+        assert!(
+            world
+                .spawn_enemy_orb(EnemyOrbSpec {
+                    damage: f64::NAN,
+                    ..EnemyOrbSpec::default()
+                })
+                .is_err()
+        );
     }
 
     #[test]
@@ -10858,15 +11006,19 @@ mod tests {
         activation.pilots[0].fire = false;
         activation.pilots[0].overdrive = true;
         overdriven.step(activation);
-        assert!(overdriven.ship_combat[ship.index()]
-            .overdrive()
-            .is_active(0));
+        assert!(
+            overdriven.ship_combat[ship.index()]
+                .overdrive()
+                .is_active(0)
+        );
         assert!(overdriven.any_overdrive_active());
         assert_eq!(overdriven.overdrive_charge(ship), Some(0.0));
-        assert!(overdriven
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::Overdrive));
+        assert!(
+            overdriven
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::Overdrive)
+        );
         let fire = FrameInput::default();
         for _ in 0..60 {
             overdriven.step(fire);
@@ -10955,9 +11107,11 @@ mod tests {
         for _ in 1..300 {
             overdriven.step(idle_frame());
         }
-        assert!(!overdriven.ship_combat[overdrive_ship.index()]
-            .overdrive()
-            .is_active(overdriven.tick));
+        assert!(
+            !overdriven.ship_combat[overdrive_ship.index()]
+                .overdrive()
+                .is_active(overdriven.tick)
+        );
         overdriven.step(idle_frame());
         assert!(!overdriven.weapon_evolved[overdrive_ship.index()][0]);
         assert!(!overdriven.weapon_states[overdrive_ship.index()][0].active_evolution);
@@ -10995,10 +11149,12 @@ mod tests {
         assert!(target.statuses.is_active(Element::Thermal, 1));
         assert!(target.statuses.is_active(Element::Cryo, 1));
         assert!(target.hit_points < 98.0);
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::Reaction));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::Reaction)
+        );
     }
 
     #[test]
@@ -11030,21 +11186,27 @@ mod tests {
             pilots: [PilotInput::IDLE; crate::MAX_SHIPS],
             paused: false,
         });
-        assert!(world
-            .virus(source)
-            .unwrap()
-            .statuses
-            .is_active(Element::Thermal, 1));
-        assert!(world
-            .virus(nearby)
-            .unwrap()
-            .statuses
-            .is_active(Element::Thermal, 1));
-        assert!(!world
-            .virus(distant)
-            .unwrap()
-            .statuses
-            .is_active(Element::Thermal, 1));
+        assert!(
+            world
+                .virus(source)
+                .unwrap()
+                .statuses
+                .is_active(Element::Thermal, 1)
+        );
+        assert!(
+            world
+                .virus(nearby)
+                .unwrap()
+                .statuses
+                .is_active(Element::Thermal, 1)
+        );
+        assert!(
+            !world
+                .virus(distant)
+                .unwrap()
+                .statuses
+                .is_active(Element::Thermal, 1)
+        );
     }
 
     #[test]
@@ -11171,10 +11333,12 @@ mod tests {
             paused: false,
         });
         assert_eq!(world.virus(boss).unwrap().break_ticks, 210);
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::Stagger));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::Stagger)
+        );
         world
             .spawn_projectile(ProjectileSpec {
                 position: Vec2::new(90.0, 75.0),
@@ -11297,19 +11461,23 @@ mod tests {
             })
             .unwrap();
         world.projectiles.step();
-        assert!(world
-            .first_spore_cloud_contact(thermal_id.index())
-            .is_some());
+        assert!(
+            world
+                .first_spore_cloud_contact(thermal_id.index())
+                .is_some()
+        );
         world.resolve_projectile_hits();
         assert_eq!(world.spore_clouds().count(), 3);
         let reduced_cloud = world.spore_clouds().next().unwrap();
         let reduced_radius = reduced_cloud.radius;
         assert!(reduced_radius < 135.0);
         assert!(world.virus(target).unwrap().hit_points < hit_points_before_burn);
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::Destruction));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::Destruction)
+        );
 
         for _ in 0..4 {
             world
@@ -11665,10 +11833,12 @@ mod tests {
             world.viruses.ability[reflector.index()].vulnerable_until_tick,
             185
         );
-        assert!(world
-            .fx_events()
-            .iter()
-            .any(|event| event.kind == crate::FxKind::Vulnerability));
+        assert!(
+            world
+                .fx_events()
+                .iter()
+                .any(|event| event.kind == crate::FxKind::Vulnerability)
+        );
     }
 
     #[test]
@@ -12072,9 +12242,11 @@ mod tests {
         world.step(activate);
         assert_eq!(world.death_spells.iter().flatten().count(), 0);
         assert_eq!(world.enemy_orbs.slots.len(), 0);
-        assert!(world.ship_combat[ship.index()]
-            .overdrive()
-            .is_active(world.tick() - 1));
+        assert!(
+            world.ship_combat[ship.index()]
+                .overdrive()
+                .is_active(world.tick() - 1)
+        );
         assert_eq!(world.overdrive_charge(ship), Some(0.2));
     }
 

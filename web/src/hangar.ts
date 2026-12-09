@@ -82,6 +82,10 @@ export interface HangarWeaponBuildMap {
     support: boolean
     primaryEvolved: boolean
     supportEvolved: boolean
+    primaryUnlocked: boolean
+    supportUnlocked: boolean
+    primaryUnlockRequirement: string | null
+    supportUnlockRequirement: string | null
   }>
   fusions: Array<{
     index: number
@@ -138,18 +142,26 @@ export function hangarUpgradePreview(
   }
 }
 
-/** Lists all weapon evolutions and fusion pairings with the pilot loadout marked. */
-export function hangarWeaponBuildMap(pilot: HangarShipConfig): HangarWeaponBuildMap {
+/** Lists weapon locks, evolution paths, and fusion pairings for the selected sortie level. */
+export function hangarWeaponBuildMap(pilot: HangarShipConfig, unlockLevel: number): HangarWeaponBuildMap {
   return {
-    weapons: HANGAR_WEAPONS.map((name, index) => ({
-      index,
-      name,
-      evolution: HANGAR_EVOLUTIONS[index]!,
-      primary: pilot.primaryWeapon === index,
-      support: pilot.supportWeapon === index,
-      primaryEvolved: pilot.primaryWeapon === index && pilot.evolved[0],
-      supportEvolved: pilot.supportWeapon === index && pilot.evolved[1],
-    })),
+    weapons: HANGAR_WEAPONS.map((name, index) => {
+      const primaryRequirements = weaponUnlockRequirements(index, false, unlockLevel)
+      const supportRequirements = weaponUnlockRequirements(index, true, unlockLevel)
+      return {
+        index,
+        name,
+        evolution: HANGAR_EVOLUTIONS[index]!,
+        primary: pilot.primaryWeapon === index,
+        support: pilot.supportWeapon === index,
+        primaryEvolved: pilot.primaryWeapon === index && pilot.evolved[0],
+        supportEvolved: pilot.supportWeapon === index && pilot.evolved[1],
+        primaryUnlocked: primaryRequirements.length === 0,
+        supportUnlocked: supportRequirements.length === 0,
+        primaryUnlockRequirement: primaryRequirements.length ? primaryRequirements.join('；') : null,
+        supportUnlockRequirement: supportRequirements.length ? supportRequirements.join('；') : null,
+      }
+    }),
     fusions: HANGAR_FUSIONS.map(([name, first, second], index) => ({
       index,
       name,
@@ -571,7 +583,7 @@ export function mountHangar(root: ParentNode = document): void {
       notice.textContent = '浏览器存储不可用，本次配置仅保存在当前页面。'
     }
     updateHangarSummary(current, hangarSummary, sectorButtons)
-    renderWeaponBuildMap(evolutionMap, fusionMap, current.ships[0]!)
+    renderWeaponBuildMap(evolutionMap, fusionMap, current.ships[0]!, hangarRunUnlockLevel(current))
     window.dispatchEvent(new CustomEvent<HangarConfig>('starsweep:hangar-changed', { detail: current }))
     return current
   }
@@ -629,7 +641,13 @@ export function mountHangar(root: ParentNode = document): void {
     ]
     for (const select of selects) {
       const isSupport = select === pilotSupport || select.id.endsWith('-support')
-      replacedLockedSelection = refreshWeaponChoices(select, isSupport, unlockLevel) || replacedLockedSelection
+      const primarySelect = select === pilotSupport
+        ? pilotPrimary
+        : isSupport
+          ? select.closest<HTMLElement>('[data-crew-slot]')?.querySelector<HTMLSelectElement>('[id$="-primary"]')
+          : undefined
+      const primaryWeapon = primarySelect ? Number(primarySelect.value) : undefined
+      replacedLockedSelection = refreshWeaponChoices(select, isSupport, unlockLevel, primaryWeapon) || replacedLockedSelection
     }
     return replacedLockedSelection
   }
@@ -756,7 +774,8 @@ export function mountHangar(root: ParentNode = document): void {
   refreshCrewFusionChoices(crewSlots)
   presetDescription.textContent = '自定义编队 · 逐舰配置后应用本次出击。'
   updateHangarSummary(readInputs(), hangarSummary, sectorButtons)
-  renderWeaponBuildMap(evolutionMap, fusionMap, readInputs().ships[0]!)
+  const initialConfig = readInputs()
+  renderWeaponBuildMap(evolutionMap, fusionMap, initialConfig.ships[0]!, hangarRunUnlockLevel(initialConfig))
   for (const field of [modeInput, levelInput, seedInput, squadInput, pilotPrimary, pilotSupport, pilotFusion, primaryEvolved, supportEvolved]) {
     field.addEventListener('input', () => {
       try {
@@ -780,8 +799,9 @@ function renderWeaponBuildMap(
   evolutionRoot: HTMLElement,
   fusionRoot: HTMLElement,
   pilot: HangarShipConfig,
+  unlockLevel: number,
 ): void {
-  const map = hangarWeaponBuildMap(pilot)
+  const map = hangarWeaponBuildMap(pilot, unlockLevel)
   evolutionRoot.replaceChildren()
   for (const weapon of map.weapons) {
     const card = document.createElement('article')
@@ -791,6 +811,7 @@ function renderWeaponBuildMap(
     card.dataset.primary = String(weapon.primary)
     card.dataset.support = String(weapon.support)
     card.dataset.evolved = String(weapon.primaryEvolved || weapon.supportEvolved)
+    card.dataset.locked = String(!weapon.primaryUnlocked)
 
     const code = document.createElement('span')
     code.className = 'weapon-map-code'
@@ -799,13 +820,16 @@ function renderWeaponBuildMap(
     title.textContent = weapon.name
     const evolution = document.createElement('span')
     evolution.className = 'weapon-map-evolution'
-    evolution.textContent = `進化 · ${weapon.evolution}`
+    evolution.textContent = `进化 · ${weapon.evolution}`
     const tags = document.createElement('div')
     tags.className = 'weapon-map-tags'
     if (weapon.primary) tags.append(mapTag('主武器', 'tag-primary'))
     if (weapon.support) tags.append(mapTag('副武器', 'tag-support'))
     if (weapon.primaryEvolved) tags.append(mapTag('主武器进化', 'tag-evolved'))
     if (weapon.supportEvolved) tags.append(mapTag('副武器进化', 'tag-evolved'))
+    if (weapon.primaryUnlockRequirement) tags.append(mapTag(`🔒 主武器：${weapon.primaryUnlockRequirement}`, 'tag-locked'))
+    if (weapon.supportUnlockRequirement) tags.append(mapTag(`🔒 协战：${weapon.supportUnlockRequirement}`, 'tag-locked'))
+    if (weapon.primaryUnlocked && weapon.supportUnlocked) tags.append(mapTag('已解锁', 'tag-unlocked'))
     card.append(code, title, evolution, tags)
     evolutionRoot.append(card)
   }
@@ -1042,7 +1066,12 @@ function populateWeapons(select: HTMLSelectElement, allowEmpty: boolean): void {
 }
 
 /** Applies authored unlock requirements directly to the visible weapon choices. */
-function refreshWeaponChoices(select: HTMLSelectElement, supportSlot: boolean, unlockLevel: number): boolean {
+function refreshWeaponChoices(
+  select: HTMLSelectElement,
+  supportSlot: boolean,
+  unlockLevel: number,
+  excludedWeapon?: number,
+): boolean {
   const previousValue = select.value
   for (const option of Array.from(select.options)) {
     if (option.value === '') {
@@ -1052,21 +1081,31 @@ function refreshWeaponChoices(select: HTMLSelectElement, supportSlot: boolean, u
     }
     const weaponIndex = Number(option.value)
     if (!Number.isInteger(weaponIndex) || HANGAR_WEAPONS[weaponIndex] === undefined) continue
-    const reasons: string[] = []
-    if (supportSlot && unlockLevel < 30) reasons.push('第 30 关开放协战位')
-    const weaponUnlock = HANGAR_WEAPON_UNLOCK_LEVELS[weaponIndex]!
-    if (weaponUnlock > unlockLevel) reasons.push(`第 ${weaponUnlock} 关解锁`)
+    const reasons = weaponUnlockRequirements(weaponIndex, supportSlot, unlockLevel)
     option.disabled = reasons.length > 0
     const baseLabel = `W${String(weaponIndex + 1).padStart(2, '0')} · ${HANGAR_WEAPONS[weaponIndex]}`
     option.textContent = reasons.length > 0 ? `${baseLabel}（🔒 ${reasons.join('；')}）` : baseLabel
   }
 
   if (!select.selectedOptions[0]?.disabled) return false
-  const fallback = Array.from(select.options).find(option => option.value !== '' && !option.disabled)
+  const fallback = Array.from(select.options).find(option => option.value !== '' && !option.disabled && Number(option.value) !== excludedWeapon)
     ?? Array.from(select.options).find(option => option.value === '' && !option.disabled)
+    ?? Array.from(select.options).find(option => option.value !== '' && !option.disabled)
   if (!fallback) return false
   select.value = fallback.value
   return previousValue !== select.value
+}
+
+function weaponUnlockRequirements(weaponIndex: number, supportSlot: boolean, unlockLevel: number): string[] {
+  const requirements: string[] = []
+  if (supportSlot && unlockLevel < 30) requirements.push('第 30 关开放协战位')
+  const weaponUnlock = HANGAR_WEAPON_UNLOCK_LEVELS[weaponIndex]!
+  if (weaponUnlock > unlockLevel) {
+    requirements.push(supportSlot
+      ? `第 ${weaponUnlock} 关解锁「${HANGAR_WEAPONS[weaponIndex]}」`
+      : `需达到第 ${weaponUnlock} 关解锁`)
+  }
+  return requirements
 }
 
 function populateFusions(select: HTMLSelectElement): void {

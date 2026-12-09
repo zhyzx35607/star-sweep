@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, selectCockpitTab, test } from './fixtures'
 
 test('recorded sorties can be replayed, inspected, resumed, and exported', async ({ page }) => {
   test.setTimeout(150_000)
@@ -47,7 +47,7 @@ test('recorded sorties can be replayed, inspected, resumed, and exported', async
     return Number(score.match(/帧\s+(\d+)/)?.[1] ?? 0)
   }, { timeout: 30_000 }).toBeGreaterThanOrEqual(60)
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
-  await page.locator('.cockpit-tab').filter({ hasText: '回放剧场' }).click()
+  await selectCockpitTab(page, '#tab-replay', '回放剧场')
   await expect(page.locator('#replayCount')).toHaveText('1 / 15', { timeout: 10_000 })
   const snapshot = await page.evaluate(() => ({
     events: (window as Window & { __replayRecordedEvents?: unknown[] }).__replayRecordedEvents,
@@ -92,8 +92,7 @@ test('recorded sorties can be replayed, inspected, resumed, and exported', async
   expect(download.suggestedFilename()).toMatch(/^starsweep-replay-741923-1\.ssrp\.txt$/)
 
   await page.reload({ waitUntil: 'networkidle' })
-  await expect(page.locator('#tab-replay')).toBeVisible()
-  await page.locator('#tab-replay + span').click()
+  await selectCockpitTab(page, '#tab-replay', '回放剧场')
   await expect(page.locator('#replayCount')).toHaveText('1 / 15')
   await page.locator('#replayList .replay-entry').click()
   const reloadedShareCode = await page.locator('#replayShareCode').inputValue()

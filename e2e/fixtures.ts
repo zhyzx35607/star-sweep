@@ -52,3 +52,18 @@ export async function chooseFutureDrafts(page: Page, preferredCard?: RegExp): Pr
 }
 
 export { expect }
+
+/** Opens a primary view or the collapsed advanced-tools menu, then selects its tab. */
+export async function selectCockpitTab(page: Page, radioId: string, label: string): Promise<void> {
+  const toolsRadioIds = new Set(['tab-encyclopedia', 'tab-replay', 'tab-laboratory'])
+  if (toolsRadioIds.has(radioId.replace(/^#/, ''))) {
+    const toolsMenu = page.locator('.cockpit-tools-menu')
+    if (!(await toolsMenu.evaluate(element => (element as HTMLDetailsElement).open))) {
+      await toolsMenu.locator(':scope > summary').click()
+    }
+    await toolsMenu.locator('.cockpit-tab').filter({ hasText: label }).click()
+  } else {
+    await page.locator('.cockpit-tab.is-primary-tab').filter({ hasText: label }).click()
+  }
+  await expect(page.locator(radioId)).toBeChecked()
+}

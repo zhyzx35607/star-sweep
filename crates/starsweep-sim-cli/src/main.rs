@@ -6,15 +6,15 @@ use rayon::prelude::*;
 use starsweep_ai::{
     AIPersonality, BattlefieldPerception, SquadCommand, SquadCoordinator, TacticalRole,
 };
-use starsweep_combat::{fusion_for, power_multiplier, FusionSpec, WEAPON_FUSIONS};
+use starsweep_combat::{FusionSpec, WEAPON_FUSIONS, fusion_for, power_multiplier};
 use starsweep_content::{
-    boss_at_level, virus_spec, BossId, VirusId, VirusRole, WeaponId, BOSS_SPECS,
+    BOSS_SPECS, BossId, VirusId, VirusRole, WeaponId, boss_at_level, virus_spec,
 };
 use starsweep_core::{
-    DirectorEvent, DirectorState, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput,
-    ProjectileSpec, ShipSpec, SimWorld, Vec2, VirusSpec, ARENA_H,
+    ARENA_H, DirectorEvent, DirectorState, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent,
+    PilotInput, ProjectileSpec, ShipSpec, SimWorld, Vec2, VirusSpec,
 };
-use starsweep_economy::{EconomyCurve, UpgradeTrack, CAMPAIGN_LEVELS};
+use starsweep_economy::{CAMPAIGN_LEVELS, EconomyCurve, UpgradeTrack};
 
 const CAMPAIGN_SAMPLE_TICKS: usize = 9_000;
 const CAMPAIGN_SQUAD_SHIPS: usize = 5;
@@ -231,7 +231,9 @@ fn main() {
 }
 
 fn print_help() {
-    println!("StarSweep simulation diagnostics\n\nCommands:\n  balance-gate             Check weapon progression and sampled campaign outcomes\n  weapon-contribution-audit Measure the paired 18-weapon fixed-squad contribution matrix\n  weapon-matrix             Measure all weapon emissions at 36 rate levels\n  econ-audit                Simulate four upgrade purchasing strategies through L300\n  ai-bench                  Benchmark squad planner latency and decision bounds\n  perf-bench                Measure fixed-tick campaign simulation throughput");
+    println!(
+        "StarSweep simulation diagnostics\n\nCommands:\n  balance-gate             Check weapon progression and sampled campaign outcomes\n  weapon-contribution-audit Measure the paired 18-weapon fixed-squad contribution matrix\n  weapon-matrix             Measure all weapon emissions at 36 rate levels\n  econ-audit                Simulate four upgrade purchasing strategies through L300\n  ai-bench                  Benchmark squad planner latency and decision bounds\n  perf-bench                Measure fixed-tick campaign simulation throughput"
+    );
 }
 
 fn encounter_loadout(
@@ -2457,7 +2459,9 @@ fn econ_audit() -> Result<(), String> {
                 if credits >= next_cost {
                     return Err(format!(
                         "{} strategy ended with stranded credits ({credits}) sufficient for {:?} level {}",
-                        policy.name(), track, levels[track_index(track)] + 1
+                        policy.name(),
+                        track,
+                        levels[track_index(track)] + 1
                     ));
                 }
             }
@@ -3125,6 +3129,9 @@ fn perf_bench() -> Result<(), String> {
     }
     validate_perf_population(warmup_result.expect("warm-up runs at least one tick"))?;
 
+    #[cfg(feature = "bench-profile")]
+    SimWorld::reset_bench_profile();
+
     // Each timed tick includes authoritative perception capture, nine
     // production-planner decisions, their translation into pilot inputs, and
     // the core simulation step under the full persistent entity load.
@@ -3170,7 +3177,44 @@ fn perf_bench() -> Result<(), String> {
     let simulation_p99 = percentile(&simulation_samples, 99)
         .ok_or_else(|| "performance benchmark produced no simulation timings".to_owned())?;
     let over_budget_ticks = samples.iter().filter(|sample| **sample >= 2.5).count();
-    println!("512 viruses + 4,096 projectiles (1,000 persistent W1 ricochets) + 1,024 persistent hostile orbs + 10 ships (one pilot + nine production AI decisions per tick): samples={MEASURED_TICKS} mean={mean_ms:.4}ms/tick p99={p99:.4}ms/tick planner={planner_ms:.4}ms planner_p99={planner_p99:.4}ms simulation={simulation_ms:.4}ms simulation_p99={simulation_p99:.4}ms ticks_over_p99_budget={over_budget_ticks} state={:016x}", world.state_hash());
+    println!(
+        "512 viruses + 4,096 projectiles (1,000 persistent W1 ricochets) + 1,024 persistent hostile orbs + 10 ships (one pilot + nine production AI decisions per tick): samples={MEASURED_TICKS} mean={mean_ms:.4}ms/tick p99={p99:.4}ms/tick planner={planner_ms:.4}ms planner_p99={planner_p99:.4}ms simulation={simulation_ms:.4}ms simulation_p99={simulation_p99:.4}ms ticks_over_p99_budget={over_budget_ticks} state={:016x}",
+        world.state_hash()
+    );
+    #[cfg(feature = "bench-profile")]
+    {
+        let names = [
+            "setup+movement",
+            "orbs",
+            "director+viruses",
+            "weapons+shots",
+            "ricochet+grid",
+            "statuses",
+            "projectile hits",
+            "effects+result",
+        ];
+        let phases = SimWorld::bench_profile_ns();
+        let summary = names
+            .iter()
+            .zip(phases)
+            .map(|(name, nanos)| {
+                format!(
+                    "{name}={:.4}us",
+                    nanos as f64 / MEASURED_TICKS as f64 / 1_000.0
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!("simulation phases mean/tick: {summary}");
+        let projectile = SimWorld::bench_projectile_profile();
+        println!(
+            "projectile contact profile mean/tick: collect={:.4}us sort={:.4}us candidates={:.2} collectors={:.2}",
+            projectile[0] as f64 / MEASURED_TICKS as f64 / 1_000.0,
+            projectile[1] as f64 / MEASURED_TICKS as f64 / 1_000.0,
+            projectile[2] as f64 / MEASURED_TICKS as f64,
+            projectile[3] as f64 / MEASURED_TICKS as f64,
+        );
+    }
     if mean_ms >= 1.2 || p99 >= 2.5 {
         return Err(format!(
             "performance budget exceeded: mean={mean_ms:.4}ms p99={p99:.4}ms"
@@ -3251,16 +3295,16 @@ fn validate_perf_population(result: starsweep_core::TickResult) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::{
-        boss_encounter_loadout, boss_evolution_preserves_or_improves_outcome,
-        breeder_boss_pack_limit, breeder_boss_pack_violations, count_live_breeder_bosses,
-        first_rate_regression, is_campaign_finale_level, level_is_cleared, marginal_team_objective,
-        matrix_boss_for_level, matrix_encounter_level, median, record_breeder_boss_spawn,
-        update_live_breeder_boss_high_water, weapon_contribution_spread, BossEncounterMeasurement,
-        BossId, BreederBossPackKey, ContributionSpread, RateRegression, VirusRole,
-        WeaponContribution, CAMPAIGN_SAMPLES, CAMPAIGN_WALL_LEVELS, MAX_WEAPON_CONTRIBUTION_RATIO,
-        WEAPON_BOSS_MEASUREMENT_TICKS,
+        BossEncounterMeasurement, BossId, BreederBossPackKey, CAMPAIGN_SAMPLES,
+        CAMPAIGN_WALL_LEVELS, ContributionSpread, MAX_WEAPON_CONTRIBUTION_RATIO, RateRegression,
+        VirusRole, WEAPON_BOSS_MEASUREMENT_TICKS, WeaponContribution, boss_encounter_loadout,
+        boss_evolution_preserves_or_improves_outcome, breeder_boss_pack_limit,
+        breeder_boss_pack_violations, count_live_breeder_bosses, first_rate_regression,
+        is_campaign_finale_level, level_is_cleared, marginal_team_objective, matrix_boss_for_level,
+        matrix_encounter_level, median, record_breeder_boss_spawn,
+        update_live_breeder_boss_high_water, weapon_contribution_spread,
     };
-    use starsweep_content::{virus_spec, WeaponId, BOSS_SPECS};
+    use starsweep_content::{BOSS_SPECS, WeaponId, virus_spec};
     use starsweep_core::{FrameInput, RunMode, ShipSpec, SimWorld, Vec2, VirusSpec};
     use std::collections::BTreeMap;
 

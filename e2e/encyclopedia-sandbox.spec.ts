@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, selectCockpitTab, test } from './fixtures'
 
 test('live encyclopedia configures a shared-core sandbox and hands the pilot to the player', async ({ page }) => {
   test.setTimeout(90_000)
@@ -9,7 +9,7 @@ test('live encyclopedia configures a shared-core sandbox and hands the pilot to 
   })
 
   await page.goto('/')
-  await page.locator('.cockpit-tab').filter({ hasText: '病毒图鉴' }).click()
+  await selectCockpitTab(page, '#tab-encyclopedia', '病毒图鉴')
   await expect(page.locator('#encyclopediaPrimary option')).toHaveCount(18)
   await expect(page.locator('#encyclopediaBoss option')).toHaveCount(20)
 
@@ -24,13 +24,13 @@ test('live encyclopedia configures a shared-core sandbox and hands the pilot to 
   await expect(page.locator('#tab-sortie')).toBeChecked()
   await expect(page.locator('#score')).toContainText('帧', { timeout: 10_000 })
 
-  await page.locator('.cockpit-tab').filter({ hasText: '病毒图鉴' }).click()
+  await selectCockpitTab(page, '#tab-encyclopedia', '病毒图鉴')
   await expect(page.locator('#encyclopediaTakeover')).toBeVisible()
   await page.locator('#encyclopediaTakeover').click()
   await expect(page.locator('#status')).toContainText('玩家驾驶')
   await expect(page.locator('#tab-sortie')).toBeChecked()
 
-  await page.locator('.cockpit-tab').filter({ hasText: '病毒图鉴' }).click()
+  await selectCockpitTab(page, '#tab-encyclopedia', '病毒图鉴')
   await page.locator('#virusRank').selectOption('3')
   await expect(page.locator('#encyclopediaBossField')).toBeVisible()
   await expect(page.locator('#encyclopediaPhaseField')).toBeVisible()
@@ -41,7 +41,7 @@ test('live encyclopedia configures a shared-core sandbox and hands the pilot to 
   await expect(page.locator('#bossHud')).toBeVisible()
   await expect(page.locator('#bossHudPhase')).toContainText('阶段 III')
 
-  await page.locator('.cockpit-tab').filter({ hasText: '病毒图鉴' }).click()
+  await selectCockpitTab(page, '#tab-encyclopedia', '病毒图鉴')
   await page.locator('#encyclopediaExit').click()
   await expect(page.locator('#encyclopediaNotice')).toContainText('试炼已结束')
   expect(errors).toEqual([])

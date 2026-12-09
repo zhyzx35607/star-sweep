@@ -509,7 +509,7 @@ export function mountReplayTheatre(root: ParentNode = document): void {
     render()
   }
 
-  const add = (detail: ReplayRecordedDetail): { record: ReplayRecord; persisted: boolean } => {
+  const add = (detail: ReplayRecordedDetail, selectAfterAdd = true): { record: ReplayRecord; persisted: boolean } => {
     const createdAt = detail.createdAt ?? Date.now()
     const code = validateReplayCode(detail.shareCode)
     const metadata = parseReplayMetadata(code)
@@ -526,7 +526,15 @@ export function mountReplayTheatre(root: ParentNode = document): void {
     })
     records = [candidate, ...records.filter(record => record.id !== candidate.id)].slice(0, MAX_SAVED_REPLAYS)
     const persisted = save()
-    select(candidate)
+    // Live snapshots belong in the archive, but they are not a request to
+    // switch the player's active cockpit into replay mode. Explicit imports
+    // and clicks still select a replay through the normal `select` path.
+    if (selectAfterAdd) {
+      select(candidate)
+    } else {
+      if (selected?.id === candidate.id) selected = candidate
+      render()
+    }
     notice.textContent = persisted
       ? 'Replay saved to this browser.'
       : 'Replay is available until this page closes; browser storage is unavailable.'
@@ -590,7 +598,7 @@ export function mountReplayTheatre(root: ParentNode = document): void {
 
   window.addEventListener('starsweep:replay-recorded', event => {
     try {
-      add((event as CustomEvent<ReplayRecordedDetail>).detail)
+      add((event as CustomEvent<ReplayRecordedDetail>).detail, false)
     } catch (error) {
       notice.textContent = error instanceof Error ? error.message : 'Runtime replay could not be saved.'
     }

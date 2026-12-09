@@ -63,6 +63,11 @@ describe('Hangar configuration', () => {
       mode: 'campaign', level: 10, seed: 1, squadSize: 1,
       ships: [{ primaryWeapon: 0, supportWeapon: 1 }],
     })).toThrow('战机 1的协战武器「日冕火焰」尚未解锁：第 30 关开放协战位；当前为第 10 关。')
+
+    expect(() => validateHangarConfig({
+      mode: 'campaign', level: 10, seed: 1, squadSize: 1,
+      ships: [{ primaryWeapon: 0, supportWeapon: 15 }],
+    })).toThrow('战机 1的协战武器「连锁闪电」尚未解锁：第 30 关开放协战位，达到第 160 关解锁「连锁闪电」；当前为第 10 关。')
   })
 
   it('defaults squad members to a varied personality rotation', () => {
@@ -140,14 +145,15 @@ describe('Hangar configuration', () => {
       mode: 'campaign', level: 160, seed: 1, squadSize: 1,
       ships: [{ primaryWeapon: 0, supportWeapon: 15, evolved: [true, true], fusionId: 0 }],
     }).ships[0]!
-    const map = hangarWeaponBuildMap(pilot)
+    const map = hangarWeaponBuildMap(pilot, 160)
 
     expect(HANGAR_EVOLUTIONS).toHaveLength(18)
     expect(map.weapons).toHaveLength(18)
     expect(map.fusions).toHaveLength(12)
     expect(map.fusions).toHaveLength(HANGAR_FUSIONS.length)
-    expect(map.weapons[0]).toMatchObject({ primary: true, support: false, primaryEvolved: true })
-    expect(map.weapons[15]).toMatchObject({ primary: false, support: true, supportEvolved: true })
+    expect(map.weapons[0]).toMatchObject({ primary: true, support: false, primaryEvolved: true, primaryUnlocked: true, supportUnlocked: true })
+    expect(map.weapons[15]).toMatchObject({ primary: false, support: true, supportEvolved: true, primaryUnlocked: true, supportUnlocked: true })
+    expect(map.weapons[16]).toMatchObject({ primaryUnlocked: false, supportUnlocked: false })
     expect(map.fusions[0]).toMatchObject({
       name: '电弧弹球场',
       firstWeapon: '能量炮',
@@ -155,6 +161,31 @@ describe('Hangar configuration', () => {
       configured: true,
     })
     expect(map.fusions.filter(fusion => fusion.configured)).toHaveLength(1)
+  })
+
+  it('shows exact primary and support unlock requirements in the weapon build map', () => {
+    const pilot = validateHangarConfig({ mode: 'campaign', level: 1, seed: 1, squadSize: 1 }).ships[0]!
+    const startingMap = hangarWeaponBuildMap(pilot, 1)
+
+    expect(startingMap.weapons[0]).toMatchObject({
+      primaryUnlocked: true,
+      supportUnlocked: false,
+      primaryUnlockRequirement: null,
+      supportUnlockRequirement: '第 30 关开放协战位',
+    })
+    expect(startingMap.weapons[15]).toMatchObject({
+      primaryUnlocked: false,
+      supportUnlocked: false,
+      primaryUnlockRequirement: '需达到第 160 关解锁',
+      supportUnlockRequirement: '第 30 关开放协战位；第 160 关解锁「连锁闪电」',
+    })
+    const unlocked = hangarWeaponBuildMap(pilot, 160).weapons[15]
+    expect(unlocked).toMatchObject({
+      primaryUnlocked: true,
+      supportUnlocked: true,
+      primaryUnlockRequirement: null,
+      supportUnlockRequirement: null,
+    })
   })
 })
 

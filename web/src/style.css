@@ -1597,6 +1597,19 @@ button {
   color: #ffd38b;
 }
 
+.cockpit .weapon-map-tags .tag-locked {
+  border-color: rgba(255, 134, 104, 0.58);
+  background: rgba(100, 34, 30, 0.3);
+  color: #ffad98;
+  font-weight: 700;
+}
+
+.cockpit .weapon-map-tags .tag-unlocked {
+  border-color: rgba(103, 242, 221, 0.4);
+  background: rgba(25, 83, 76, 0.22);
+  color: #9af2df;
+}
+
 .cockpit .weapon-map-subtitle {
   margin: 16px 0 8px;
   color: #9fb1cc;
@@ -1632,6 +1645,12 @@ button {
 .cockpit .weapon-map-card[data-configured="true"] {
   border-color: rgba(255, 198, 109, 0.62);
   background: rgba(49, 37, 22, 0.36);
+}
+
+.cockpit .weapon-map-card[data-locked="true"] {
+  border-color: rgba(255, 134, 104, 0.52);
+  background: linear-gradient(135deg, rgba(71, 29, 37, 0.5), rgba(5, 11, 25, 0.78));
+  box-shadow: inset 2px 0 rgba(255, 134, 104, 0.76);
 }
 
 .cockpit .weapon-map-code {
@@ -2469,5 +2488,55 @@ body {
     gap: 4px 7px;
     padding: 5px 6px;
     font-size: 10px;
+  }
+}
+
+/* Keep the mobile audio panel in the action flow instead of over the HUD. */
+@media (max-width: 760px) {
+  .actions:has(.audio-controls[open]) {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .audio-controls[open] {
+    order: 1;
+    flex: 1 0 100%;
+  }
+
+  .audio-controls[open] summary {
+    width: 100%;
+  }
+
+  .audio-controls[open] .audio-mixer {
+    position: static;
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 8px;
+    border-color: rgba(134, 166, 214, 0.25);
+    background: rgba(5, 11, 25, 0.96);
+    box-shadow: none;
+  }
+
+  .audio-controls[open] .volume {
+    grid-template-columns: max-content minmax(28px, 1fr);
+    gap: 4px;
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+
+  .audio-controls[open] .volume input {
+    min-width: 0;
+  }
+
+  .sortie-view:has(.audio-controls[open]) .arcade-hud {
+    top: clamp(148px, 22vh, 164px);
+  }
+
+  .telemetry-row {
+    justify-content: flex-start;
+    font-size: 11px;
+    line-height: 1.45;
   }
 }
