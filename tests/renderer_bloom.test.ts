@@ -63,6 +63,42 @@ function makeCanvasContext(): CanvasRenderingContext2D {
   }) as unknown as CanvasRenderingContext2D
 }
 
+function makeTrackingCanvasContext(
+  canvas: HTMLCanvasElement,
+  draws: Array<{ image: CanvasImageSource; opacity: number }>,
+  fills: Array<{ style: string; opacity: number }>,
+): CanvasRenderingContext2D {
+  const state = { canvas, globalAlpha: 1, fillStyle: '' as string | CanvasGradient | CanvasPattern }
+  const stack: Array<{ globalAlpha: number; fillStyle: typeof state.fillStyle }> = []
+  return new Proxy(state, {
+    get(target, property) {
+      if (property in target) return target[property as keyof typeof target]
+      if (property === 'createLinearGradient') {
+        return () => ({ addColorStop: () => undefined })
+      }
+      if (property === 'drawImage') {
+        return (image: CanvasImageSource) => draws.push({ image, opacity: target.globalAlpha })
+      }
+      if (property === 'fillRect') {
+        return () => fills.push({ style: String(target.fillStyle), opacity: target.globalAlpha })
+      }
+      if (property === 'save') {
+        return () => stack.push({ globalAlpha: target.globalAlpha, fillStyle: target.fillStyle })
+      }
+      if (property === 'restore') {
+        return () => {
+          const saved = stack.pop()
+          if (saved) {
+            target.globalAlpha = saved.globalAlpha
+            target.fillStyle = saved.fillStyle
+          }
+        }
+      }
+      return () => undefined
+    },
+  }) as unknown as CanvasRenderingContext2D
+}
+
 describe('WebGL bloom brightness bounds', () => {
   it('keeps dense projectile stacks dimmed and bloom within readable exposure bounds', () => {
     const parent: FakeCanvasParent = { style: {}, append: () => undefined }
@@ -97,5 +133,53 @@ describe('WebGL bloom brightness bounds', () => {
 
     expect(webgl.blendFunctions).toContainEqual([webgl.context.SRC_ALPHA, webgl.context.ONE_MINUS_SRC_ALPHA])
     expect(webgl.blendFunctions).not.toContainEqual([webgl.context.SRC_ALPHA, webgl.context.ONE])
+  })
+})
+
+describe('Canvas2D fallback brightness bounds', () => {
+  it('composites 500 stacked projectile glows and screen flashes at capped opacity', () => {
+    const parent: FakeCanvasParent = { style: {}, append: () => undefined }
+    const layerDraws: Array<{ image: CanvasImageSource; opacity: number }> = []
+    const fills: Array<{ style: string; opacity: number }> = []
+    let mainContext: CanvasRenderingContext2D
+    const canvas = makeCanvas(parent, kind => kind === '2d' ? mainContext : null)
+    mainContext = makeTrackingCanvasContext(canvas, layerDraws, fills)
+    let glowCanvas = {} as HTMLCanvasElement
+    glowCanvas = makeCanvas(parent, kind => kind === '2d'
+      ? makeTrackingCanvasContext(glowCanvas, [], [])
+      : null)
+    vi.stubGlobal('document', {
+      createElement: () => glowCanvas,
+      querySelector: () => null,
+    })
+
+    const renderer = createArenaRenderer(canvas)
+    const data = new Float32Array(46_852)
+    data[0] = 100
+    data[2] = 1
+    data[7] = 500
+    const projectileStart = 5_260
+    for (let index = 0; index < 500; index++) {
+      const offset = projectileStart + index * 8
+      data[offset] = 225
+      data[offset + 1] = 400
+      data[offset + 2] = 1
+      data[offset + 4] = 3
+      data[offset + 6] = 0
+      data[offset + 7] = -1
+    }
+    const fxStart = 45_572
+    data[5_250] = 1
+    data[fxStart] = 22
+    data[fxStart + 3] = 0
+
+    renderer.draw(data)
+
+    const glowComposite = layerDraws.find(draw => draw.image === glowCanvas)
+    expect(glowComposite?.opacity).toBe(0.24)
+    const screenFlash = fills.find(fill => fill.style.startsWith('rgba(255, 255, 255,'))
+    expect(screenFlash).toBeDefined()
+    expect(screenFlash!.opacity).toBe(1)
+    expect(Number(screenFlash!.style.match(/, ([\d.]+)\)$/)?.[1])).toBeLessThanOrEqual(0.20)
   })
 })

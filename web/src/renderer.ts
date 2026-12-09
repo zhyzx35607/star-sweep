@@ -106,6 +106,8 @@ const MAX_HIT_FLASHES = 32
 const CALLOUT_LIFETIME_TICKS = 42
 const MAX_COMBAT_CALLOUTS = 18
 const MAX_REPLAY_GHOST_TRAIL = 90
+const CANVAS_PROJECTILE_GLOW_OPACITY = 0.24
+const CANVAS_SCREEN_FLASH_OPACITY = 0.20
 const REACTION_COLORS: readonly Color[] = [
   [1, 0.55, 0.22],
   [1, 0.25, 0.18],
@@ -994,6 +996,7 @@ class CanvasArenaRenderer implements ArenaRenderer {
   private readonly hitFlashes: RenderImpact[] = []
   private readonly combatCallouts: CombatCallout[] = []
   private readonly screenPresentation = createScreenPresentationState()
+  private readonly projectileGlowContext: CanvasRenderingContext2D | null
   private replayGhostTrail: readonly ReplayGhostPoint[] = []
   private lastTick = -1
   private lastFxTick = -1
@@ -1001,6 +1004,10 @@ class CanvasArenaRenderer implements ArenaRenderer {
   private tacticalOverlay = false
 
   constructor(private readonly context: CanvasRenderingContext2D, private readonly canvas: HTMLCanvasElement) {
+    const projectileGlowCanvas = document.createElement('canvas')
+    projectileGlowCanvas.width = 450
+    projectileGlowCanvas.height = 800
+    this.projectileGlowContext = projectileGlowCanvas.getContext('2d')
     const tacticalToggle = document.querySelector<HTMLInputElement>('#tacticalOverlay')
     if (tacticalToggle) {
       this.tacticalOverlay = tacticalToggle.checked
@@ -1025,7 +1032,16 @@ class CanvasArenaRenderer implements ArenaRenderer {
     const frame = inspectRenderFrame(data)
     const tick = Math.floor(data[0] ?? 0)
     this.advanceEffects(data, tick, frame.effects)
-    drawCanvasArena(this.context, data, this.particles, this.shockwave, this.hitFlashes, this.tacticalOverlay, screenPresentationSnapshot(this.screenPresentation))
+    drawCanvasArena(
+      this.context,
+      data,
+      this.particles,
+      this.shockwave,
+      this.hitFlashes,
+      this.tacticalOverlay,
+      screenPresentationSnapshot(this.screenPresentation),
+      this.projectileGlowContext,
+    )
     drawHud(this.context, this.canvas.width, this.canvas.height, data, frame.bosses, false, this.combatCallouts, this.replayGhostTrail)
   }
 
@@ -1181,6 +1197,7 @@ function drawCanvasArena(
     flash: 0,
     visualTick: Math.floor(data[0] ?? 0),
   },
+  projectileGlowContext: CanvasRenderingContext2D | null = null,
 ): void {
   const canvas = context.canvas
   const sx = canvas.width / 450
@@ -1197,6 +1214,16 @@ function drawCanvasArena(
   context.translate(225 + presentation.offsetX, 400 + presentation.offsetY)
   context.scale(presentation.zoom, presentation.zoom)
   context.translate(-225, -400)
+  if (projectileGlowContext) {
+    projectileGlowContext.setTransform(1, 0, 0, 1, 0, 0)
+    projectileGlowContext.globalAlpha = 1
+    projectileGlowContext.globalCompositeOperation = 'source-over'
+    projectileGlowContext.clearRect(0, 0, projectileGlowContext.canvas.width, projectileGlowContext.canvas.height)
+    projectileGlowContext.save()
+    projectileGlowContext.translate(225 + presentation.offsetX, 400 + presentation.offsetY)
+    projectileGlowContext.scale(presentation.zoom, presentation.zoom)
+    projectileGlowContext.translate(-225, -400)
+  }
   drawSectorCanvasBackdrop(context, sector, tick, primary, secondary)
   for (let layer = 0; layer < 6; layer++) {
     const stars = 18 + layer * 7
@@ -1214,16 +1241,16 @@ function drawCanvasArena(
   }
   context.globalAlpha = 1
 
-  const glowCircle = (x: number, y: number, radius: number, color: string, alpha = 1): void => {
-    context.save()
-    context.globalAlpha = alpha
-    context.shadowBlur = Math.max(10, radius * 2.4)
-    context.shadowColor = color
-    context.fillStyle = color
-    context.beginPath()
-    context.arc(x, y, Math.max(2, radius), 0, Math.PI * 2)
-    context.fill()
-    context.restore()
+  const glowCircle = (x: number, y: number, radius: number, color: string, alpha = 1, target = context): void => {
+    target.save()
+    target.globalAlpha = alpha
+    target.shadowBlur = Math.max(10, radius * 2.4)
+    target.shadowColor = color
+    target.fillStyle = color
+    target.beginPath()
+    target.arc(x, y, Math.max(2, radius), 0, Math.PI * 2)
+    target.fill()
+    target.restore()
   }
   const ring = (x: number, y: number, radius: number, color: string, alpha = 0.5): void => {
     context.save()
@@ -1253,19 +1280,19 @@ function drawCanvasArena(
     context.fill()
     context.restore()
   }
-  const line = (x1: number, y1: number, x2: number, y2: number, color: string, width: number, alpha: number): void => {
-    context.save()
-    context.globalAlpha = alpha
-    context.strokeStyle = color
-    context.lineWidth = width
-    context.lineCap = 'round'
-    context.shadowBlur = 10
-    context.shadowColor = color
-    context.beginPath()
-    context.moveTo(x1, y1)
-    context.lineTo(x2, y2)
-    context.stroke()
-    context.restore()
+  const line = (x1: number, y1: number, x2: number, y2: number, color: string, width: number, alpha: number, target = context): void => {
+    target.save()
+    target.globalAlpha = alpha
+    target.strokeStyle = color
+    target.lineWidth = width
+    target.lineCap = 'round'
+    target.shadowBlur = 10
+    target.shadowColor = color
+    target.beginPath()
+    target.moveTo(x1, y1)
+    target.lineTo(x2, y2)
+    target.stroke()
+    target.restore()
   }
 
   const count = inspectRenderFrame(data)
@@ -1321,12 +1348,22 @@ function drawCanvasArena(
     const element = Math.floor(data[offset + 7])
     const color = colorCss(element >= 0 ? elementColor(element) : weapon >= 0 ? WEAPON_COLORS[weapon % WEAPON_COLORS.length]! : [0.24, 0.93, 1])
     const speed = Math.hypot(data[offset + 2], data[offset + 3])
-    if (speed > 1) {
+    if (speed > 1 && projectileGlowContext) {
       const trailLength = Math.min(25, 5 + speed * 0.022)
-      line(data[offset], data[offset + 1], data[offset] - data[offset + 2] / speed * trailLength, data[offset + 1] - data[offset + 3] / speed * trailLength, color, Math.max(1, data[offset + 4] * 0.7), 0.42)
+      line(data[offset], data[offset + 1], data[offset] - data[offset + 2] / speed * trailLength, data[offset + 1] - data[offset + 3] / speed * trailLength, color, Math.max(1, data[offset + 4] * 0.7), 0.42, projectileGlowContext)
     }
-    glowCircle(data[offset], data[offset + 1], Math.max(2.2, data[offset + 4] * 1.1), color, 0.88)
+    if (projectileGlowContext) {
+      glowCircle(data[offset], data[offset + 1], Math.max(2.2, data[offset + 4] * 1.1), color, 0.88, projectileGlowContext)
+    }
+    context.save()
+    context.globalAlpha = 0.96
+    context.fillStyle = color
+    context.beginPath()
+    context.arc(data[offset], data[offset + 1], Math.max(2.2, data[offset + 4] * 1.1), 0, Math.PI * 2)
+    context.fill()
+    context.restore()
   }
+  projectileGlowContext?.restore()
   for (let i = 0, offset = ENEMY_ORB_RENDER_START; i < count.enemyOrbs; i++, offset += ENEMY_ORB_FLOATS) {
     const speed = Math.hypot(data[offset + 2], data[offset + 3])
     if (speed > 1) {
@@ -1368,8 +1405,15 @@ function drawCanvasArena(
     ring(shockwave.x, shockwave.y, age * 8 + 8, '#f9f5ff', shockwave.strength * shockwave.life / 30)
   }
   context.restore()
+  if (projectileGlowContext) {
+    context.save()
+    context.globalAlpha = CANVAS_PROJECTILE_GLOW_OPACITY
+    context.drawImage(projectileGlowContext.canvas, 0, 0, canvas.width, canvas.height)
+    context.restore()
+  }
   if (presentation.flash > 0.001) {
-    context.fillStyle = `rgba(255, 255, 255, ${presentation.flash})`
+    const flashOpacity = Math.min(CANVAS_SCREEN_FLASH_OPACITY, unitInterval(presentation.flash) * CANVAS_SCREEN_FLASH_OPACITY)
+    context.fillStyle = `rgba(255, 255, 255, ${flashOpacity})`
     context.fillRect(0, 0, canvas.width, canvas.height)
   }
 }

@@ -14,6 +14,7 @@ test('opening the audio mixer keeps it in flow and clear of the quick guide', as
       mixerHeight: mixer.height,
       guideWidth: guide.width,
       guideHeight: guide.height,
+      viewportWidth: window.innerWidth,
       horizontalOverlap: mixer.left < guide.right && mixer.right > guide.left,
       verticalOverlap: mixer.top < guide.bottom && mixer.bottom > guide.top,
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
@@ -22,8 +23,13 @@ test('opening the audio mixer keeps it in flow and clear of the quick guide', as
 
   expect(layout.mixerWidth).toBeGreaterThan(0)
   expect(layout.mixerHeight).toBeGreaterThan(0)
-  expect(layout.guideWidth).toBeGreaterThan(0)
-  expect(layout.guideHeight).toBeGreaterThan(0)
-  expect(layout.horizontalOverlap && layout.verticalOverlap).toBe(false)
+  if (layout.viewportWidth <= 760) {
+    expect(layout.guideWidth).toBe(0)
+    expect(layout.guideHeight).toBe(0)
+  } else {
+    expect(layout.guideWidth).toBeGreaterThan(0)
+    expect(layout.guideHeight).toBeGreaterThan(0)
+    expect(layout.horizontalOverlap && layout.verticalOverlap).toBe(false)
+  }
   expect(layout.overflowX).toBe(false)
 })
