@@ -279,20 +279,20 @@ let activePeerPilotSlot: 0 | 1 = 0
 
 const tutorialSteps = [
   {
-    title: '驾驶战机',
-    body: '移动鼠标指针或滑动手指来操控战机；也可使用 WASD、方向键或手柄左摇杆。',
+    title: '① 移动走位（全自动开火）',
+    body: '在战场内滑动鼠标、拖动手指，或按 WASD / 方向键操控战机躲避病毒。主炮会自动开火，你只需要专注走位和捡能量球！',
   },
   {
-    title: '指挥小队',
-    body: '按 Q 集火、E 散开、R 护航、F 自由猎杀、G 全力进攻；也可点击战术指令按钮。',
+    title: '② 过波三选一 & 暴走清屏',
+    body: '击碎病毒后每过一波会弹出「三选一」强化（可按 1 / 2 / 3 快捷键选择副武器或遗物）。右上角「暴走充能」满了以后，按空格键 Space 即可释放清屏大招！',
   },
   {
-    title: '释放暴走',
-    body: '暴走充能就绪时，按住 Space、手机上的暴走按钮，或手柄 A / 右扳机即可释放。',
+    title: '③ 机库永久升级 & 僚机编队',
+    body: '打完收集的信用点可以在顶部「机库整备」里永久升级主炮、副武器与科技；左侧还能选 1 艘单舰或 2–10 艘 AI 僚机（Q 集火 / E 散开 / R 护航 / F 自由 / G 全力）。',
   },
   {
-    title: '暂停与回放',
-    body: '按 P 或 Esc 暂停或继续。可在回放剧场重播战局、跳转到指定帧，再接管战斗。',
+    title: '④ 进阶功能说明（新手可先跳过）',
+    body: '按 P / Esc 随时暂停。顶部的「病毒图鉴」「回放剧场」「平衡实验室」是进阶玩法与数据工具，新手直接玩「出击作战」和「机库整备」就能体验完整乐趣！',
   },
 ] as const
 
@@ -2117,3 +2117,129 @@ function prepareInitialGame(): void {
     // module can be loaded.
   })
 }
+
+// === WEB WELCOME OVERLAY & LIVE BEGINNER COACH ===
+{
+  const welcomeOverlay = document.querySelector<HTMLElement>('#stageWelcomeOverlay')
+  const heroPlayNow = document.querySelector<HTMLButtonElement>('#heroPlayNow')
+  const heroGuideBtn = document.querySelector<HTMLButtonElement>('#heroGuideBtn')
+  const welcomeModePills = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-welcome-squad]'))
+  const coachBox = document.querySelector<HTMLElement>('#beginnerCoach')
+  const coachStep = document.querySelector<HTMLElement>('#beginnerCoachStep')
+  const coachText = document.querySelector<HTMLElement>('#beginnerCoachText')
+  const coachClose = document.querySelector<HTMLButtonElement>('#beginnerCoachClose')
+
+  let coachDismissed = false
+  let coachStage = 0
+  let coachMoved = false
+  let coachFadeTimer: number | null = null
+  try {
+    coachDismissed = window.localStorage.getItem('starsweep.beginner-coach.v1') === 'done'
+  } catch {
+    coachDismissed = false
+  }
+
+  const syncWelcomeSquadButtons = (): void => {
+    const val = squadSizeSelect.value
+    for (const pill of welcomeModePills) {
+      pill.setAttribute('aria-pressed', String(pill.dataset.welcomeSquad === val))
+    }
+  }
+
+  for (const pill of welcomeModePills) {
+    pill.addEventListener('click', () => {
+      const target = pill.dataset.welcomeSquad
+      if (!target) return
+      squadSizeSelect.value = target
+      squadSizeSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      syncWelcomeSquadButtons()
+    })
+  }
+  squadSizeSelect.addEventListener('change', syncWelcomeSquadButtons)
+  syncWelcomeSquadButtons()
+
+  heroPlayNow?.addEventListener('click', () => {
+    if (welcomeOverlay) welcomeOverlay.hidden = true
+    startButton.click()
+  })
+
+  heroGuideBtn?.addEventListener('click', () => {
+    openControlsTutorial(true, false)
+  })
+
+  const hideWelcome = (): void => {
+    if (welcomeOverlay) welcomeOverlay.hidden = true
+  }
+
+  const dismissCoach = (): void => {
+    coachDismissed = true
+    if (coachBox) coachBox.hidden = true
+    try {
+      window.localStorage.setItem('starsweep.beginner-coach.v1', 'done')
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  coachClose?.addEventListener('click', dismissCoach)
+
+  // Reset live coach when user explicitly clicks the guide button
+  tutorialButton.addEventListener('click', () => {
+    coachDismissed = false
+    coachStage = 0
+    coachMoved = false
+  })
+
+  // Detect player movement for Step 1 of live coach
+  canvas.addEventListener('pointermove', () => {
+    if (running) coachMoved = true
+  }, { passive: true })
+  window.addEventListener('keydown', event => {
+    if (!running) return
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) {
+      coachMoved = true
+    }
+    if (event.code === 'Space' && coachStage === 2) {
+      coachStage = 3
+    }
+  })
+
+  const refreshOverlayAndCoach = (): void => {
+    if (running || manuallyPaused) hideWelcome()
+    if (!coachBox || !coachStep || !coachText) return
+    if (!running || coachDismissed || replayPlayback || aiCommanderSession) {
+      coachBox.hidden = true
+      return
+    }
+    const scoreVal = Number((document.querySelector('#hudScore')?.textContent ?? '0').replace(/[^0-9]/g, '')) || 0
+    const waveVal = Number((document.querySelector('#hudWave')?.textContent ?? '1').replace(/[^0-9]/g, '')) || 1
+    if (coachStage === 0 && coachMoved) coachStage = 1
+    if (coachStage <= 1 && scoreVal > 0) coachStage = 2
+    if (coachStage === 2 && (overdrive || waveVal >= 2)) coachStage = 3
+
+    coachBox.hidden = false
+    if (coachStage === 0) {
+      coachStep.textContent = '新手引导 1/3'
+      coachText.textContent = '滑动鼠标或按 WASD 移动战机躲避病毒（主炮全自动射击）'
+    } else if (coachStage === 1) {
+      coachStep.textContent = '新手引导 2/3'
+      coachText.textContent = '干得漂亮！击碎病毒并拾取能量球攒分数与充能'
+    } else if (coachStage === 2) {
+      coachStep.textContent = '新手引导 3/3'
+      coachText.textContent = '右上「暴走充能」满格后按 空格键(Space) 释放清屏大招！'
+    } else {
+      coachStep.textContent = '🎉 上手完成'
+      coachText.textContent = '每过一波可按 1/2/3 三选一强化，打完去「机库整备」永久升级！'
+      if (coachFadeTimer === null) {
+        coachFadeTimer = window.setTimeout(() => {
+          dismissCoach()
+          coachFadeTimer = null
+        }, 5500)
+      }
+    }
+  }
+
+  startButton.addEventListener('click', hideWelcome)
+  window.setInterval(refreshOverlayAndCoach, 250)
+}
+

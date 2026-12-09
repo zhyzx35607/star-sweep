@@ -23,23 +23,23 @@
       </header>
 
       <nav class="cockpit-tabs" aria-label="游戏模块">
-        <label class="cockpit-tab">
+        <label class="cockpit-tab is-primary-tab">
           <input id="tab-sortie" type="radio" name="cockpit-view" aria-controls="sortieView" checked />
           <span>出击作战</span>
         </label>
-        <label class="cockpit-tab">
+        <label class="cockpit-tab is-primary-tab">
           <input id="tab-hangar" type="radio" name="cockpit-view" aria-controls="hangar" />
           <span>机库整备</span>
         </label>
-        <label class="cockpit-tab">
+        <label class="cockpit-tab is-secondary-tab">
           <input id="tab-encyclopedia" type="radio" name="cockpit-view" aria-controls="encyclopediaPanel" />
           <span>病毒图鉴</span>
         </label>
-        <label class="cockpit-tab">
+        <label class="cockpit-tab is-secondary-tab">
           <input id="tab-replay" type="radio" name="cockpit-view" aria-controls="replayTheatre" />
           <span>回放剧场</span>
         </label>
-        <label class="cockpit-tab">
+        <label class="cockpit-tab is-secondary-tab">
           <input id="tab-laboratory" type="radio" name="cockpit-view" aria-controls="balanceStudio" />
           <span>平衡实验室</span>
         </label>
@@ -65,6 +65,17 @@
               </details>
               <button id="mute" class="quiet mute-button" type="button" aria-pressed="false">静音</button>
             </div>
+            <section class="quick-guide-card" aria-label="新手三步上手">
+              <div class="quick-guide-head">
+                <strong>30 秒上手指南</strong>
+                <span>自动开火 · 即点即玩</span>
+              </div>
+              <ol class="quick-guide-steps">
+                <li><b>① 走位躲弹幕</b><span>滑动鼠标或按 <kbd>WASD</kbd>，战机自动射击</span></li>
+                <li><b>② 吃球选超武</b><span>拾取能量升级，按 <kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> 三选一</span></li>
+                <li><b>③ 空格开暴走</b><span>充能满按 <kbd>Space</kbd> 释放清屏大招</span></li>
+              </ol>
+            </section>
             <section class="squad-console" aria-label="小队配置与指令">
               <div class="squad-config"><label for="squadSize">小队规模</label><select id="squadSize" aria-label="小队规模"><option value="1">1 艘 · 单舰</option><option value="2">2 艘</option><option value="3">3 艘</option><option value="4" selected>4 艘</option><option value="5">5 艘</option><option value="6">6 艘</option><option value="7">7 艘</option><option value="8">8 艘</option><option value="9">9 艘</option><option value="10">10 艘</option></select></div>
               <label class="wireframe-toggle"><input id="tacticalOverlay" type="checkbox" />AI 战术线框</label>
@@ -104,6 +115,46 @@
               <p class="readout" id="score">等待出击</p>
             </div>
             <canvas id="gameCanvas" aria-label="STARSWEEP 实时战场。使用指针、WASD、方向键或手柄摇杆移动。"></canvas>
+            <div id="stageWelcomeOverlay" class="stage-welcome-overlay" aria-label="快速开玩引导">
+              <div class="welcome-card">
+                <div class="welcome-ship-badge" aria-hidden="true">
+                  <svg viewBox="0 0 88 88" width="68" height="68" fill="none">
+                    <circle cx="44" cy="44" r="38" stroke="rgba(103,242,221,0.28)" stroke-width="1.5" stroke-dasharray="5 5"/>
+                    <circle cx="44" cy="44" r="26" stroke="rgba(103,242,221,0.45)" stroke-width="1.5"/>
+                    <path d="M44 16 L60 58 L44 50 L28 58 Z" fill="url(#shipGrad)" stroke="#b4fff4" stroke-width="1.8" stroke-linejoin="round"/>
+                    <circle cx="44" cy="39" r="4.5" fill="#fff"/>
+                    <defs>
+                      <linearGradient id="shipGrad" x1="44" y1="16" x2="44" y2="58" gradientUnits="userSpaceOnUse">
+                        <stop stop-color="#8bfae8"/>
+                        <stop offset="1" stop-color="#2a8fd6"/>
+                      </linearGradient>
+                    </defs>
+                  </svg>
+                </div>
+                <div class="welcome-eyebrow">RUST + WASM · 深空弹幕生存</div>
+                <h2 class="welcome-title">病毒猎手</h2>
+                <p class="welcome-subtitle">全自动开火 · 走位躲弹幕 · 过波三选一进化 18 种超武</p>
+                <div class="welcome-tips">
+                  <div class="welcome-tip"><strong>🖱️ 自由走位</strong><span>鼠标滑动 / WASD</span></div>
+                  <div class="welcome-tip"><strong>⚡ 暴走清屏</strong><span>满能按 Space</span></div>
+                  <div class="welcome-tip"><strong>🎁 三选一进化</strong><span>打完进机库升级</span></div>
+                </div>
+                <div class="welcome-mode-switch" role="group" aria-label="快速选择上手编队">
+                  <button id="welcomeSoloBtn" type="button" class="welcome-mode-pill" data-welcome-squad="1" aria-pressed="false">单舰上手（新手推荐）</button>
+                  <button id="welcomeSquadBtn" type="button" class="welcome-mode-pill" data-welcome-squad="4" aria-pressed="true">4 艘编队（爽快弹幕）</button>
+                </div>
+                <div class="welcome-cta-row">
+                  <button id="heroPlayNow" type="button" class="welcome-play-btn">▶ 立即开玩</button>
+                  <button id="heroGuideBtn" type="button" class="welcome-guide-btn">图文新手引导</button>
+                </div>
+                <p class="welcome-foot-hint">提示：新手只需关注「出击作战」与「机库整备」，图鉴/回放/实验室为进阶玩法</p>
+              </div>
+            </div>
+            <div id="beginnerCoach" class="beginner-coach" hidden role="status" aria-live="polite">
+              <span id="beginnerCoachStep" class="coach-badge">新手引导 1/3</span>
+              <span id="beginnerCoachText" class="coach-text">滑动鼠标或按 WASD 移动战机，主炮会自动向病毒开火！</span>
+              <button id="beginnerCoachClose" type="button" class="coach-close" aria-label="关闭新手提示">知道了</button>
+            </div>
             <div class="viewport-foot"><span>移动 · 指针 / WASD / 手柄</span><button id="mobileOverdrive" class="mobile-overdrive" type="button" aria-label="按住释放暴走">长按 · 暴走</button><span>暴走 · SPACE / 手柄</span></div>
           </div>
         </section>

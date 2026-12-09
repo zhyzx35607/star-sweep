@@ -1681,3 +1681,589 @@ button {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* === WEB-FIRST DESKTOP ARCADE REDESIGN === */
+body {
+  background:
+    radial-gradient(ellipse 90% 60% at 50% 0%, rgba(30, 88, 148, 0.24), transparent 65%),
+    radial-gradient(ellipse 65% 55% at 15% 85%, rgba(92, 34, 128, 0.16), transparent 60%),
+    radial-gradient(ellipse 60% 50% at 88% 80%, rgba(20, 128, 138, 0.14), transparent 60%),
+    #040712;
+}
+
+.layout.cockpit {
+  max-width: 1420px;
+  margin: 0 auto;
+  grid-template-rows: 52px 46px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px clamp(10px, 1.8vw, 24px) 12px;
+}
+
+.wordmark {
+  font-size: 16px;
+  letter-spacing: 0.06em;
+}
+
+.wordmark span {
+  font-size: 12px;
+}
+
+.status {
+  font-size: 12px;
+}
+
+.cockpit-tabs {
+  gap: 6px;
+  padding: 4px 5px;
+}
+
+.cockpit-tab {
+  min-height: 36px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.cockpit-tab.is-secondary-tab {
+  opacity: 0.76;
+  font-size: 12.5px;
+}
+
+.cockpit-tab.is-secondary-tab:hover,
+.cockpit-tab.is-secondary-tab:has(input:checked) {
+  opacity: 1;
+}
+
+/* Quick 3-step guide card in left deck */
+.quick-guide-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid rgba(103, 242, 221, 0.22);
+  border-radius: 10px;
+  background: linear-gradient(155deg, rgba(16, 40, 62, 0.65), rgba(8, 16, 36, 0.78));
+}
+
+.quick-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quick-guide-head strong {
+  color: #e9ffff;
+  font-size: 13px;
+  letter-spacing: 0.03em;
+}
+
+.quick-guide-head span {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(103, 242, 221, 0.14);
+  color: #82f5e1;
+  font-size: 11px;
+}
+
+.quick-guide-steps {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quick-guide-steps li {
+  display: grid;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: rgba(6, 13, 29, 0.62);
+  border: 1px solid rgba(130, 175, 220, 0.12);
+}
+
+.quick-guide-steps b {
+  color: #e4f6ff;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.quick-guide-steps span {
+  color: #9cb2cf;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.quick-guide-steps kbd {
+  padding: 1px 5px;
+  border: 1px solid rgba(103, 242, 221, 0.35);
+  border-radius: 4px;
+  background: rgba(18, 44, 66, 0.8);
+  color: #8df8e6;
+  font: 11px var(--mono);
+}
+
+/* Interactive Welcome Overlay inside viewport before game starts */
+.stage-welcome-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background:
+    radial-gradient(ellipse 68% 60% at 50% 45%, rgba(16, 46, 86, 0.52), rgba(4, 8, 20, 0.84) 72%);
+  backdrop-filter: blur(4px);
+}
+
+.stage-welcome-overlay[hidden] {
+  display: none;
+}
+
+.welcome-card {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: min(460px, 100%);
+  padding: 24px 22px 20px;
+  border: 1px solid rgba(103, 242, 221, 0.36);
+  border-radius: 16px;
+  background: linear-gradient(165deg, rgba(11, 24, 52, 0.94), rgba(6, 12, 28, 0.96));
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.62), 0 0 36px rgba(68, 225, 214, 0.14), inset 0 1px rgba(255, 255, 255, 0.08);
+  text-align: center;
+}
+
+.welcome-ship-badge {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(103, 242, 221, 0.16), transparent 72%);
+  animation: welcomeFloat 3.2s ease-in-out infinite;
+}
+
+@keyframes welcomeFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+}
+
+.welcome-eyebrow {
+  color: #7bf4e0;
+  font: 11px var(--mono);
+  letter-spacing: 0.16em;
+}
+
+.welcome-title {
+  margin: -4px 0 0;
+  color: #f4fbff;
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-shadow: 0 0 22px rgba(103, 242, 221, 0.28);
+}
+
+.welcome-subtitle {
+  margin: 0;
+  color: #aec3df;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.welcome-tips {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.welcome-tip {
+  display: grid;
+  gap: 3px;
+  padding: 9px 6px;
+  border: 1px solid rgba(132, 174, 224, 0.18);
+  border-radius: 9px;
+  background: rgba(7, 15, 34, 0.76);
+}
+
+.welcome-tip strong {
+  color: #ecfbff;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.welcome-tip span {
+  color: #8fa6c6;
+  font-size: 11.5px;
+}
+
+.welcome-mode-switch {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.welcome-mode-pill {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid rgba(128, 165, 214, 0.24);
+  border-radius: 8px;
+  background: rgba(9, 18, 38, 0.8);
+  color: #adc1dd;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.welcome-mode-pill:hover,
+.welcome-mode-pill[aria-pressed="true"] {
+  border-color: rgba(103, 242, 221, 0.62);
+  background: rgba(20, 58, 78, 0.72);
+  color: #f0ffff;
+}
+
+.welcome-cta-row {
+  display: flex;
+  width: 100%;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.welcome-play-btn {
+  flex: 1.4;
+  min-height: 46px;
+  padding: 10px 18px;
+  border: 1px solid rgba(128, 255, 232, 0.75);
+  border-radius: 10px;
+  background: linear-gradient(135deg, #7ef6e0, #3ed0d8);
+  box-shadow: 0 0 28px rgba(72, 232, 220, 0.34);
+  color: #031319;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  transition: transform 140ms ease, filter 140ms ease;
+}
+
+.welcome-play-btn:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.welcome-guide-btn {
+  flex: 1;
+  min-height: 46px;
+  padding: 10px 14px;
+  border: 1px solid rgba(132, 174, 224, 0.34);
+  border-radius: 10px;
+  background: rgba(12, 25, 52, 0.85);
+  color: #d6e9ff;
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 650;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.welcome-guide-btn:hover {
+  border-color: rgba(103, 242, 221, 0.55);
+  background: rgba(24, 48, 82, 0.88);
+}
+
+.welcome-foot-hint {
+  margin: 0;
+  color: #7f97b8;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+/* Live In-Game Beginner Coach Pill */
+.beginner-coach {
+  position: absolute;
+  z-index: 5;
+  bottom: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 28px);
+  padding: 9px 12px 9px 10px;
+  border: 1px solid rgba(103, 242, 221, 0.5);
+  border-radius: 999px;
+  background: rgba(6, 18, 38, 0.9);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 20px rgba(80, 236, 220, 0.16);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.beginner-coach[hidden] {
+  display: none;
+}
+
+.coach-badge {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(103, 242, 221, 0.2);
+  color: #82fae5;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.coach-text {
+  color: #eef8ff;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.coach-close {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid rgba(145, 185, 230, 0.35);
+  border-radius: 999px;
+  background: rgba(18, 36, 66, 0.88);
+  color: #cfe6ff;
+  cursor: pointer;
+  font-size: 11.5px;
+  pointer-events: auto;
+}
+
+.coach-close:hover {
+  border-color: rgba(103, 242, 221, 0.65);
+  color: #fff;
+}
+
+/* Desktop Web Widescreen Structured 2-Column Arcade Cockpit (>= 761px) */
+@media (min-width: 761px) {
+  .sortie-view {
+    grid-template-columns: clamp(275px, 25vw, 336px) minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .sortie-console {
+    position: static;
+    inset: auto;
+    width: auto;
+    max-height: 100%;
+    gap: 12px;
+    padding: 16px 14px;
+    border-radius: 12px;
+    background: linear-gradient(160deg, rgba(10, 20, 42, 0.94), rgba(6, 12, 27, 0.96));
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.05), 0 14px 34px rgba(0, 0, 0, 0.32);
+  }
+
+  .sortie-console h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 750;
+    letter-spacing: 0.04em;
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .actions #start {
+    grid-column: 1 / -1;
+    min-height: 44px;
+    font-size: 15px;
+    font-weight: 800;
+    border-radius: 9px;
+  }
+
+  .actions .quiet,
+  .actions .audio-controls summary {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    border-radius: 7px;
+  }
+
+  .squad-console {
+    gap: 9px;
+    margin-top: auto;
+    padding: 12px;
+    border-radius: 10px;
+    background: linear-gradient(150deg, rgba(15, 27, 56, 0.85), rgba(8, 14, 32, 0.9));
+  }
+
+  .squad-config {
+    font-size: 12.5px;
+    font-family: "Noto Sans SC", "PingFang SC", sans-serif;
+    letter-spacing: 0.02em;
+  }
+
+  .squad-config select {
+    width: 136px;
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+
+  .wireframe-toggle {
+    font-size: 12px;
+    color: #9cb3cf;
+  }
+
+  .command-heading {
+    font-size: 11.5px;
+  }
+
+  .command-wheel {
+    gap: 5px;
+  }
+
+  .command-button {
+    min-height: 40px;
+    gap: 2px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
+
+  .command-button kbd {
+    font-size: 10.5px;
+  }
+
+  .squad-readout {
+    font-size: 11.5px;
+    color: #97aecb;
+  }
+
+  .viewport {
+    border-radius: 12px;
+    background:
+      radial-gradient(circle at 50% 48%, rgba(28, 86, 146, 0.24), transparent 58%),
+      linear-gradient(90deg, rgba(8, 18, 40, 0.45) 0%, transparent 18%, transparent 82%, rgba(8, 18, 40, 0.45) 100%),
+      radial-gradient(1.5px 1.5px at 14% 24%, rgba(210, 245, 255, 0.72) 45%, transparent 100%),
+      radial-gradient(1.5px 1.5px at 84% 32%, rgba(103, 242, 221, 0.62) 45%, transparent 100%),
+      radial-gradient(1px 1px at 20% 78%, rgba(238, 128, 210, 0.6) 45%, transparent 100%),
+      radial-gradient(1.5px 1.5px at 88% 72%, rgba(255, 206, 122, 0.6) 45%, transparent 100%),
+      #050a18;
+  }
+
+  .viewport #gameCanvas {
+    width: min(calc(100% - 24px), calc((100dvh - 180px) * 0.6));
+    height: calc(100% - 76px);
+    margin: auto;
+    border: 1.5px solid rgba(103, 242, 221, 0.34);
+    border-radius: 10px;
+    box-shadow: 0 0 38px rgba(42, 188, 212, 0.16), 0 18px 46px rgba(0, 0, 0, 0.48);
+  }
+
+  .viewport-head {
+    top: 10px;
+    right: 14px;
+    left: 14px;
+    font-size: 12px;
+  }
+
+  .viewport-head select {
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  .viewport-foot {
+    bottom: 8px;
+    right: 14px;
+    left: 14px;
+    min-height: 30px;
+    padding: 0 12px;
+    font-size: 11.5px;
+  }
+
+  .arcade-hud {
+    top: 42px;
+    right: 16px;
+    gap: 6px;
+  }
+
+  .telemetry-row {
+    gap: 12px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    background: rgba(6, 13, 30, 0.84);
+  }
+
+  .overdrive-hud {
+    font-size: 11.5px;
+  }
+
+  .overdrive-hud > i {
+    width: 96px;
+    height: 6px;
+  }
+
+  .readout {
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 760px) {
+  .layout.cockpit {
+    max-width: none;
+    grid-template-rows: 42px 48px minmax(0, 1fr);
+    gap: 6px;
+    padding: max(5px, env(safe-area-inset-top)) 5px max(5px, env(safe-area-inset-bottom));
+  }
+
+  .cockpit-tabs {
+    padding: 3px;
+  }
+
+  .cockpit-tab {
+    min-height: 40px;
+    font-size: 11px;
+  }
+
+  .quick-guide-card {
+    display: none;
+  }
+
+  .welcome-card {
+    gap: 9px;
+    padding: 16px 14px 14px;
+  }
+
+  .welcome-ship-badge {
+    width: 52px;
+    height: 52px;
+  }
+
+  .welcome-tips {
+    gap: 5px;
+  }
+
+  .welcome-tip {
+    padding: 6px 4px;
+  }
+
+  .welcome-tip strong {
+    font-size: 11px;
+  }
+
+  .welcome-tip span {
+    font-size: 10px;
+  }
+
+  .welcome-play-btn,
+  .welcome-guide-btn {
+    min-height: 42px;
+    font-size: 14px;
+  }
+
+  .beginner-coach {
+    bottom: 56px;
+    padding: 7px 10px;
+  }
+
+  .coach-text {
+    font-size: 11.5px;
+  }
+}
