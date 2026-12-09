@@ -1697,34 +1697,7 @@ fn auction_targets(
         }
     }
 
-    while assignments.iter().any(Option::is_none)
-        && owners
-            .iter()
-            .enumerate()
-            .any(|(index, owner)| owner.is_none() && !perception.viruses[index].phased)
-    {
-        let mut best_pair = None::<(usize, usize, f32)>;
-        for ship_slot in 0..ai_ship_count {
-            if assignments[ship_slot].is_some() {
-                continue;
-            }
-            for target_index in 0..target_count {
-                if owners[target_index].is_some() || perception.viruses[target_index].phased {
-                    continue;
-                }
-                let score = scores[ship_slot * target_count + target_index] - prices[target_index];
-                if best_pair.is_none_or(|(_, _, best_score)| score.total_cmp(&best_score).is_gt()) {
-                    best_pair = Some((ship_slot, target_index, score));
-                }
-            }
-        }
-        let Some((ship_slot, target_index, score)) = best_pair else {
-            break;
-        };
-        owners[target_index] = Some(ship_slot);
-        assignments[ship_slot] = Some(target_index);
-        prices[target_index] = score.max(0.0);
-    }
+    complete_unassigned_targets(assignments, owners, prices, scores, &perception.viruses);
 
     for (ship_slot, assignment) in assignments.iter_mut().enumerate() {
         if assignment.is_some() {
@@ -1741,6 +1714,87 @@ fn auction_targets(
             })
             .map(|(index, _)| index);
     }
+}
+
+/// Completes unique assignments after the price-adjustment rounds. Each
+/// unmatched ship's best available target changes only when that target is
+/// claimed, so cache those winners and rescan only the rows invalidated by an
+/// assignment.
+fn complete_unassigned_targets(
+    assignments: &mut [Option<usize>],
+    owners: &mut [Option<usize>],
+    prices: &mut [f32],
+    scores: &[f32],
+    targets: &[TargetObservation],
+) {
+    let ship_count = assignments.len();
+    let mut best_targets = [None; MAX_SQUAD_SHIPS];
+    for (ship_slot, best_target) in best_targets.iter_mut().enumerate().take(ship_count) {
+        *best_target = best_unowned_target(ship_slot, scores, prices, owners, targets);
+    }
+
+    let mut unassigned_ship_count = assignments
+        .iter()
+        .filter(|assignment| assignment.is_none())
+        .count();
+    let mut unowned_target_count = owners
+        .iter()
+        .zip(targets)
+        .filter(|(owner, target)| owner.is_none() && !target.phased)
+        .count();
+    while unassigned_ship_count > 0 && unowned_target_count > 0 {
+        let mut best_pair = None::<(usize, usize, f32)>;
+        for ship_slot in 0..ship_count {
+            if assignments[ship_slot].is_some() {
+                continue;
+            }
+            let Some((target_index, score)) = best_targets[ship_slot] else {
+                continue;
+            };
+            if best_pair.is_none_or(|(_, _, best_score)| score.total_cmp(&best_score).is_gt()) {
+                best_pair = Some((ship_slot, target_index, score));
+            }
+        }
+        let Some((ship_slot, target_index, score)) = best_pair else {
+            break;
+        };
+        owners[target_index] = Some(ship_slot);
+        assignments[ship_slot] = Some(target_index);
+        prices[target_index] = score.max(0.0);
+        unassigned_ship_count -= 1;
+        unowned_target_count -= 1;
+
+        for (other_ship, best_target) in best_targets.iter_mut().enumerate().take(ship_count) {
+            if assignments[other_ship].is_none()
+                && best_target.is_some_and(|(best_index, _)| best_index == target_index)
+            {
+                *best_target = best_unowned_target(other_ship, scores, prices, owners, targets);
+            }
+        }
+    }
+}
+
+/// Returns the highest-scoring unowned target for one ship. Strict comparison
+/// preserves the previous ascending-index tie break.
+fn best_unowned_target(
+    ship_slot: usize,
+    scores: &[f32],
+    prices: &[f32],
+    owners: &[Option<usize>],
+    targets: &[TargetObservation],
+) -> Option<(usize, f32)> {
+    let target_count = targets.len();
+    let mut best = None::<(usize, f32)>;
+    for target_index in 0..target_count {
+        if owners[target_index].is_some() || targets[target_index].phased {
+            continue;
+        }
+        let score = scores[ship_slot * target_count + target_index] - prices[target_index];
+        if best.is_none_or(|(_, best_score)| score.total_cmp(&best_score).is_gt()) {
+            best = Some((target_index, score));
+        }
+    }
+    best
 }
 
 fn best_focus_target(targets: &[TargetObservation]) -> Option<usize> {
@@ -3697,6 +3751,34 @@ mod tests {
         );
 
         assert_eq!(scratch.assignments, [Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn target_assignment_completion_recomputes_claimed_cached_winners_and_keeps_ties_stable() {
+        let target = sample().viruses[0];
+        let targets = [target, target, target];
+        let mut assignments = [Some(0), None, None, None];
+        let mut owners = [Some(0), None, None];
+        let mut prices = [0.0; 3];
+        // Ship 1 ties its first two targets and wins the lower index. Ships 2
+        // and 3 had cached that target too, so after it is claimed ship 2 must
+        // be reconsidered and assigned the next target.
+        let scores = [
+            0.0, 0.0, 0.0, // Already assigned ship.
+            0.0, 10.0, 10.0, // Lower target index wins this tie.
+            0.0, 10.0, 8.0, 0.0, 10.0, 7.0,
+        ];
+
+        complete_unassigned_targets(
+            &mut assignments,
+            &mut owners,
+            &mut prices,
+            &scores,
+            &targets,
+        );
+
+        assert_eq!(assignments, [Some(0), Some(1), Some(2), None]);
+        assert_eq!(owners, [Some(0), Some(1), Some(2)]);
     }
 
     #[test]

@@ -3117,7 +3117,11 @@ fn perf_bench() -> Result<(), String> {
     let mut warmup_result = None;
     let mut perception = BattlefieldPerception::default();
     let mut decisions = Vec::with_capacity(CAMPAIGN_SQUAD_SHIPS);
-    for _ in 0..60 {
+    // The native planner and this helper emit a one-shot timing profile on
+    // tick 60. Keep that diagnostic, plus one ordinary tick after it, outside
+    // the measured window so neither its timers nor stderr output skew a
+    // benchmark sample.
+    for _ in 0..62 {
         let input = ai_frame_input(
             &world,
             &coordinator,

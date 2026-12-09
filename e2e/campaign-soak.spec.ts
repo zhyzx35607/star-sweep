@@ -71,6 +71,10 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
     }
     document.addEventListener('click', event => {
       if (!(event.target as HTMLElement | null)?.closest('#start')) return
+      // `launch()` records performance.now() during the same click's bubble
+      // handler. Rebase before that happens so the first accelerated RAF tick
+      // cannot arrive with a timestamp older than the simulation's origin.
+      virtualTime = performance.now()
       accelerateCombat = true
       const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')
       if (!canvas) return
