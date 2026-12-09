@@ -19,6 +19,11 @@ type CampaignSnapshot = {
 test('a solo campaign keeps spawning, advances waves, and stays readable through extended w1 combat', async ({ page }) => {
   test.skip(test.info().project.name === 'mobile-chromium', 'The long combat soak runs in desktop Chromium.')
   test.setTimeout(300_000)
+  const browserErrors: string[] = []
+  page.on('pageerror', error => browserErrors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error') browserErrors.push(message.text())
+  })
 
   await page.addInitScript(() => {
     localStorage.setItem('starsweep.controls-tutorial.v1', 'complete')
@@ -110,6 +115,7 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
   const waveThree = await waitForCampaignWave(page, 3, 90_000)
   expect(waveThree.wave).toBe(3)
   expect(waveThree.tick).toBeGreaterThan(waveTwo.tick)
+  expect(waveThree.score).toBeGreaterThan(waveTwo.score)
   expect(waveThree.remaining + waveThree.plannedRemaining).toBeGreaterThan(0)
 
   // Sample actual combat after the reported flashbang threshold. A quiet
@@ -117,27 +123,32 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
   const firstSnapshot = await waitForActiveCombatTick(page, 2_000, 120_000)
   expect(firstSnapshot.wave).toBeGreaterThanOrEqual(3)
   expect(firstSnapshot.score).toBeGreaterThan(opening.score)
-  const firstImage = await captureArenaReadability(page, firstSnapshot.tick)
+  const firstImage = await captureArenaReadability(page)
   await saveArenaEvidence(firstSnapshot, firstImage)
+  const fullPageImage = await page.screenshot({ fullPage: true })
+  const fullPagePath = test.info().outputPath(`page-at-arena-tick-${firstSnapshot.tick}.png`)
+  await writeFile(fullPagePath, fullPageImage)
+  await test.info().attach(`page-at-arena-tick-${firstSnapshot.tick}.png`, { path: fullPagePath, contentType: 'image/png' })
   expect(firstImage.whitePixelRatio, `white pixel ratio at tick ${firstSnapshot.tick}`).toBeLessThan(0.20)
   expect(firstImage.meanLuminance, `mean arena luminance at tick ${firstSnapshot.tick}`).toBeLessThan(0.70)
   expect(firstImage.nonBlackPixelRatio, `non-black pixel ratio at tick ${firstSnapshot.tick}`).toBeGreaterThan(0.03)
 
-  const extendedSnapshot = await waitForTick(page, 8_000, 150_000)
-  expect(extendedSnapshot.wave).toBeGreaterThan(firstSnapshot.wave)
+  // The authored campaign has six waves, so its final state is a completed
+  // campaign rather than an endlessly increasing wave counter.
+  const extendedSnapshot = await waitForActiveCombatTick(page, 3_000, 150_000)
+  expect(extendedSnapshot.wave).toBeGreaterThanOrEqual(firstSnapshot.wave)
   expect(extendedSnapshot.score).toBeGreaterThan(firstSnapshot.score)
-  expect(extendedSnapshot.engineStatus).toContain('战役通关')
-  const extendedImage = await captureArenaReadability(page, extendedSnapshot.tick)
+  const extendedImage = await captureArenaReadability(page)
   await saveArenaEvidence(extendedSnapshot, extendedImage)
   expect(extendedImage.whitePixelRatio, `white pixel ratio at tick ${extendedSnapshot.tick}`).toBeLessThan(0.20)
   expect(extendedImage.meanLuminance, `mean arena luminance at tick ${extendedSnapshot.tick}`).toBeLessThan(0.70)
   expect(extendedImage.nonBlackPixelRatio, `non-black pixel ratio at tick ${extendedSnapshot.tick}`).toBeGreaterThan(0.03)
 
-  // Completion is a valid terminal state: the simulation should stop cleanly
-  // after all campaign work is done rather than wait for another enemy forever.
+  // The end of authored wave six is a valid terminal state.
   await page.waitForTimeout(1_000)
   const completedSnapshot = await readCampaignSnapshot(page)
   expect(completedSnapshot.engineStatus).toContain('战役通关')
+  expect(completedSnapshot.wave).toBe(6)
   expect(completedSnapshot.wave).toBe(extendedSnapshot.wave)
   expect(completedSnapshot.tick).toBe(extendedSnapshot.tick)
   expect(completedSnapshot.score).toBe(extendedSnapshot.score)
@@ -149,6 +160,7 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
   await mkdir(dirname(journeyPath), { recursive: true })
   await writeFile(journeyPath, JSON.stringify(journey, null, 2))
   await test.info().attach('campaign-journey.json', { path: journeyPath, contentType: 'application/json' })
+  expect(browserErrors, 'browser console and page errors').toEqual([])
 })
 
 async function waitForTick(page: import('@playwright/test').Page, target: number, timeout: number): Promise<CampaignSnapshot> {
@@ -164,14 +176,26 @@ async function waitForActiveCombatTick(
   target: number,
   timeout: number,
 ): Promise<CampaignSnapshot> {
-  await expect.poll(async () => {
-    const snapshot = await readCampaignSnapshot(page)
-    return snapshot.tick >= target && snapshot.remaining > 0 ? snapshot.tick : 0
-  }, {
-    timeout,
-    intervals: [50, 100, 250],
-    message: `No active campaign combat was sampled at or after tick ${target}`,
-  }).toBeGreaterThanOrEqual(target)
+  let latestSnapshot = await readCampaignSnapshot(page)
+  try {
+    await expect.poll(async () => {
+      latestSnapshot = await readCampaignSnapshot(page)
+      return latestSnapshot.tick >= target && latestSnapshot.remaining > 0 ? latestSnapshot.tick : 0
+    }, {
+      timeout,
+      intervals: [50, 100, 250],
+      message: `No active campaign combat was sampled at or after tick ${target}`,
+    }).toBeGreaterThanOrEqual(target)
+  } catch (error) {
+    const screenshot = await page.screenshot({ fullPage: true, timeout: 10_000 }).catch(() => null)
+    if (screenshot) {
+      const screenshotPath = test.info().outputPath(`campaign-combat-timeout-tick-${latestSnapshot.tick}.png`)
+      await writeFile(screenshotPath, screenshot)
+      await test.info().attach('campaign-combat-timeout.png', { path: screenshotPath, contentType: 'image/png' })
+    }
+    const cause = error instanceof Error ? error.message : String(error)
+    throw new Error(`No active campaign combat at or after tick ${target}. Latest state: ${JSON.stringify(latestSnapshot)}\n${cause}`)
+  }
   return readCampaignSnapshot(page)
 }
 
@@ -231,7 +255,7 @@ async function waitForCampaignWave(
 
 async function saveArenaEvidence(
   snapshot: CampaignSnapshot,
-  image: { png: Buffer; whitePixelRatio: number; nonBlackPixelRatio: number; meanLuminance: number },
+  image: ArenaReadability,
 ): Promise<void> {
   const info = test.info()
   const suffix = `tick-${snapshot.tick}`
@@ -246,16 +270,49 @@ async function saveArenaEvidence(
 
 async function captureArenaReadability(
   page: import('@playwright/test').Page,
-  tick: number,
-): Promise<{ png: Buffer; whitePixelRatio: number; nonBlackPixelRatio: number; meanLuminance: number }> {
-  const activeCanvas = await page.locator('#gameCanvas').evaluate(element => {
-    const source = element as HTMLCanvasElement
-    if (getComputedStyle(source).visibility !== 'hidden') return '#gameCanvas'
-    return source.parentElement?.querySelector('canvas:not(#gameCanvas)') ? 'canvas:not(#gameCanvas)' : '#gameCanvas'
+): Promise<ArenaReadability> {
+  const activeSurface = await page.evaluate(() => {
+    const source = document.querySelector<HTMLCanvasElement>('#gameCanvas')!
+    const viewport = document.querySelector<HTMLElement>('.viewport')!
+    const fallback = viewport.querySelector<HTMLCanvasElement>('canvas:not(#gameCanvas):not(.arena-hud-overlay)')
+    const active = source.style.visibility === 'hidden' ? fallback : source
+    if (!active) throw new Error('No visible arena render surface was found')
+    const box = (element: Element) => {
+      const bounds = element.getBoundingClientRect()
+      return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
+    }
+    return {
+      selector: active === source ? '#gameCanvas' : '.viewport canvas:not(#gameCanvas):not(.arena-hud-overlay)',
+      renderer: active === source ? 'webgl2-canvas' : 'canvas2d-fallback',
+      viewport: box(viewport),
+      activeCanvas: {
+        ...box(active),
+        bitmapWidth: active.width,
+        bitmapHeight: active.height,
+        display: getComputedStyle(active).display,
+        visibility: getComputedStyle(active).visibility,
+        className: active.className,
+      },
+      canvases: [...viewport.querySelectorAll('canvas')].map(canvas => ({
+        id: canvas.id,
+        className: canvas.className,
+        ...box(canvas),
+        bitmapWidth: canvas.width,
+        bitmapHeight: canvas.height,
+        display: getComputedStyle(canvas).display,
+        visibility: getComputedStyle(canvas).visibility,
+      })),
+    }
   })
-  const canvas = page.locator(activeCanvas).first()
+  const canvas = page.locator(activeSurface.selector).first()
   await expect(canvas).toBeVisible()
   const png = await canvas.screenshot()
+  const screenshotWidth = png.readUInt32BE(16)
+  const screenshotHeight = png.readUInt32BE(20)
+  expect(activeSurface.activeCanvas.width, JSON.stringify(activeSurface)).toBeGreaterThan(100)
+  expect(activeSurface.activeCanvas.height, JSON.stringify(activeSurface)).toBeGreaterThan(100)
+  expect(screenshotWidth, `arena screenshot size ${screenshotWidth}x${screenshotHeight}; ${JSON.stringify(activeSurface)}`).toBeGreaterThan(100)
+  expect(screenshotHeight, `arena screenshot size ${screenshotWidth}x${screenshotHeight}; ${JSON.stringify(activeSurface)}`).toBeGreaterThan(100)
   const ratios = await page.evaluate(async encodedPng => {
     const image = new Image()
     image.src = `data:image/png;base64,${encodedPng}`
@@ -285,5 +342,40 @@ async function captureArenaReadability(
       meanLuminance: luminanceTotal / count,
     }
   }, png.toString('base64'))
-  return { png, ...ratios }
+  return { png, screenshotWidth, screenshotHeight, ...activeSurface, ...ratios }
+}
+
+type ArenaReadability = {
+  png: Buffer
+  screenshotWidth: number
+  screenshotHeight: number
+  selector: string
+  renderer: string
+  viewport: { x: number; y: number; width: number; height: number }
+  activeCanvas: {
+    x: number
+    y: number
+    width: number
+    height: number
+    bitmapWidth: number
+    bitmapHeight: number
+    display: string
+    visibility: string
+    className: string
+  }
+  canvases: Array<{
+    id: string
+    className: string
+    x: number
+    y: number
+    width: number
+    height: number
+    bitmapWidth: number
+    bitmapHeight: number
+    display: string
+    visibility: string
+  }>
+  whitePixelRatio: number
+  nonBlackPixelRatio: number
+  meanLuminance: number
 }

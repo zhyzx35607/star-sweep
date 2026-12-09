@@ -1836,8 +1836,12 @@ const compositeFragmentShader = `#version 300 es
     vec3 bloom = min(texture(uBloom, cameraUv + offset).rgb, vec3(0.48));
     float vignette = 1.0 - smoothstep(0.28, 0.9, length((uv - 0.5) * vec2(0.84, 1.0)));
     float bloomWeight = 0.055 + vignette * 0.025;
-    vec3 color = toneMapAces((scene + bloom * bloomWeight) * (0.86 + vignette * 0.14));
-    outColor = vec4(mix(color, vec3(1.0), clamp(uFlash, 0.0, 1.0)), 1.0);
+    // Keep screen-hit flashes inside the same exposure and output limits as
+    // the scene. Applying a white overlay after tone mapping bypasses those
+    // limits and can hide the whole arena during sustained combat effects.
+    float flashExposure = clamp(uFlash, 0.0, 1.0) * 0.24;
+    vec3 hdrColor = (scene + bloom * bloomWeight + vec3(flashExposure)) * (0.86 + vignette * 0.14);
+    outColor = vec4(toneMapAces(hdrColor), 1.0);
   }`
 
 function createSceneVao(gl: WebGL2RenderingContext, byteLength: number): { vao: WebGLVertexArrayObject; instanceBuffer: WebGLBuffer } {

@@ -539,10 +539,11 @@ export function mountHangar(root: ParentNode = document): void {
   refreshFusionChoices(pilotFusion, Number(pilotPrimary.value), pilotSupport.value === '' ? null : Number(pilotSupport.value))
 
   const renderCrew = (): void => {
-    crewSlots.replaceChildren()
     const current = readInputs()
+    const unlockLevel = currentRunUnlockLevel()
+    crewSlots.replaceChildren()
     for (let slot = 1; slot < current.squadSize; slot++) {
-      crewSlots.append(createCrewCard(slot, current.ships[slot]))
+      crewSlots.append(createCrewCard(slot, current.ships[slot], unlockLevel))
     }
   }
 
@@ -617,7 +618,7 @@ export function mountHangar(root: ParentNode = document): void {
     if (aiCommander && peerCoop) peerCoopInput.checked = false
   }
 
-  const refreshWeaponLocks = (): boolean => {
+  const currentRunUnlockLevel = (): number => {
     const mode = modeInput.value as HangarConfig['mode']
     const maxLevel = mode === 'campaign' ? 300 : mode === 'boss-rush' ? 20 : 400
     const requestedLevel = Number(levelInput.value)
@@ -628,16 +629,20 @@ export function mountHangar(root: ParentNode = document): void {
     const seed = Number.isSafeInteger(requestedSeed)
       ? Math.min(0xffff_ffff, Math.max(0, requestedSeed))
       : 20_260_417
-    const unlockLevel = hangarRunUnlockLevel({
+    return hangarRunUnlockLevel({
       mode,
       level,
       seed,
     })
+  }
+
+  const refreshWeaponLocks = (): boolean => {
+    const unlockLevel = currentRunUnlockLevel()
     let replacedLockedSelection = false
     const selects = [
       pilotPrimary,
       pilotSupport,
-      ...Array.from(crewSlots.querySelectorAll<HTMLSelectElement>('[id$="-primary"], [id$="-support"]')),
+      ...Array.from(crewSlots.querySelectorAll<HTMLSelectElement>('select[id$="-primary"], select[id$="-support"]')),
     ]
     for (const select of selects) {
       const isSupport = select === pilotSupport || select.id.endsWith('-support')
@@ -973,7 +978,7 @@ function defaultShip(slot: number): HangarShipConfig {
   }
 }
 
-function createCrewCard(slot: number, ship: HangarShipConfig): HTMLElement {
+function createCrewCard(slot: number, ship: HangarShipConfig, unlockLevel: number): HTMLElement {
   const card = document.createElement('article')
   card.className = 'crew-card'
   card.dataset.crewSlot = String(slot)
@@ -984,6 +989,8 @@ function createCrewCard(slot: number, ship: HangarShipConfig): HTMLElement {
   const personality = selectField('战术人格', `crew-${slot}-personality`, HANGAR_PERSONALITIES.map(([value, label]) => [value, label] as const), ship.personality)
   const primary = selectField('主武器', `crew-${slot}-primary`, HANGAR_WEAPONS.map((label, index) => [String(index), label] as const), String(ship.primaryWeapon))
   const support = selectField('协战武器', `crew-${slot}-support`, [['', '无协战武器'] as const, ...HANGAR_WEAPONS.map((label, index) => [String(index), label] as const)], ship.supportWeapon === null ? '' : String(ship.supportWeapon))
+  refreshWeaponChoices(primary.querySelector<HTMLSelectElement>('select')!, false, unlockLevel)
+  refreshWeaponChoices(support.querySelector<HTMLSelectElement>('select')!, true, unlockLevel, ship.primaryWeapon)
   const fusion = selectField('融合技', `crew-${slot}-fusion`, [['', '无融合技'] as const, ...HANGAR_FUSIONS.map(([label], index) => [String(index), label] as const)], ship.fusionId === null ? '' : String(ship.fusionId))
   const evolution = document.createElement('div')
   evolution.className = 'crew-evolution'

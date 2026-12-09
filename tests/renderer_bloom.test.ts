@@ -88,7 +88,10 @@ describe('WebGL bloom brightness bounds', () => {
     expect(compositeShader).toContain('clamp(mapped, vec3(0.0), vec3(0.90))')
     expect(compositeShader).toContain('float bloomWeight = 0.055 + vignette * 0.025')
     expect(compositeShader).toContain('min(texture(uBloom, cameraUv + offset).rgb, vec3(0.48))')
-    expect(compositeShader).toContain('toneMapAces((scene + bloom * bloomWeight)')
+    expect(compositeShader).toContain('float flashExposure = clamp(uFlash, 0.0, 1.0) * 0.24')
+    expect(compositeShader).toContain('vec3 hdrColor = (scene + bloom * bloomWeight + vec3(flashExposure))')
+    expect(compositeShader).toContain('outColor = vec4(toneMapAces(hdrColor), 1.0)')
+    expect(compositeShader).not.toContain('mix(color, vec3(1.0), clamp(uFlash')
 
     renderer.draw(new Float32Array(46_852))
 
