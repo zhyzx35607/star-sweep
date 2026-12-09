@@ -22,6 +22,7 @@ pub const LEADING_WAVE_CLEAR_EHP_PERMILLE: u16 = 150;
 pub const DEBUT_HINT_TICKS: u16 = 150;
 pub const CAMPAIGN_WAVE_COUNT: usize = 6;
 const SPECIES_BUDGET_WIDTH: usize = 21;
+const CAMPAIGN_WAVE_DURATIONS: [u64; CAMPAIGN_WAVE_COUNT] = [300, 600, 600, 180, 1_920, 600];
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SpawnKind {
@@ -548,9 +549,9 @@ pub struct SpawnDirector {
     first_boss_spawn_tick: Option<u64>,
     last_boss_activation_tick: Option<u64>,
     last_successful_spawn_tick: u64,
-    last_regular_schedule_tick: u64,
     last_empty_fallback_tick: Option<u64>,
     recent_regular_viruses: [Option<VirusId>; 2],
+    campaign_wave_budgets: [u32; CAMPAIGN_WAVE_COUNT],
     remaining_species_budget: [[u32; SPECIES_BUDGET_WIDTH]; CAMPAIGN_WAVE_COUNT],
     tension_permille: u16,
 }
@@ -576,6 +577,7 @@ impl SpawnDirector {
         let plan_level = u32::from(level.max(1)).min(500);
         let plan = crate::campaign::budget_for_level(plan_level)
             .expect("the director plan covers campaign and endless levels through 500");
+        let campaign_wave_budgets = plan.waves.map(|wave| wave.total_species_budget());
         let remaining_species_budget = plan.waves.map(|wave| wave.species_counts);
         Self {
             level: level.max(1),
@@ -600,9 +602,9 @@ impl SpawnDirector {
             first_boss_spawn_tick: None,
             last_boss_activation_tick: None,
             last_successful_spawn_tick: 0,
-            last_regular_schedule_tick: 0,
             last_empty_fallback_tick: None,
             recent_regular_viruses,
+            campaign_wave_budgets,
             remaining_species_budget,
             tension_permille: 0,
         }
@@ -694,7 +696,6 @@ impl SpawnDirector {
             self.first_boss_spawn_tick.unwrap_or(u64::MAX),
             self.last_boss_activation_tick.unwrap_or(u64::MAX),
             self.last_successful_spawn_tick,
-            self.last_regular_schedule_tick,
             self.last_empty_fallback_tick.unwrap_or(u64::MAX),
             u64::from(self.tension_permille),
         ] {
@@ -1251,8 +1252,18 @@ impl SpawnDirector {
     }
 
     fn schedule_regular_wave(&mut self) {
-        let interval = self.wave_spawn_interval(self.budget_wave_index());
-        if self.tick.saturating_sub(self.last_regular_schedule_tick) < interval {
+        let wave_index = self.budget_wave_index();
+        let remaining = self.remaining_species_budget[wave_index]
+            .iter()
+            .copied()
+            .sum::<u32>();
+        if remaining == 0 {
+            return;
+        }
+        let wave_budget = self.campaign_wave_budgets[wave_index];
+        let scheduled = wave_budget.saturating_sub(remaining);
+        let group_index = scheduled / 6;
+        if self.tick < self.wave_spawn_deadline(wave_index, group_index) {
             return;
         }
         if self
@@ -1262,18 +1273,15 @@ impl SpawnDirector {
         {
             return;
         }
-        let wave_index = self.budget_wave_index();
-        let remaining = self.remaining_species_budget[wave_index]
-            .iter()
-            .copied()
-            .sum::<u32>();
-        if remaining == 0 {
-            return;
-        }
-        let group = ((u32::from(self.level)) << 16) | ((self.tick / interval) as u32 + 1);
+        let group = (u32::from(self.level) << 20)
+            | ((wave_index as u32) << 16)
+            | (group_index.saturating_add(1));
         let formation = formation_for_level(self.level);
-        let mut scheduled = 0_u8;
-        for slot in 0..remaining.min(6) as u8 {
+        let group_slots = wave_budget
+            .saturating_sub(group_index.saturating_mul(6))
+            .min(6) as u8;
+        let first_unscheduled_slot = (scheduled % 6) as u8;
+        for slot in first_unscheduled_slot..group_slots {
             let salt = self
                 .tick
                 .wrapping_add(u64::from(slot).wrapping_mul(0x9e37_79b9));
@@ -1291,11 +1299,7 @@ impl SpawnDirector {
                     .expect("planned virus must be in the static unlock table");
                 self.remaining_species_budget[wave_index][species] =
                     self.remaining_species_budget[wave_index][species].saturating_sub(1);
-                scheduled = scheduled.saturating_add(1);
             }
-        }
-        if scheduled > 0 {
-            self.last_regular_schedule_tick = self.tick;
         }
     }
 
@@ -1367,16 +1371,26 @@ impl SpawnDirector {
             .unwrap_or(latest)
     }
 
-    fn wave_spawn_interval(&self, wave_index: usize) -> u64 {
-        const WAVE_DURATIONS: [u64; CAMPAIGN_WAVE_COUNT] = [300, 600, 600, 180, 1_920, 600];
-        let remaining = self.remaining_species_budget[wave_index]
+    fn wave_spawn_deadline(&self, wave_index: usize, group_index: u32) -> u64 {
+        let wave_budget = self.campaign_wave_budgets[wave_index];
+        if wave_budget == 0 {
+            return u64::MAX;
+        }
+        let group_count = wave_budget.div_ceil(6);
+        let wave_start_elapsed = CAMPAIGN_WAVE_DURATIONS[..wave_index]
             .iter()
             .copied()
-            .sum::<u32>();
-        if remaining == 0 {
-            return 60;
-        }
-        (WAVE_DURATIONS[wave_index] / u64::from(remaining.div_ceil(6))).clamp(1, 60)
+            .sum::<u64>();
+        let group_interval = CAMPAIGN_WAVE_DURATIONS[wave_index] / u64::from(group_count);
+        let group_offset = if group_index == 0 {
+            group_interval.min(59)
+        } else {
+            u64::from(group_index).saturating_mul(CAMPAIGN_WAVE_DURATIONS[wave_index])
+                / u64::from(group_count)
+        };
+        wave_start_elapsed
+            .saturating_add(group_offset)
+            .saturating_add(1)
     }
 
     fn automatic_boss_encounter_active(&self) -> bool {
@@ -2578,6 +2592,66 @@ mod tests {
                 "level {level} regular-wave scheduling must conserve its campaign budget"
             );
         }
+    }
+
+    #[test]
+    fn l1_climax_budget_is_spread_across_its_authored_window() {
+        let climax_wave = 4;
+        let mut director = SpawnDirector::new(1);
+        assert_eq!(director.campaign_wave_budgets[climax_wave], 10);
+        for wave_budget in director
+            .remaining_species_budget
+            .iter_mut()
+            .take(climax_wave)
+        {
+            wave_budget.fill(0);
+        }
+        director.tick = 1_680;
+
+        for _ in 0..120 {
+            let events = director.advance(test_frame());
+            for (ticket, _) in spawn_events(events) {
+                director.report_spawn_result(ticket, true).unwrap();
+            }
+        }
+        assert_eq!(director.tick_count(), 1_800);
+        assert_eq!(
+            director.remaining_species_budget[climax_wave]
+                .iter()
+                .copied()
+                .sum::<u32>(),
+            4,
+            "only the first six-virus group should be scheduled in the first 120 ticks"
+        );
+
+        for _ in 0..840 {
+            let events = director.advance(test_frame());
+            for (ticket, _) in spawn_events(events) {
+                director.report_spawn_result(ticket, true).unwrap();
+            }
+        }
+        assert_eq!(director.tick_count(), 2_640);
+        assert_eq!(
+            director.remaining_species_budget[climax_wave]
+                .iter()
+                .copied()
+                .sum::<u32>(),
+            4,
+            "the second group must wait for its authored deadline"
+        );
+
+        for (ticket, _) in spawn_events(director.advance(test_frame())) {
+            director.report_spawn_result(ticket, true).unwrap();
+        }
+        assert_eq!(director.tick_count(), 2_641);
+        assert_eq!(
+            director.remaining_species_budget[climax_wave]
+                .iter()
+                .copied()
+                .sum::<u32>(),
+            0,
+            "the final group should be scheduled at its authored deadline"
+        );
     }
 
     #[test]

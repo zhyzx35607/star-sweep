@@ -636,9 +636,9 @@ export function mountHangar(root: ParentNode = document): void {
     })
   }
 
-  const refreshWeaponLocks = (): boolean => {
+  const refreshWeaponLocks = (): string[] => {
     const unlockLevel = currentRunUnlockLevel()
-    let replacedLockedSelection = false
+    const corrections: string[] = []
     const selects = [
       pilotPrimary,
       pilotSupport,
@@ -652,15 +652,16 @@ export function mountHangar(root: ParentNode = document): void {
           ? select.closest<HTMLElement>('[data-crew-slot]')?.querySelector<HTMLSelectElement>('[id$="-primary"]')
           : undefined
       const primaryWeapon = primarySelect ? Number(primarySelect.value) : undefined
-      replacedLockedSelection = refreshWeaponChoices(select, isSupport, unlockLevel, primaryWeapon) || replacedLockedSelection
+      const correction = refreshWeaponChoices(select, isSupport, unlockLevel, primaryWeapon)
+      if (correction) corrections.push(correction)
     }
-    return replacedLockedSelection
+    return corrections
   }
 
-  const changed = (keepPreset = false): boolean => {
+  const changed = (keepPreset = false): string[] => {
     refreshModeFields()
     refreshLocalCoopFields()
-    const replacedLockedSelection = refreshWeaponLocks()
+    const corrections = refreshWeaponLocks()
     refreshFusionChoices(pilotFusion, Number(pilotPrimary.value), pilotSupport.value === '' ? null : Number(pilotSupport.value))
     refreshCrewFusionChoices(crewSlots)
     try {
@@ -669,13 +670,13 @@ export function mountHangar(root: ParentNode = document): void {
         squadPreset.value = ''
         presetDescription.textContent = '自定义编队 · 逐舰配置后应用本次出击。'
       }
-      notice.textContent = replacedLockedSelection
-        ? '关卡或模式变化后，尚未解锁的武器已替换为可用武器。配置已保存。'
+      notice.textContent = corrections.length > 0
+        ? `${corrections.join(' ')}配置已保存。`
         : '配置已保存。应用后将在下次出击生效。'
-      return replacedLockedSelection
+      return corrections
     } catch (error) {
       notice.textContent = error instanceof Error ? error.message : '配置保存失败。'
-      return replacedLockedSelection
+      return corrections
     }
   }
 
@@ -693,15 +694,13 @@ export function mountHangar(root: ParentNode = document): void {
       const card = crewSlots.querySelector<HTMLElement>(`[data-crew-slot="${slot}"]`)
       if (card) writeCrewCard(card, preset.ships[slot]!)
     }
-    refreshFusionChoices(pilotFusion, Number(pilotPrimary.value), pilotSupport.value === '' ? null : Number(pilotSupport.value))
-    refreshCrewFusionChoices(crewSlots)
     try {
-      const replacedLockedSelection = changed(true)
+      const corrections = changed(true)
       presetDescription.textContent = preset.description
       window.dispatchEvent(new CustomEvent<number>('starsweep:squad-command-request', { detail: preset.command }))
       squadInput.dispatchEvent(new Event('starsweep:squad-preset-applied'))
-      notice.textContent = replacedLockedSelection
-        ? `已载入「${preset.label}」；当前关卡尚未解锁的武器已替换为可用武器。`
+      notice.textContent = corrections.length > 0
+        ? `已载入「${preset.label}」；${corrections.join(' ')}`
         : `已载入「${preset.label}」，应用后将配置 Rust 仿真。`
     } catch (error) {
       presetDescription.textContent = error instanceof Error ? error.message : '编队预设载入失败。'
@@ -748,11 +747,14 @@ export function mountHangar(root: ParentNode = document): void {
   }
   crewSlots.addEventListener('change', () => {
     try {
+      const corrections = refreshWeaponLocks()
       refreshCrewFusionChoices(crewSlots)
       saveConfig()
       squadPreset.value = ''
       presetDescription.textContent = '自定义编队 · 逐舰配置后应用本次出击。'
-      notice.textContent = '配置已保存。应用后将在下次出击生效。'
+      notice.textContent = corrections.length > 0
+        ? `${corrections.join(' ')}配置已保存。`
+        : '配置已保存。应用后将在下次出击生效。'
     } catch (error) {
       notice.textContent = error instanceof Error ? error.message : '配置保存失败。'
     }
@@ -781,18 +783,20 @@ export function mountHangar(root: ParentNode = document): void {
   updateHangarSummary(readInputs(), hangarSummary, sectorButtons)
   const initialConfig = readInputs()
   renderWeaponBuildMap(evolutionMap, fusionMap, initialConfig.ships[0]!, hangarRunUnlockLevel(initialConfig))
-  for (const field of [modeInput, levelInput, seedInput, squadInput, pilotPrimary, pilotSupport, pilotFusion, primaryEvolved, supportEvolved]) {
+  for (const field of [levelInput, seedInput]) {
     field.addEventListener('input', () => {
       try {
         refreshModeFields()
         refreshLocalCoopFields()
-        refreshWeaponLocks()
+        const corrections = refreshWeaponLocks()
         refreshFusionChoices(pilotFusion, Number(pilotPrimary.value), pilotSupport.value === '' ? null : Number(pilotSupport.value))
         refreshCrewFusionChoices(crewSlots)
         saveConfig()
         squadPreset.value = ''
         presetDescription.textContent = '自定义编队 · 逐舰配置后应用本次出击。'
-        notice.textContent = '配置已保存。应用后将在下次出击生效。'
+        notice.textContent = corrections.length > 0
+          ? `${corrections.join(' ')}配置已保存。`
+          : '配置已保存。应用后将在下次出击生效。'
       } catch {
         // Number fields can be temporarily empty while the player is editing.
       }
@@ -1078,7 +1082,7 @@ function refreshWeaponChoices(
   supportSlot: boolean,
   unlockLevel: number,
   excludedWeapon?: number,
-): boolean {
+): string | null {
   const previousValue = select.value
   for (const option of Array.from(select.options)) {
     if (option.value === '') {
@@ -1089,18 +1093,34 @@ function refreshWeaponChoices(
     const weaponIndex = Number(option.value)
     if (!Number.isInteger(weaponIndex) || HANGAR_WEAPONS[weaponIndex] === undefined) continue
     const reasons = weaponUnlockRequirements(weaponIndex, supportSlot, unlockLevel)
-    option.disabled = reasons.length > 0
+    const duplicatesPrimary = supportSlot && weaponIndex === excludedWeapon
+    option.disabled = reasons.length > 0 || duplicatesPrimary
     const baseLabel = `W${String(weaponIndex + 1).padStart(2, '0')} · ${HANGAR_WEAPONS[weaponIndex]}`
-    option.textContent = reasons.length > 0 ? `${baseLabel}（🔒 ${reasons.join('；')}）` : baseLabel
+    const lockReason = reasons.length > 0 ? `（🔒 ${reasons.join('；')}）` : ''
+    const duplicateReason = duplicatesPrimary ? '（不可选：与当前主武器相同）' : ''
+    option.textContent = `${baseLabel}${lockReason}${duplicateReason}`
   }
 
-  if (!select.selectedOptions[0]?.disabled) return false
-  const fallback = Array.from(select.options).find(option => option.value !== '' && !option.disabled && Number(option.value) !== excludedWeapon)
-    ?? Array.from(select.options).find(option => option.value === '' && !option.disabled)
-    ?? Array.from(select.options).find(option => option.value !== '' && !option.disabled)
-  if (!fallback) return false
+  if (!select.selectedOptions[0]?.disabled) return null
+  const selectedDuplicatesPrimary = supportSlot && previousValue !== '' && Number(previousValue) === excludedWeapon
+  const fallback = selectedDuplicatesPrimary
+    ? Array.from(select.options).find(option => option.value === '' && !option.disabled)
+    : Array.from(select.options).find(option => option.value !== '' && !option.disabled && Number(option.value) !== excludedWeapon)
+      ?? Array.from(select.options).find(option => option.value === '' && !option.disabled)
+      ?? Array.from(select.options).find(option => option.value !== '' && !option.disabled)
+  if (!fallback) return null
   select.value = fallback.value
-  return previousValue !== select.value
+  if (previousValue === select.value) return null
+
+  const previousWeapon = HANGAR_WEAPONS[Number(previousValue)] ?? previousValue
+  const replacement = fallback.value === '' ? '无协战武器' : HANGAR_WEAPONS[Number(fallback.value)] ?? fallback.textContent ?? '可用武器'
+  const isPilot = select.id === 'pilotPrimary' || select.id === 'pilotSupport'
+  const slot = isPilot ? '主舰' : `战机 ${String(Number(select.closest<HTMLElement>('[data-crew-slot]')?.dataset.crewSlot ?? 0) + 1).padStart(2, '0')}`
+  const field = supportSlot ? '协战武器' : '主武器'
+  const correctionReason = selectedDuplicatesPrimary
+    ? `与当前主武器「${HANGAR_WEAPONS[excludedWeapon!] ?? '未知武器'}」重复`
+    : `尚未解锁：${weaponUnlockRequirements(Number(previousValue), supportSlot, unlockLevel).join('，')}`
+  return `${slot}的${field}「${previousWeapon}」${correctionReason}，已自动调整为「${replacement}」。`
 }
 
 function weaponUnlockRequirements(weaponIndex: number, supportSlot: boolean, unlockLevel: number): string[] {

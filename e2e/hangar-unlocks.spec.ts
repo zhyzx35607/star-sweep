@@ -24,7 +24,8 @@ test('early campaign presets replace locked weapons before saving or applying', 
 
   await page.locator('#squadPreset').selectOption('iron-triangle')
 
-  await expect(page.locator('#hangarNotice')).toContainText('尚未解锁的武器已替换为可用武器')
+  await expect(page.locator('#hangarNotice')).toContainText('尚未解锁')
+  await expect(page.locator('#hangarNotice')).toContainText('已自动调整为')
   const selections = await page.locator('#pilotPrimary, #pilotSupport, #crewSlots select[id$="-primary"], #crewSlots select[id$="-support"]')
     .evaluateAll(selects => selects.map(select => {
       const input = select as HTMLSelectElement
@@ -49,7 +50,8 @@ test('a locked preset loadout is made usable and accepted with a clear status', 
 
   await page.locator('#squadPreset').selectOption('star-fleet')
   await expect(page.locator('#squadSize')).toHaveValue('10')
-  await expect(page.locator('#hangarNotice')).toContainText('尚未解锁的武器已替换为可用武器')
+  await expect(page.locator('#hangarNotice')).toContainText('尚未解锁')
+  await expect(page.locator('#hangarNotice')).toContainText('已自动调整为')
 
   const lockedWingmanWeapon = page.locator('#crewSlots [data-crew-slot="2"] #crew-2-primary option[value="2"]')
   await expect(lockedWingmanWeapon).toBeDisabled()
@@ -58,4 +60,44 @@ test('a locked preset loadout is made usable and accepted with a clear status', 
   await page.locator('#applyHangar').click()
   await expect(page.locator('#hangarNotice')).toContainText('出击配置已载入')
   await expect(page.locator('#hangarNotice')).not.toContainText('配置失败')
+})
+
+test('duplicate support weapons are disabled and automatically cleared', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.squad-console > summary').click()
+  await page.locator('#squadSize').selectOption('2')
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
+  await page.locator('#campaignLevel').fill('30')
+  await page.locator('#campaignLevel').dispatchEvent('change')
+
+  const pilotPrimary = page.locator('#pilotPrimary')
+  const pilotSupport = page.locator('#pilotSupport')
+  await pilotSupport.selectOption('')
+  await pilotPrimary.selectOption('0')
+  await pilotSupport.selectOption('1')
+  await pilotPrimary.selectOption('1')
+
+  const duplicatePilotWeapon = pilotSupport.locator('option[value="1"]')
+  await expect(duplicatePilotWeapon).toBeDisabled()
+  await expect(duplicatePilotWeapon).toContainText('不可选：与当前主武器相同')
+  await expect(pilotSupport).toHaveValue('')
+  await expect(page.locator('#hangarNotice')).toContainText('主舰的协战武器「日冕火焰」与当前主武器「日冕火焰」重复，已自动调整为「无协战武器」。')
+
+  const wingman = page.locator('#crewSlots [data-crew-slot="1"]')
+  const wingmanPrimary = wingman.locator('#crew-1-primary')
+  const wingmanSupport = wingman.locator('#crew-1-support')
+  await wingmanSupport.selectOption('')
+  await wingmanPrimary.selectOption('0')
+  await wingmanSupport.selectOption('1')
+  await wingmanPrimary.selectOption('1')
+
+  const duplicateWingmanWeapon = wingmanSupport.locator('option[value="1"]')
+  await expect(duplicateWingmanWeapon).toBeDisabled()
+  await expect(duplicateWingmanWeapon).toContainText('不可选：与当前主武器相同')
+  await expect(wingmanSupport).toHaveValue('')
+  await expect(page.locator('#hangarNotice')).toContainText('战机 02的协战武器「日冕火焰」与当前主武器「日冕火焰」重复，已自动调整为「无协战武器」。')
+
+  await page.locator('#applyHangar').click()
+  await expect(page.locator('#hangarNotice')).toContainText('出击配置已载入')
+  await expect(page.locator('#hangarNotice')).not.toContainText(/配置失败|不能相同/)
 })

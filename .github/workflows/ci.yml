@@ -48,10 +48,10 @@ jobs:
           test -f dist/index.html
           grep -q 'rel="stylesheet"' dist/index.html
           test -f dist/wasm-pkg/starsweep_wasm_bg.wasm
-      - name: Browser smoke test
+      - name: Full Playwright browser suite
         run: |
           npx playwright install --with-deps chromium
-          npx playwright test e2e/smoke.spec.ts
+          npm run test:e2e -- --reporter=line
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

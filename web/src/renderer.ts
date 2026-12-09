@@ -1748,9 +1748,12 @@ const sceneFragmentShader = `#version 300 es
     float peak = max(max(glow.r, glow.g), glow.b);
     glow *= min(1.0, 0.82 / max(peak, 0.0001));
     // Bright projectile cores were the main source of bloom when bounces
-    // stacked in place. Keep their silhouettes saturated, while reserving
-    // enough headroom that the postprocess cannot turn a dense stack white.
-    if (kind == 5) glow *= 0.68;
+    // stacked in place. Reduce both their contribution and opacity so dense
+    // w1 stacks keep their color instead of building a white patch.
+    if (kind == 5) {
+      glow *= 0.54;
+      coverage *= 0.62;
+    }
     outColor = vec4(glow, coverage * alpha);
   }`
 
@@ -1864,7 +1867,7 @@ const compositeFragmentShader = `#version 300 es
     vec3 mapped = (value * (2.51 * value + 0.03)) / (value * (2.43 * value + 0.59) + 0.14);
     // Leave display headroom for antialiasing, browser compositing, and dense
     // stacks of saturated effects. No scene pixel should approach white.
-    return clamp(mapped, vec3(0.0), vec3(0.82));
+    return clamp(mapped, vec3(0.0), vec3(0.70));
   }
   void main() {
     vec2 cameraUv = (uv - 0.5) / max(0.5, uZoom) + 0.5 - uCameraOffset;
@@ -1879,13 +1882,13 @@ const compositeFragmentShader = `#version 300 es
     scene.r = texture(uScene, cameraUv + offset + chroma).r;
     scene.g = texture(uScene, cameraUv + offset).g;
     scene.b = texture(uScene, cameraUv + offset - chroma).b;
-    vec3 bloom = min(texture(uBloom, cameraUv + offset).rgb, vec3(0.48));
+    vec3 bloom = min(texture(uBloom, cameraUv + offset).rgb, vec3(0.36));
     float vignette = 1.0 - smoothstep(0.28, 0.9, length((uv - 0.5) * vec2(0.84, 1.0)));
-    float bloomWeight = 0.055 + vignette * 0.025;
+    float bloomWeight = 0.045 + vignette * 0.02;
     // Keep screen-hit flashes inside the same exposure and output limits as
     // the scene. Applying a white overlay after tone mapping bypasses those
     // limits and can hide the whole arena during sustained combat effects.
-    float flashExposure = clamp(uFlash, 0.0, 1.0) * 0.24;
+    float flashExposure = clamp(uFlash, 0.0, 1.0) * 0.16;
     vec3 hdrColor = (scene + bloom * bloomWeight + vec3(flashExposure)) * (0.86 + vignette * 0.14);
     outColor = vec4(toneMapAces(hdrColor), 1.0);
   }`

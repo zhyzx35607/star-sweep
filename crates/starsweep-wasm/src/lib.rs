@@ -2159,8 +2159,8 @@ impl WasmGame {
         render[RENDER_META_START + 14] = director_state.map_or(1.0, |state| {
             f32::from(state.current_budget_wave.saturating_add(1))
         });
-        render[RENDER_META_START + 15] = director_state
-            .map_or(0.0, |state| state.remaining_planned_enemies as f32);
+        render[RENDER_META_START + 15] =
+            director_state.map_or(0.0, |state| state.remaining_planned_enemies as f32);
     }
 }
 

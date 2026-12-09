@@ -490,7 +490,7 @@ struct WeaponSynergyWeapon {
     element_mask: u8,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct TargetAuctionValue {
     species_bonus: f32,
     health_penalty: f32,
@@ -617,40 +617,21 @@ impl ThreatGrid {
                 self.global.push(index);
                 continue;
             }
-            let mut min_x = f32::INFINITY;
-            let mut min_y = f32::INFINITY;
-            let mut max_x = f32::NEG_INFINITY;
-            let mut max_y = f32::NEG_INFINITY;
             let projected_positions = &self.projections[index].positions;
-            if threat.velocity == Vec2::ZERO {
-                // A stationary threat has identical bounds at every horizon;
-                // retain the first projected point to preserve the same
-                // position + velocity * horizon floating-point result.
-                let position = projected_positions[0];
-                if !grid_position_is_indexable(position) {
-                    self.global.push(index);
-                    continue;
-                }
-                min_x = position.x;
-                min_y = position.y;
-                max_x = position.x;
-                max_y = position.y;
-            } else {
-                for position in *projected_positions {
-                    if !grid_position_is_indexable(position) {
-                        self.global.push(index);
-                        min_x = f32::NAN;
-                        break;
-                    }
-                    min_x = min_x.min(position.x);
-                    min_y = min_y.min(position.y);
-                    max_x = max_x.max(position.x);
-                    max_y = max_y.max(position.y);
-                }
-            }
-            if !min_x.is_finite() {
+            let first_position = projected_positions[0];
+            let last_position = projected_positions[MOVEMENT_HORIZONS.len() - 1];
+            if !grid_position_is_indexable(first_position)
+                || !grid_position_is_indexable(last_position)
+            {
+                self.global.push(index);
                 continue;
             }
+            // Linear projection is monotonic for each axis, so the first
+            // and last horizons bound the intermediate projected positions.
+            let min_x = first_position.x.min(last_position.x);
+            let min_y = first_position.y.min(last_position.y);
+            let max_x = first_position.x.max(last_position.x);
+            let max_y = first_position.y.max(last_position.y);
             let min_column = ((min_x - influence_radius) / THREAT_CELL_SIZE).floor() as isize;
             let max_column = ((max_x + influence_radius) / THREAT_CELL_SIZE).floor() as isize;
             let min_row = ((min_y - influence_radius) / THREAT_CELL_SIZE).floor() as isize;
@@ -1285,6 +1266,7 @@ struct AuctionScratch {
     assignments: Vec<Option<usize>>,
     owners: Vec<Option<usize>>,
     prices: Vec<f32>,
+    eligible_targets: Vec<usize>,
     target_values: Vec<TargetAuctionValue>,
     scores: Vec<f32>,
     offers: Vec<Option<(usize, f32)>>,
@@ -1567,6 +1549,7 @@ fn auction_targets(
         assignments,
         owners,
         prices,
+        eligible_targets,
         target_values,
         scores,
         offers,
@@ -1576,7 +1559,15 @@ fn auction_targets(
     if target_count == 0 {
         return;
     }
-    if perception.viruses.iter().all(|target| target.phased) {
+    eligible_targets.clear();
+    eligible_targets.extend(
+        perception
+            .viruses
+            .iter()
+            .enumerate()
+            .filter_map(|(index, target)| (!target.phased).then_some(index)),
+    );
+    if eligible_targets.is_empty() {
         return;
     }
 
@@ -1584,17 +1575,20 @@ fn auction_targets(
     owners.resize(target_count, None);
     prices.clear();
     prices.resize(target_count, 0.0_f32);
-    target_values.clear();
-    target_values.extend(perception.viruses.iter().map(|target| TargetAuctionValue {
-        species_bonus: species_priority(target.kind),
-        health_penalty: target.hit_points.max(0.0) as f32 * 0.001,
-        compatible_weapon_mask: reaction_compatible_weapon_mask(target.active_elements),
-    }));
+    target_values.resize(target_count, TargetAuctionValue::default());
+    for &target_index in eligible_targets.iter() {
+        let target = perception.viruses[target_index];
+        target_values[target_index] = TargetAuctionValue {
+            species_bonus: species_priority(target.kind),
+            health_penalty: target.hit_points.max(0.0) as f32 * 0.001,
+            compatible_weapon_mask: reaction_compatible_weapon_mask(target.active_elements),
+        };
+    }
     // The auction revisits the same ship-target pairs across all bid rounds,
     // the completion pass, and its final fallback. Scores depend only on the
     // immutable perception snapshot, so calculate them once and keep the exact
     // same f32 values for each later comparison.
-    scores.clear();
+    scores.resize(ai_ship_count * target_count, 0.0);
     for (ship_slot, ship) in perception
         .ships
         .iter()
@@ -1616,18 +1610,16 @@ fn auction_targets(
                 }
             })
         });
-        scores.extend(perception.viruses.iter().zip(target_values.iter()).map(
-            |(target, target_value)| {
-                assignment_score(
-                    *target,
-                    *target_value,
-                    ship.position,
-                    personality,
-                    role,
-                    synergy_weapons,
-                )
-            },
-        ));
+        for &target_index in eligible_targets.iter() {
+            scores[ship_slot * target_count + target_index] = assignment_score(
+                perception.viruses[target_index],
+                target_values[target_index],
+                ship.position,
+                personality,
+                role,
+                synergy_weapons,
+            );
+        }
     }
 
     // Reuse the offer table across rounds instead of allocating a target-sized
@@ -1648,10 +1640,7 @@ fn auction_targets(
             }
             let mut best: Option<(usize, f32)> = None;
             let mut second_score = f32::NEG_INFINITY;
-            for target_index in 0..target_count {
-                if perception.viruses[target_index].phased {
-                    continue;
-                }
+            for &target_index in eligible_targets.iter() {
                 let score = scores[ship_slot * target_count + target_index] - prices[target_index];
                 if best.is_none_or(|(_, best_score)| score.total_cmp(&best_score).is_gt()) {
                     if let Some((_, previous_best)) = best {
@@ -1697,22 +1686,26 @@ fn auction_targets(
         }
     }
 
-    complete_unassigned_targets(assignments, owners, prices, scores, &perception.viruses);
+    complete_unassigned_targets(
+        assignments,
+        owners,
+        prices,
+        scores,
+        &perception.viruses,
+        eligible_targets,
+    );
 
     for (ship_slot, assignment) in assignments.iter_mut().enumerate() {
         if assignment.is_some() {
             continue;
         }
-        *assignment = perception
-            .viruses
+        *assignment = eligible_targets
             .iter()
-            .enumerate()
-            .filter(|(_, target)| !target.phased)
-            .max_by(|(left_index, _), (right_index, _)| {
+            .copied()
+            .max_by(|left_index, right_index| {
                 scores[ship_slot * target_count + *left_index]
                     .total_cmp(&scores[ship_slot * target_count + *right_index])
-            })
-            .map(|(index, _)| index);
+            });
     }
 }
 
@@ -1726,21 +1719,22 @@ fn complete_unassigned_targets(
     prices: &mut [f32],
     scores: &[f32],
     targets: &[TargetObservation],
+    eligible_targets: &[usize],
 ) {
     let ship_count = assignments.len();
     let mut best_targets = [None; MAX_SQUAD_SHIPS];
     for (ship_slot, best_target) in best_targets.iter_mut().enumerate().take(ship_count) {
-        *best_target = best_unowned_target(ship_slot, scores, prices, owners, targets);
+        *best_target =
+            best_unowned_target(ship_slot, scores, prices, owners, targets, eligible_targets);
     }
 
     let mut unassigned_ship_count = assignments
         .iter()
         .filter(|assignment| assignment.is_none())
         .count();
-    let mut unowned_target_count = owners
+    let mut unowned_target_count = eligible_targets
         .iter()
-        .zip(targets)
-        .filter(|(owner, target)| owner.is_none() && !target.phased)
+        .filter(|&&target_index| owners[target_index].is_none())
         .count();
     while unassigned_ship_count > 0 && unowned_target_count > 0 {
         let mut best_pair = None::<(usize, usize, f32)>;
@@ -1768,7 +1762,14 @@ fn complete_unassigned_targets(
             if assignments[other_ship].is_none()
                 && best_target.is_some_and(|(best_index, _)| best_index == target_index)
             {
-                *best_target = best_unowned_target(other_ship, scores, prices, owners, targets);
+                *best_target = best_unowned_target(
+                    other_ship,
+                    scores,
+                    prices,
+                    owners,
+                    targets,
+                    eligible_targets,
+                );
             }
         }
     }
@@ -1782,11 +1783,12 @@ fn best_unowned_target(
     prices: &[f32],
     owners: &[Option<usize>],
     targets: &[TargetObservation],
+    eligible_targets: &[usize],
 ) -> Option<(usize, f32)> {
     let target_count = targets.len();
     let mut best = None::<(usize, f32)>;
-    for target_index in 0..target_count {
-        if owners[target_index].is_some() || targets[target_index].phased {
+    for &target_index in eligible_targets {
+        if owners[target_index].is_some() {
             continue;
         }
         let score = scores[ship_slot * target_count + target_index] - prices[target_index];
@@ -3775,6 +3777,7 @@ mod tests {
             &mut prices,
             &scores,
             &targets,
+            &[0, 1, 2],
         );
 
         assert_eq!(assignments, [Some(0), Some(1), Some(2), None]);

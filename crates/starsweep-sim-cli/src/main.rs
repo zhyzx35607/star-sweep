@@ -6,15 +6,15 @@ use rayon::prelude::*;
 use starsweep_ai::{
     AIPersonality, BattlefieldPerception, SquadCommand, SquadCoordinator, TacticalRole,
 };
-use starsweep_combat::{FusionSpec, WEAPON_FUSIONS, fusion_for, power_multiplier};
+use starsweep_combat::{fusion_for, power_multiplier, FusionSpec, WEAPON_FUSIONS};
 use starsweep_content::{
-    BOSS_SPECS, BossId, VirusId, VirusRole, WeaponId, boss_at_level, virus_spec,
+    boss_at_level, virus_spec, BossId, VirusId, VirusRole, WeaponId, BOSS_SPECS,
 };
 use starsweep_core::{
-    ARENA_H, DirectorEvent, DirectorState, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent,
-    PilotInput, ProjectileSpec, ShipSpec, SimWorld, Vec2, VirusSpec,
+    DirectorEvent, DirectorState, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput,
+    ProjectileSpec, ShipSpec, SimWorld, Vec2, VirusSpec, ARENA_H,
 };
-use starsweep_economy::{CAMPAIGN_LEVELS, EconomyCurve, UpgradeTrack};
+use starsweep_economy::{EconomyCurve, UpgradeTrack, CAMPAIGN_LEVELS};
 
 const CAMPAIGN_SAMPLE_TICKS: usize = 9_000;
 const CAMPAIGN_SQUAD_SHIPS: usize = 5;
@@ -3299,16 +3299,16 @@ fn validate_perf_population(result: starsweep_core::TickResult) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::{
-        BossEncounterMeasurement, BossId, BreederBossPackKey, CAMPAIGN_SAMPLES,
-        CAMPAIGN_WALL_LEVELS, ContributionSpread, MAX_WEAPON_CONTRIBUTION_RATIO, RateRegression,
-        VirusRole, WEAPON_BOSS_MEASUREMENT_TICKS, WeaponContribution, boss_encounter_loadout,
-        boss_evolution_preserves_or_improves_outcome, breeder_boss_pack_limit,
-        breeder_boss_pack_violations, count_live_breeder_bosses, first_rate_regression,
-        is_campaign_finale_level, level_is_cleared, marginal_team_objective, matrix_boss_for_level,
-        matrix_encounter_level, median, record_breeder_boss_spawn,
-        update_live_breeder_boss_high_water, weapon_contribution_spread,
+        boss_encounter_loadout, boss_evolution_preserves_or_improves_outcome,
+        breeder_boss_pack_limit, breeder_boss_pack_violations, count_live_breeder_bosses,
+        first_rate_regression, is_campaign_finale_level, level_is_cleared, marginal_team_objective,
+        matrix_boss_for_level, matrix_encounter_level, median, record_breeder_boss_spawn,
+        update_live_breeder_boss_high_water, weapon_contribution_spread, BossEncounterMeasurement,
+        BossId, BreederBossPackKey, ContributionSpread, RateRegression, VirusRole,
+        WeaponContribution, CAMPAIGN_SAMPLES, CAMPAIGN_WALL_LEVELS, MAX_WEAPON_CONTRIBUTION_RATIO,
+        WEAPON_BOSS_MEASUREMENT_TICKS,
     };
-    use starsweep_content::{BOSS_SPECS, WeaponId, virus_spec};
+    use starsweep_content::{virus_spec, WeaponId, BOSS_SPECS};
     use starsweep_core::{FrameInput, RunMode, ShipSpec, SimWorld, Vec2, VirusSpec};
     use std::collections::BTreeMap;
 

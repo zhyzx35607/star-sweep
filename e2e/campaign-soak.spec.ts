@@ -142,16 +142,16 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
   expect(opening.runMode).toBe('campaign')
   expect(opening.wave).toBe(1)
 
-  const waveTwo = await waitForCampaignWave(page, 2, 90_000)
-  expect(waveTwo.wave).toBe(2)
-  expect(waveTwo.tick).toBeGreaterThan(opening.tick)
-  expect(waveTwo.score).toBeGreaterThan(opening.score)
-  expect(waveTwo.remaining + waveTwo.plannedRemaining, JSON.stringify(waveTwo)).toBeGreaterThan(0)
-  const waveThree = await waitForCampaignWave(page, 3, 90_000)
-  expect(waveThree.wave).toBe(3)
-  expect(waveThree.tick).toBeGreaterThan(waveTwo.tick)
-  expect(waveThree.score).toBeGreaterThan(waveTwo.score)
-  expect(waveThree.remaining + waveThree.plannedRemaining).toBeGreaterThan(0)
+  const waveSnapshots = [opening]
+  let previousBoundary = opening
+  for (let wave = 1; wave < 6; wave++) {
+    const boundary = await sampleWaveUntilAdvance(page, wave, previousBoundary, 90_000)
+    expect(boundary.wave, `campaign boundary ${wave} → ${wave + 1}`).toBe(wave + 1)
+    expect(boundary.tick, `tick at wave ${wave + 1}`).toBeGreaterThan(previousBoundary.tick)
+    expect(boundary.score, `score at wave ${wave + 1}`).toBeGreaterThan(previousBoundary.score)
+    waveSnapshots.push(boundary)
+    previousBoundary = boundary
+  }
 
   // Sample actual combat after the reported flashbang threshold. A quiet
   // between-wave frame does not prove that the battlefield remains readable.
@@ -180,15 +180,18 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
   expect(extendedImage.nonBlackPixelRatio, `non-black pixel ratio at tick ${extendedSnapshot.tick}`).toBeGreaterThan(0.03)
 
   // The end of authored wave six is a valid terminal state.
-  await page.waitForTimeout(1_000)
+  await expect.poll(async () => (await readCampaignSnapshot(page)).engineStatus, {
+    timeout: 30_000,
+    intervals: [100, 250, 500, 1_000],
+    message: 'The authored campaign did not reach its completed state after wave six',
+  }).toContain('战役通关')
   const completedSnapshot = await readCampaignSnapshot(page)
-  expect(completedSnapshot.engineStatus).toContain('战役通关')
   expect(completedSnapshot.wave).toBe(6)
   expect(completedSnapshot.wave).toBe(extendedSnapshot.wave)
   expect(completedSnapshot.tick).toBe(extendedSnapshot.tick)
   expect(completedSnapshot.score).toBe(extendedSnapshot.score)
 
-  const journey = [opening, waveTwo, waveThree, firstSnapshot, extendedSnapshot, completedSnapshot]
+  const journey = [...waveSnapshots, firstSnapshot, extendedSnapshot, completedSnapshot]
   expect(journey.every(snapshot => snapshot.runMode === 'campaign')).toBe(true)
   expect(journey.every((snapshot, index) => index === 0 || snapshot.wave >= journey[index - 1]!.wave)).toBe(true)
   const journeyPath = test.info().outputPath('campaign-journey.json')
@@ -277,32 +280,55 @@ async function readCampaignSnapshot(page: import('@playwright/test').Page): Prom
   })
 }
 
-async function waitForCampaignWave(
+async function sampleWaveUntilAdvance(
   page: import('@playwright/test').Page,
-  targetWave: number,
+  currentWave: number,
+  opening: CampaignSnapshot,
   timeout: number,
 ): Promise<CampaignSnapshot> {
-  try {
-    await expect.poll(async () => (await readCampaignSnapshot(page)).wave, {
-      timeout,
-      intervals: [50, 100, 250],
-    }).toBe(targetWave)
-    return readCampaignSnapshot(page)
-  } catch (error) {
-    const snapshot = await readCampaignSnapshot(page)
-    const outputPath = test.info().outputPath('campaign-wave-timeout.json')
-    await mkdir(dirname(outputPath), { recursive: true })
-    await writeFile(outputPath, JSON.stringify(snapshot, null, 2))
-    await test.info().attach('campaign-wave-timeout.json', { path: outputPath, contentType: 'application/json' })
-    const screenshot = await page.screenshot({ fullPage: true, timeout: 10_000 }).catch(() => null)
-    if (screenshot) {
-      const screenshotPath = test.info().outputPath('campaign-wave-timeout.png')
-      await writeFile(screenshotPath, screenshot)
-      await test.info().attach('campaign-wave-timeout.png', { path: screenshotPath, contentType: 'image/png' })
+  let previousSnapshot = opening
+  let latestSnapshot = opening
+  let lastCombatEvidenceAt = Date.now()
+  const deadline = Date.now() + timeout
+
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(300)
+    latestSnapshot = await readCampaignSnapshot(page)
+    if (latestSnapshot.wave > currentWave) return latestSnapshot
+
+    expect(latestSnapshot.wave, `campaign regressed while observing wave ${currentWave}`).toBe(currentWave)
+    if (latestSnapshot.draftOpen) {
+      lastCombatEvidenceAt = Date.now()
+      previousSnapshot = latestSnapshot
+      continue
     }
-    const cause = error instanceof Error ? error.message : String(error)
-    throw new Error(`Campaign did not observe wave ${targetWave}. Latest state: ${JSON.stringify(snapshot)}\n${cause}`)
+
+    expect(latestSnapshot.tick, `tick progress during wave ${currentWave}`).toBeGreaterThan(previousSnapshot.tick)
+    expect(latestSnapshot.score, `score monotonicity during wave ${currentWave}`).toBeGreaterThanOrEqual(previousSnapshot.score)
+
+    const plannedSpawnObserved = latestSnapshot.plannedRemaining < previousSnapshot.plannedRemaining
+    if (latestSnapshot.activeEnemies > 0 || plannedSpawnObserved) {
+      lastCombatEvidenceAt = Date.now()
+    }
+    expect(
+      Date.now() - lastCombatEvidenceAt,
+      `no active enemies or newly scheduled spawns for 1.5 seconds during wave ${currentWave}. Latest state: ${JSON.stringify(latestSnapshot)}`,
+    ).toBeLessThanOrEqual(1_500)
+
+    previousSnapshot = latestSnapshot
   }
+
+  const outputPath = test.info().outputPath('campaign-wave-timeout.json')
+  await mkdir(dirname(outputPath), { recursive: true })
+  await writeFile(outputPath, JSON.stringify(latestSnapshot, null, 2))
+  await test.info().attach('campaign-wave-timeout.json', { path: outputPath, contentType: 'application/json' })
+  const screenshot = await page.screenshot({ fullPage: true, timeout: 10_000 }).catch(() => null)
+  if (screenshot) {
+    const screenshotPath = test.info().outputPath('campaign-wave-timeout.png')
+    await writeFile(screenshotPath, screenshot)
+    await test.info().attach('campaign-wave-timeout.png', { path: screenshotPath, contentType: 'image/png' })
+  }
+  throw new Error(`Campaign did not advance beyond wave ${currentWave}. Latest state: ${JSON.stringify(latestSnapshot)}`)
 }
 
 async function saveArenaEvidence(
