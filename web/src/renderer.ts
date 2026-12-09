@@ -662,7 +662,7 @@ class InstancedArenaRenderer implements ArenaRenderer {
       this.instanceData[offset + 6] = color[1]
       this.instanceData[offset + 7] = color[2]
       this.instanceData[offset + 8] = shape
-      this.instanceData[offset + 9] = Math.max(0, Math.min(1, alpha)) * Math.max(0, intensity)
+      this.instanceData[offset + 9] = unitInterval(Math.min(1, alpha) * Math.max(0, intensity))
       this.instanceData[offset + 10] = unitInterval(damage)
       this.instanceData[offset + 11] = unitInterval(hitFlash)
     }
@@ -772,7 +772,9 @@ class InstancedArenaRenderer implements ArenaRenderer {
     gl.drawArrays(gl.TRIANGLES, 0, 6)
 
     gl.enable(gl.BLEND)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
+    // Source-over keeps dense projectile stacks bright without accumulating
+    // unbounded RGB values in the 8-bit scene target.
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
     gl.useProgram(this.sceneProgram)
     gl.uniform1f(this.sceneUniforms.uTick!, presentation.visualTick)
     gl.bindVertexArray(this.sceneVao)
@@ -1690,6 +1692,8 @@ const sceneFragmentShader = `#version 300 es
     }
     if (coverage * alpha < 0.018) discard;
     vec3 glow = color * (0.75 + halo * 1.35 + core * 1.8) + detail;
+    float peak = max(max(glow.r, glow.g), glow.b);
+    glow *= min(1.0, 0.82 / max(peak, 0.0001));
     outColor = vec4(glow, coverage * alpha);
   }`
 
@@ -1771,13 +1775,16 @@ const blurFragmentShader = `#version 300 es
     vec3 color;
     if (uExtract > 0.5) {
       vec3 center = texture(uSource, uv).rgb;
-      color = max(center - vec3(0.36), vec3(0.0));
-      color += max(sampleSource(vec2(1.0, 1.0)) + sampleSource(vec2(-1.0, -1.0)) + sampleSource(vec2(1.0, -1.0)) + sampleSource(vec2(-1.0, 1.0)) - vec3(1.44), vec3(0.0)) * 0.08;
+      color = min(max(center - vec3(0.42), vec3(0.0)), vec3(0.72));
+      vec3 diagonal = sampleSource(vec2(1.0, 1.0)) + sampleSource(vec2(-1.0, -1.0))
+        + sampleSource(vec2(1.0, -1.0)) + sampleSource(vec2(-1.0, 1.0));
+      color += min(max(diagonal - vec3(1.68), vec3(0.0)), vec3(1.0)) * 0.035;
     } else {
       color = (sampleSource(vec2(-1.0, -1.0)) + sampleSource(vec2(1.0, -1.0)) + sampleSource(vec2(-1.0, 1.0)) + sampleSource(vec2(1.0, 1.0))) * 0.25;
       color += (sampleSource(vec2(0.0, -2.0)) + sampleSource(vec2(0.0, 2.0)) + sampleSource(vec2(-2.0, 0.0)) + sampleSource(vec2(2.0, 0.0))) * 0.0625;
     }
-    if (uAdd > 0.5) color += texture(uHigh, uv).rgb * 0.72;
+    if (uAdd > 0.5) color += texture(uHigh, uv).rgb * 0.28;
+    color = min(color, vec3(0.85));
     outColor = vec4(color, 1.0);
   }`
 
@@ -1795,6 +1802,10 @@ const compositeFragmentShader = `#version 300 es
   uniform float uFlash;
   in vec2 uv;
   out vec4 outColor;
+  vec3 toneMapAces(vec3 value) {
+    value = clamp(value * 1.1, vec3(0.0), vec3(8.0));
+    return clamp((value * (2.51 * value + 0.03)) / (value * (2.43 * value + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+  }
   void main() {
     vec2 cameraUv = (uv - 0.5) / max(0.5, uZoom) + 0.5 - uCameraOffset;
     vec2 offset = vec2(0.0);
@@ -1808,9 +1819,10 @@ const compositeFragmentShader = `#version 300 es
     scene.r = texture(uScene, cameraUv + offset + chroma).r;
     scene.g = texture(uScene, cameraUv + offset).g;
     scene.b = texture(uScene, cameraUv + offset - chroma).b;
-    vec3 bloom = texture(uBloom, cameraUv + offset).rgb;
+    vec3 bloom = min(texture(uBloom, cameraUv + offset).rgb, vec3(0.65));
     float vignette = 1.0 - smoothstep(0.28, 0.9, length((uv - 0.5) * vec2(0.84, 1.0)));
-    vec3 color = (scene + bloom * (0.58 + vignette * 0.52)) * (0.82 + vignette * 0.18);
+    float bloomWeight = 0.14 + vignette * 0.08;
+    vec3 color = toneMapAces((scene + bloom * bloomWeight) * (0.86 + vignette * 0.14));
     outColor = vec4(mix(color, vec3(1.0), clamp(uFlash, 0.0, 1.0)), 1.0);
   }`
 

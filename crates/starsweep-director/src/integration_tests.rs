@@ -141,8 +141,12 @@ fn runtime_regular_spawn_reports_consume_the_authored_l1_species_budget_exactly(
         }
     }
     let mut actual = [0_u32; starsweep_content::VIRUS_SPECS.len()];
+    let mut observed_budget_waves = [false; crate::director::CAMPAIGN_WAVE_COUNT];
+    let mut last_budget_wave = 0_u8;
     let mut director = SpawnDirector::with_seed(1, 0xfeed);
     for _ in 0..10_000 {
+        // The default frame has no living enemies, so each successful spawn is
+        // removed before the next tick. This models a player clearing every batch.
         let events = director.advance(DirectorFrame::default());
         for (ticket, request) in spawns(&events) {
             if request.kind == SpawnKind::Regular {
@@ -154,12 +158,19 @@ fn runtime_regular_spawn_reports_consume_the_authored_l1_species_budget_exactly(
             }
             director.report_spawn_result(ticket, true).unwrap();
         }
+        let snapshot = director.snapshot();
+        let wave = usize::from(snapshot.current_budget_wave);
+        assert!(wave < observed_budget_waves.len());
+        assert!(snapshot.current_budget_wave >= last_budget_wave);
+        observed_budget_waves[wave] = true;
+        last_budget_wave = snapshot.current_budget_wave;
         if director.remaining_planned_enemies() == 0 {
             break;
         }
     }
     assert_eq!(actual, expected);
     assert_eq!(director.remaining_planned_enemies(), 0);
+    assert_eq!(observed_budget_waves, [true; crate::director::CAMPAIGN_WAVE_COUNT]);
 }
 
 #[test]

@@ -3331,16 +3331,10 @@ mod tests {
         let scoring = ThreatScoringProfile::for_ship(invalid_radius_ship, &grid);
         let movement_range = (scoring.safe_radius_offset - grid.ship_radius_bound).max(0.0);
         let mut visits = 0;
-        grid.visit_nearby_indexed(
-            0,
-            Vec2::new(100.0, 100.0),
-            movement_range,
-            &threats,
-            |_| {
-                visits += 1;
-                true
-            },
-        );
+        grid.visit_nearby_indexed(0, Vec2::new(100.0, 100.0), movement_range, &threats, |_| {
+            visits += 1;
+            true
+        });
 
         assert_eq!(scoring.safe_radius_offset, 18.0);
         assert_eq!(visits, 1);
