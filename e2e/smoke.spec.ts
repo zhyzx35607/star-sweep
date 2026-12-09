@@ -81,6 +81,7 @@ test('WASM runtime, Studio controls, and responsive shell load without browser e
     await expect(page.getByRole('radio', { name: label })).toBeVisible()
   }
   await expect(page.locator('#gameCanvas')).toBeVisible()
+  await expect(page.locator('#stageWelcomeOverlay')).toBeVisible()
   const viewportFit = await page.evaluate(() => {
     const viewport = document.querySelector<HTMLElement>('.viewport')!
     const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')!
@@ -155,6 +156,16 @@ test('WASM runtime, Studio controls, and responsive shell load without browser e
   })
   expect(['webgl2', 'canvas2d']).toContain(renderSurface.renderer)
   expect(renderSurface.checksum).toBeGreaterThan(0)
+  const hudOverlayStyle = await page.evaluate(() => {
+    const hud = document.querySelector<HTMLCanvasElement>('.arena-hud-overlay')
+    if (!hud) return null
+    const cs = getComputedStyle(hud)
+    return { backgroundColor: cs.backgroundColor, backgroundImage: cs.backgroundImage }
+  })
+  if (hudOverlayStyle) {
+    expect(hudOverlayStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(hudOverlayStyle.backgroundImage).toBe('none')
+  }
   await page.mouse.move(700, 500)
   await page.keyboard.down('Space')
   await page.waitForTimeout(100)

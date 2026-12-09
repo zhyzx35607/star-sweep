@@ -554,7 +554,7 @@ class InstancedArenaRenderer implements ArenaRenderer {
     const hud = document.createElement('canvas')
     hud.className = 'arena-hud-overlay'
     hud.setAttribute('aria-hidden', 'true')
-    Object.assign(hud.style, { position: 'absolute', pointerEvents: 'none', zIndex: '2' })
+    Object.assign(hud.style, { position: 'absolute', pointerEvents: 'none', zIndex: '2', background: 'transparent', backgroundColor: 'transparent', backgroundImage: 'none' })
     canvas.parentElement?.append(hud)
     const context = hud.getContext('2d')
     if (!context) throw new Error('Canvas2D HUD overlay is unavailable')

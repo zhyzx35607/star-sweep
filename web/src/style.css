@@ -389,9 +389,12 @@ button {
 }
 
 .audio-controls summary {
-  display: grid;
+  display: flex;
   min-height: 36px;
   align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 5px;
@@ -406,7 +409,7 @@ button {
 }
 
 .audio-controls summary::after {
-  margin-left: 7px;
+  margin-left: 2px;
   color: var(--cyan);
   content: "⌄";
 }
@@ -597,6 +600,15 @@ button {
   width: min(100%, calc(56.25vh - 72px));
   height: 100%;
   margin: auto;
+}
+
+.viewport canvas.arena-hud-overlay {
+  inset: auto;
+  background: transparent !important;
+  background-image: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  pointer-events: none;
 }
 
 .viewport-head,
@@ -1983,12 +1995,13 @@ body {
 .beginner-coach {
   position: absolute;
   z-index: 5;
-  bottom: 46px;
+  bottom: 44px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 10px;
+  width: max-content;
   max-width: calc(100% - 28px);
   padding: 9px 12px 9px 10px;
   border: 1px solid rgba(103, 242, 221, 0.5);
@@ -2148,8 +2161,8 @@ body {
   }
 
   .viewport #gameCanvas {
-    width: min(calc(100% - 24px), calc((100dvh - 180px) * 0.6));
-    height: calc(100% - 76px);
+    width: min(calc(100% - 24px), calc((100dvh - 170px) * 0.5625));
+    height: calc(100% - 62px);
     margin: auto;
     border: 1.5px solid rgba(103, 242, 221, 0.34);
     border-radius: 10px;

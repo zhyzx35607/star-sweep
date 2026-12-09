@@ -2190,9 +2190,14 @@ function prepareInitialGame(): void {
     coachMoved = false
   })
 
-  // Detect player movement for Step 1 of live coach
+  let coachStartedAt = 0
+  const markCoachStart = (): void => {
+    coachStartedAt = performance.now()
+  }
+
+  // Detect player movement for Step 1 of live coach (ignore initial click jitter)
   canvas.addEventListener('pointermove', () => {
-    if (running) coachMoved = true
+    if (running && performance.now() - coachStartedAt > 400) coachMoved = true
   }, { passive: true })
   window.addEventListener('keydown', event => {
     if (!running) return
@@ -2211,10 +2216,11 @@ function prepareInitialGame(): void {
       coachBox.hidden = true
       return
     }
+    if (coachStartedAt === 0) coachStartedAt = performance.now()
     const scoreVal = Number((document.querySelector('#hudScore')?.textContent ?? '0').replace(/[^0-9]/g, '')) || 0
     const waveVal = Number((document.querySelector('#hudWave')?.textContent ?? '1').replace(/[^0-9]/g, '')) || 1
     if (coachStage === 0 && coachMoved) coachStage = 1
-    if (coachStage <= 1 && scoreVal > 0) coachStage = 2
+    if (coachStage === 1 && scoreVal > 0) coachStage = 2
     if (coachStage === 2 && (overdrive || waveVal >= 2)) coachStage = 3
 
     coachBox.hidden = false
@@ -2239,7 +2245,7 @@ function prepareInitialGame(): void {
     }
   }
 
-  startButton.addEventListener('click', hideWelcome)
+  startButton.addEventListener('click', () => { hideWelcome(); markCoachStart() })
   window.setInterval(refreshOverlayAndCoach, 250)
 }
 
