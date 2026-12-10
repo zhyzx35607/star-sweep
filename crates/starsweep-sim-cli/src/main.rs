@@ -1646,6 +1646,13 @@ fn standard_economy_build(through_level: u16) -> [u16; 4] {
             wing_reserve -= cost;
             levels[3] += 1;
         }
+        if curve
+            .upgrade_cost(UpgradeTrack::WingRate, levels[3])
+            .is_none()
+        {
+            credits = credits.saturating_add(wing_reserve);
+            wing_reserve = 0;
+        }
 
         loop {
             let next_upgrade = [
@@ -2399,6 +2406,13 @@ fn econ_audit() -> Result<(), String> {
                     total_spent = total_spent.saturating_add(cost);
                     purchases += 1;
                 }
+                if curve
+                    .upgrade_cost(UpgradeTrack::WingRate, levels[3])
+                    .is_none()
+                {
+                    credits = credits.saturating_add(wing_reserve);
+                    wing_reserve = 0;
+                }
             } else {
                 credits = credits.saturating_add(income);
             }
@@ -2458,9 +2472,9 @@ fn econ_audit() -> Result<(), String> {
             UpgradeTrack::WingRate,
         ] {
             if let Some(next_cost) = curve.upgrade_cost(track, levels[track_index(track)]) {
-                if credits >= next_cost {
+                if credits.saturating_add(wing_reserve) >= next_cost {
                     return Err(format!(
-                        "{} strategy ended with stranded credits ({credits}) sufficient for {:?} level {}",
+                        "{} strategy ended with stranded funds (credits={credits}, wing reserve={wing_reserve}) sufficient for {:?} level {}",
                         policy.name(),
                         track,
                         levels[track_index(track)] + 1

@@ -2655,3 +2655,8 @@ body {
     font-weight: 700;
   }
 }
+
+/* The welcome overlay and 操作指南 already cover the onboarding steps. */
+.quick-guide-card {
+  display: none;
+}
