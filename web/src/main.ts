@@ -571,6 +571,13 @@ function frame(time: number, generation: number): void {
     const telemetry = inspectCockpitTelemetry(data)
     score.textContent = `帧 ${game.tick().toString().padStart(6, '0')} · 编队 ${telemetry.ships} 艘 · HASH ${data[1].toString(16).padStart(8, '0')}`
     updateCockpitTelemetry()
+    // The campaign browser soak observes after every fixed simulation step.
+    // Sampling only after draw()/requestAnimationFrame can skip short HUD wave
+    // states when the renderer or browser batches multiple ticks in one frame.
+    if (new URLSearchParams(window.location.search).get('campaign-soak-debug') === '1') {
+      const soakWindow = window as Window & { __campaignSoakOnTick?: () => void }
+      soakWindow.__campaignSoakOnTick?.()
+    }
     if (!replayPlayback && game.draft_card_count() > 0) {
       if (activeRunConfig.aiCommander) {
         game.choose_draft_card(selectAutomaticDraftCard(game))

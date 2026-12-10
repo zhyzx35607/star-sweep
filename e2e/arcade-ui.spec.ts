@@ -97,7 +97,10 @@ test('the arcade cockpit stays simple, readable, and usable at desktop and mobil
   // Capture the rendered viewport after gameplay. A full-page mobile capture
   // scales the live WebGL canvas to the whole vertically stacked cockpit and
   // can stall Chromium's screenshot path without adding useful layout evidence.
-  const screenshot = await page.screenshot({ fullPage: false })
+  const screenshot = await page.screenshot({
+    fullPage: false,
+    scale: initialLayout.isMobile ? 'css' : 'device',
+  })
   const screenshotPath = test.info().outputPath(`arcade-ui-${test.info().project.name}.png`)
   await mkdir(dirname(screenshotPath), { recursive: true })
   await writeFile(screenshotPath, screenshot)

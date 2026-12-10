@@ -23,6 +23,8 @@ pub const DEBUT_HINT_TICKS: u16 = 150;
 pub const CAMPAIGN_WAVE_COUNT: usize = 6;
 const SPECIES_BUDGET_WIDTH: usize = 21;
 const CAMPAIGN_WAVE_DURATIONS: [u64; CAMPAIGN_WAVE_COUNT] = [300, 600, 600, 180, 1_920, 600];
+const CAMPAIGN_ENEMY_HEALTH_PERMILLE: u16 = 1_600;
+const CAMPAIGN_BOSS_HEALTH_PERMILLE: u16 = 2_200;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SpawnKind {
@@ -931,7 +933,13 @@ impl SpawnDirector {
         };
         let adjusted_health = EconomyCurve::default().enemy_health(self.level, authored_health);
         let progression_scale = adjusted_health / authored_health;
-        (f64::from(request.health_scale_permille) * progression_scale)
+        let encounter_scale = match request.kind {
+            SpawnKind::Boss => CAMPAIGN_BOSS_HEALTH_PERMILLE,
+            SpawnKind::Regular | SpawnKind::Elite => CAMPAIGN_ENEMY_HEALTH_PERMILLE,
+            SpawnKind::Tutorial | SpawnKind::Debut => unreachable!(),
+        };
+        (f64::from(request.health_scale_permille) * f64::from(encounter_scale) / 1_000.0
+            * progression_scale)
             .round()
             .clamp(1.0, f64::from(u16::MAX)) as u16
     }
@@ -1925,9 +1933,16 @@ mod tests {
         })
     }
 
-    fn expected_health_scale(level: u16, base_health: f64, base_scale: u16) -> u16 {
+    fn expected_health_scale(
+        level: u16,
+        base_health: f64,
+        base_scale: u16,
+        encounter_scale: u16,
+    ) -> u16 {
         let adjusted_health = EconomyCurve::default().enemy_health(level, base_health);
-        (f64::from(base_scale) * adjusted_health / base_health).round() as u16
+        (f64::from(base_scale) * f64::from(encounter_scale) / 1_000.0 * adjusted_health
+            / base_health)
+            .round() as u16
     }
 
     fn contains_event(events: TickEvents, predicate: impl Fn(DirectorEvent) -> bool) -> bool {
@@ -2036,7 +2051,8 @@ mod tests {
             let request = director
                 .validate_request(SpawnRequest::regular(VirusId::Normal))
                 .unwrap();
-            let expected = expected_health_scale(level, 30.0, 1_000);
+            let expected =
+                expected_health_scale(level, 30.0, 1_000, CAMPAIGN_ENEMY_HEALTH_PERMILLE);
             assert_eq!(request.health_scale_permille, expected, "level {level}");
             regular_scales.push(request.health_scale_permille);
         }
@@ -2047,7 +2063,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             elite.health_scale_permille,
-            expected_health_scale(180, 90.0, 1_500)
+            expected_health_scale(180, 90.0, 1_500, CAMPAIGN_ENEMY_HEALTH_PERMILLE,)
         );
 
         let tutorial = SpawnDirector::new(4)
@@ -2065,7 +2081,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             boss.health_scale_permille,
-            expected_health_scale(180, 4_000.0 + 180.0 * 25.0, 1_000)
+            expected_health_scale(
+                180,
+                4_000.0 + 180.0 * 25.0,
+                1_000,
+                CAMPAIGN_BOSS_HEALTH_PERMILLE,
+            )
         );
     }
 
@@ -2089,7 +2110,12 @@ mod tests {
         let authored_boss_health = 4_000.0 + f64::from(level) * 25.0;
         assert_eq!(
             boss_request.health_scale_permille,
-            expected_health_scale(level, authored_boss_health, 1_000)
+            expected_health_scale(
+                level,
+                authored_boss_health,
+                1_000,
+                CAMPAIGN_BOSS_HEALTH_PERMILLE,
+            )
         );
     }
 

@@ -225,12 +225,18 @@ async function installCampaignWaveRecorder(page: import('@playwright/test').Page
     }
 
     const history = [readBoundary()]
-    const observer = new MutationObserver(() => {
+    const captureBoundary = () => {
       const latest = readBoundary()
       if (latest.wave !== history[history.length - 1]!.wave) history.push(latest)
+    }
+    // main.ts calls this from the fixed-step loop, after HUD telemetry has
+    // been refreshed for that tick. A MutationObserver can run only after a
+    // whole animation frame and miss intermediate wave values when one frame
+    // catches up more than one simulation tick.
+    Object.assign(window, {
+      __campaignWaveTransitions: history,
+      __campaignSoakOnTick: captureBoundary,
     })
-    observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true })
-    Object.assign(window, { __campaignWaveTransitions: history })
   })
 }
 
