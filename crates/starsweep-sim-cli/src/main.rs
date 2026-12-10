@@ -1275,6 +1275,61 @@ struct CampaignOutcome {
     squad_defeated: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CampaignLevelSummary {
+    samples: usize,
+    clears: usize,
+    clear_rate: f64,
+    pilot_alive_wins: usize,
+    pilot_alive_win_rate: f64,
+    pilot_survivors: usize,
+    pilot_survival_rate: f64,
+    clear_time_p50_seconds: Option<f64>,
+}
+
+fn campaign_level_summary<'a>(
+    samples: impl Iterator<Item = &'a (u16, u32, CampaignOutcome)>,
+    level: u16,
+) -> Option<CampaignLevelSummary> {
+    let level_samples = samples
+        .filter(|sample| sample.0 == level)
+        .collect::<Vec<_>>();
+    let sample_count = level_samples.len();
+    if sample_count == 0 {
+        return None;
+    }
+
+    let clears = level_samples
+        .iter()
+        .filter(|sample| sample.2.clear_tick.is_some())
+        .count();
+    let pilot_alive_wins = level_samples
+        .iter()
+        .filter(|sample| {
+            sample.2.clear_tick.is_some() && !sample.2.player_defeated && !sample.2.squad_defeated
+        })
+        .count();
+    let pilot_survivors = level_samples
+        .iter()
+        .filter(|sample| !sample.2.player_defeated)
+        .count();
+    let clear_times = level_samples
+        .iter()
+        .filter_map(|sample| sample.2.clear_tick.map(|tick| tick as f64 / 60.0))
+        .collect::<Vec<_>>();
+
+    Some(CampaignLevelSummary {
+        samples: sample_count,
+        clears,
+        clear_rate: clears as f64 / sample_count as f64,
+        pilot_alive_wins,
+        pilot_alive_win_rate: pilot_alive_wins as f64 / sample_count as f64,
+        pilot_survivors,
+        pilot_survival_rate: pilot_survivors as f64 / sample_count as f64,
+        clear_time_p50_seconds: median(clear_times),
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum BreederBossPackKey {
     Ordinary { level: u16, formation_group: u32 },
@@ -2234,6 +2289,25 @@ fn balance_gate() -> Result<(), String> {
         max_live_breeder_bosses,
         contribution_spread,
     );
+    for level in CAMPAIGN_SAMPLES {
+        let Some(summary) = campaign_level_summary(sample_results.iter(), level) else {
+            continue;
+        };
+        println!(
+            "campaign_level L{level} samples={} clears={}/{} clear_rate={:.1}% pilot_alive_wins={}/{} pilot_alive_win_rate={:.1}% pilot_survivors={}/{} pilot_survival={:.1}% clear_time_p50_seconds={:?}",
+            summary.samples,
+            summary.clears,
+            summary.samples,
+            summary.clear_rate * 100.0,
+            summary.pilot_alive_wins,
+            summary.samples,
+            summary.pilot_alive_win_rate * 100.0,
+            summary.pilot_survivors,
+            summary.samples,
+            summary.pilot_survival_rate * 100.0,
+            summary.clear_time_p50_seconds,
+        );
+    }
     if failures.is_empty() {
         eprintln!(
             "[balance-gate] all checks passed in {:.1}s",
@@ -3323,12 +3397,13 @@ fn validate_perf_population(result: starsweep_core::TickResult) -> Result<(), St
 mod tests {
     use super::{
         boss_encounter_loadout, boss_evolution_preserves_or_improves_outcome,
-        breeder_boss_pack_limit, breeder_boss_pack_violations, count_live_breeder_bosses,
-        first_rate_regression, is_campaign_finale_level, level_is_cleared, marginal_team_objective,
-        matrix_boss_for_level, matrix_encounter_level, median, record_breeder_boss_spawn,
-        update_live_breeder_boss_high_water, weapon_contribution_spread, BossEncounterMeasurement,
-        BossId, BreederBossPackKey, ContributionSpread, RateRegression, VirusRole,
-        WeaponContribution, CAMPAIGN_SAMPLES, CAMPAIGN_SQUAD_SHIPS, CAMPAIGN_WALL_LEVELS,
+        breeder_boss_pack_limit, breeder_boss_pack_violations, campaign_level_summary,
+        count_live_breeder_bosses, first_rate_regression, is_campaign_finale_level,
+        level_is_cleared, marginal_team_objective, matrix_boss_for_level, matrix_encounter_level,
+        median, record_breeder_boss_spawn, update_live_breeder_boss_high_water,
+        weapon_contribution_spread, BossEncounterMeasurement, BossId, BreederBossPackKey,
+        CampaignOutcome, ContributionSpread, RateRegression, VirusRole, WeaponContribution,
+        CAMPAIGN_SAMPLES, CAMPAIGN_SQUAD_SHIPS, CAMPAIGN_WALL_LEVELS,
         MAX_WEAPON_CONTRIBUTION_RATIO, WEAPON_BOSS_MEASUREMENT_TICKS,
     };
     use starsweep_content::{virus_spec, WeaponId, BOSS_SPECS};
@@ -3389,6 +3464,51 @@ mod tests {
         assert_eq!(median(Vec::new()), None);
         assert_eq!(median(vec![9.0, 1.0, 5.0]), Some(5.0));
         assert_eq!(median(vec![4.0, 1.0, 3.0, 2.0]), Some(2.5));
+    }
+
+    fn campaign_outcome(
+        clear_tick: Option<usize>,
+        player_defeated: bool,
+        squad_defeated: bool,
+    ) -> CampaignOutcome {
+        CampaignOutcome {
+            state_hash: 0,
+            ship_health: 1.0,
+            simulated_ticks: clear_tick.unwrap_or_default(),
+            director_state: None,
+            clear_tick,
+            eliminations: 0,
+            shots_fired: 0,
+            remaining_viruses: 0,
+            max_effective_boss_count: 0,
+            breeder_boss_packs: BTreeMap::new(),
+            unassigned_finale_breeder_spawns: 0,
+            max_live_breeder_bosses: 0,
+            boss_encountered: false,
+            player_defeated,
+            squad_defeated,
+        }
+    }
+
+    #[test]
+    fn campaign_level_summary_reports_clear_win_survival_and_time_rates() {
+        let samples = vec![
+            (7, 1, campaign_outcome(Some(60), false, false)),
+            (7, 2, campaign_outcome(Some(180), true, false)),
+            (7, 3, campaign_outcome(None, false, false)),
+            (8, 1, campaign_outcome(Some(600), false, false)),
+        ];
+
+        let summary = campaign_level_summary(samples.iter(), 7).unwrap();
+        assert_eq!(summary.samples, 3);
+        assert_eq!(summary.clears, 2);
+        assert!((summary.clear_rate - 2.0 / 3.0).abs() < f64::EPSILON);
+        assert_eq!(summary.pilot_alive_wins, 1);
+        assert!((summary.pilot_alive_win_rate - 1.0 / 3.0).abs() < f64::EPSILON);
+        assert_eq!(summary.pilot_survivors, 2);
+        assert!((summary.pilot_survival_rate - 2.0 / 3.0).abs() < f64::EPSILON);
+        assert_eq!(summary.clear_time_p50_seconds, Some(2.0));
+        assert_eq!(campaign_level_summary(samples.iter(), 9), None);
     }
 
     #[test]

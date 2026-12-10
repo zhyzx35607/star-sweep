@@ -6,6 +6,9 @@ test('the arcade cockpit stays simple, readable, and usable at desktop and mobil
   test.setTimeout(90_000)
   await page.goto('/')
 
+  const landingCopy = await page.locator('body').innerText()
+  expect(landingCopy).not.toMatch(/Hold the line against the void|01\s*\/\s*CORE/i)
+
   await expect(page.locator('#tab-sortie')).toBeChecked()
   await expect(page.locator('#start')).toBeVisible()
   await expect(page.locator('#tab-hangar')).toBeVisible()
@@ -70,6 +73,10 @@ test('the arcade cockpit stays simple, readable, and usable at desktop and mobil
   await expect(page.locator('#hudCredits')).not.toBeEmpty()
   await expect(page.locator('#hudWeapons')).not.toBeEmpty()
   await expect(page.locator('#hudOverdriveValue')).toContainText('%')
+  const combatInfoFontSizes = await page.locator('.telemetry-row, .overdrive-hud')
+    .evaluateAll(elements => elements.map(element => Number.parseFloat(getComputedStyle(element).fontSize)))
+  expect(combatInfoFontSizes.length).toBeGreaterThan(0)
+  expect(Math.min(...combatInfoFontSizes), 'combat telemetry must stay readable at 12px or larger').toBeGreaterThanOrEqual(12)
 
   const overlay = await page.evaluate(() => {
     const element = document.querySelector<HTMLCanvasElement>('.arena-hud-overlay')

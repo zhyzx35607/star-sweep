@@ -46,6 +46,8 @@ type CampaignWaveTransition = {
   deferredQueue: number
   inFlight: number
   remainingPlannedEnemies: number
+  modeCode: number
+  replayActive: boolean
   runMode: string
   engineStatus: string
 }
@@ -139,6 +141,9 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
   const opening = await readCampaignSnapshot(page)
   expect(opening.runMode).toBe('campaign')
   expect(opening.wave).toBe(1)
+  expect(opening.wasm, 'the Rust campaign diagnostic snapshot must be available').not.toBeNull()
+  expect(opening.wasm?.modeCode, 'the engine must start a campaign run').toBe(0)
+  expect(opening.wasm?.replayActive, 'campaign start must not enter replay playback').toBe(false)
   const completedSnapshot = await waitForCampaignCompletion(page, 90_000)
   const waveTransitions = await readCampaignWaveTransitions(page)
   expect(
@@ -150,6 +155,8 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
   for (const boundary of waveTransitions.slice(1)) {
     expect(boundary.tick, `tick at wave ${boundary.wave}`).toBeGreaterThan(previousBoundary.tick)
     expect(boundary.score, `score must advance while clearing wave ${boundary.wave - 1}`).toBeGreaterThan(previousBoundary.score)
+    expect(boundary.modeCode, `wave ${boundary.wave} must remain in campaign mode`).toBe(0)
+    expect(boundary.replayActive, `wave ${boundary.wave} must not be replay playback`).toBe(false)
     // Waves 2–5 are intermediate entries and must expose active or scheduled
     // work. Wave 6 is the campaign terminal counter and can be observed after
     // its last enemy has already been cleared, so completion is its proof.
@@ -165,6 +172,8 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
 
   expect(completedSnapshot.wave).toBe(6)
   expect(completedSnapshot.engineStatus).toContain('战役通关')
+  expect(completedSnapshot.wasm?.modeCode).toBe(0)
+  expect(completedSnapshot.wasm?.replayActive).toBe(false)
   expect(completedSnapshot.tick).toBeGreaterThan(previousBoundary.tick)
   expect(completedSnapshot.score).toBeGreaterThanOrEqual(previousBoundary.score)
 
@@ -196,6 +205,8 @@ async function installCampaignWaveRecorder(page: import('@playwright/test').Page
       deferredQueue: number
       inFlight: number
       remainingPlannedEnemies: number
+      modeCode: number
+      replayActive: boolean
       runMode: string
       engineStatus: string
     }
@@ -219,6 +230,8 @@ async function installCampaignWaveRecorder(page: import('@playwright/test').Page
         deferredQueue: wasm?.[5] ?? 0,
         inFlight: wasm?.[6] ?? 0,
         remainingPlannedEnemies: wasm?.[9] ?? 0,
+      modeCode: wasm?.[1] ?? -1,
+      replayActive: (wasm?.[11] ?? 0) !== 0,
         runMode: document.querySelector<HTMLSelectElement>('#runMode')?.value ?? 'unknown',
         engineStatus: (document.querySelector('#status')?.textContent ?? '').trim(),
       }
