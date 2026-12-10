@@ -579,6 +579,10 @@ impl<'a> ProjectileContactCollector<'a> {
         self.count += 1;
     }
 
+    fn contains(&self, target: ProjectileTarget, part_slot: usize) -> bool {
+        self.candidate_stamps[target.stamp_index(part_slot)] == self.current_stamp
+    }
+
     fn count(&self) -> usize {
         self.count
     }
@@ -6822,6 +6826,12 @@ impl SimWorld {
                     && query_bounds.min.y <= virus_bounds_max.y;
                 if overlaps_virus_bounds {
                     projectile_virus_grid.query_aabb(query_bounds, |id| {
+                        // Trace legs are visited in time order, so a body
+                        // already recorded on an earlier leg cannot produce
+                        // an earlier contact. Skip its repeated narrow phase.
+                        if collector.contains(ProjectileTarget::Body(id), 0) {
+                            return;
+                        }
                         if shot.recent.blocked(id, tick, HIT_COOLDOWN_TICKS) {
                             return;
                         }
@@ -6880,6 +6890,14 @@ impl SimWorld {
                             .expect("active owner has a runtime")
                             .script()
                             .parts[part_index];
+                        let target = ProjectileTarget::BossPart {
+                            boss: owner,
+                            part: part.id,
+                        };
+                        let part_slot = part_index + 1;
+                        if collector.contains(target, part_slot) {
+                            continue;
+                        }
                         if bosses
                             .runtime(owner_slot)
                             .and_then(|runtime| runtime.part_health(part.id))
@@ -6907,14 +6925,7 @@ impl SimWorld {
                             continue;
                         };
                         let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
-                        collector.record(
-                            ProjectileTarget::BossPart {
-                                boss: owner,
-                                part: part.id,
-                            },
-                            part_index + 1,
-                            global_time,
-                        );
+                        collector.record(target, part_slot, global_time);
                     }
                 }
             }

@@ -7,6 +7,9 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
   test.setTimeout(180_000)
 
   await page.addInitScript(() => {
+    // Keep software WebGL practical in headless Chromium while preserving the
+    // full-size CSS arena that the screenshot samples.
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 0.125 })
     localStorage.setItem('starsweep.controls-tutorial.v1', 'complete')
     localStorage.setItem('starsweep.v3.slot.1', JSON.stringify({
       schema: 3,
@@ -14,7 +17,7 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
       level: 1,
       credits: 0,
       creditsExact: '0',
-      progression: { mainPower: 120, mainRate: 120, wingPower: 120, wingRate: 36 },
+      progression: { mainPower: 1, mainRate: 8, wingPower: 1, wingRate: 1 },
       techMask: 0,
       prestige: 0,
       starCoreShards: '0',
@@ -24,7 +27,7 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
       legacy: {},
     }))
     localStorage.setItem('starsweep.hangar.v1', JSON.stringify({
-      mode: 'campaign',
+      mode: 'endless',
       level: 1,
       seed: 741_923,
       squadSize: 1,
@@ -40,7 +43,7 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
       return window.setTimeout(() => {
         virtualTime = Math.max(virtualTime, performance.now()) + 100
         callback(virtualTime)
-      }, 16)
+      }, 0)
     }
     window.cancelAnimationFrame = handle => {
       window.clearTimeout(handle)
@@ -67,6 +70,7 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
   })
 
   await page.goto('/')
+  await page.locator('#graphicsQuality').selectOption('low')
   await page.getByRole('button', { name: /开始出击|开始玩/ }).click()
   await chooseFutureDrafts(page)
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
