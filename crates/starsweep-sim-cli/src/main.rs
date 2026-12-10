@@ -17,7 +17,9 @@ use starsweep_core::{
 use starsweep_economy::{EconomyCurve, UpgradeTrack, CAMPAIGN_LEVELS};
 
 const CAMPAIGN_SAMPLE_TICKS: usize = 9_000;
-const CAMPAIGN_SQUAD_SHIPS: usize = 5;
+// The balance sample models a fresh account's default 2-ship capacity. Larger
+// squads are exercised separately by the AI and weapon-contribution benches.
+const CAMPAIGN_SQUAD_SHIPS: usize = 2;
 const MAX_WEAPON_CONTRIBUTION_RATIO: f64 = 1.35;
 const WEAPON_CONTRIBUTION_TEAM_SHIPS: usize = 6;
 // A 60-second live-fire window still observes multiple full cycles of the
@@ -1422,8 +1424,8 @@ fn simulate_campaign(level: u16, seed: u32, ticks: usize) -> Result<CampaignOutc
         // player has unlocked. Cycling from W1 forever left the campaign
         // balance simulation testing only the launch-era kit at L250–L300,
         // even though late weapons are available and intended to solve those
-        // boss health curves. Keep five distinct primary roles by advancing
-        // the squad window as new weapons unlock.
+        // boss health curves. Keep distinct primary roles by advancing the
+        // squad window as new weapons unlock.
         let loadout_start = available_weapons.len().saturating_sub(CAMPAIGN_SQUAD_SHIPS);
         let primary_index = (loadout_start + slot) % available_weapons.len();
         let primary = available_weapons[primary_index];
@@ -3326,12 +3328,20 @@ mod tests {
         matrix_boss_for_level, matrix_encounter_level, median, record_breeder_boss_spawn,
         update_live_breeder_boss_high_water, weapon_contribution_spread, BossEncounterMeasurement,
         BossId, BreederBossPackKey, ContributionSpread, RateRegression, VirusRole,
-        WeaponContribution, CAMPAIGN_SAMPLES, CAMPAIGN_WALL_LEVELS, MAX_WEAPON_CONTRIBUTION_RATIO,
-        WEAPON_BOSS_MEASUREMENT_TICKS,
+        WeaponContribution, CAMPAIGN_SAMPLES, CAMPAIGN_SQUAD_SHIPS, CAMPAIGN_WALL_LEVELS,
+        MAX_WEAPON_CONTRIBUTION_RATIO, WEAPON_BOSS_MEASUREMENT_TICKS,
     };
     use starsweep_content::{virus_spec, WeaponId, BOSS_SPECS};
     use starsweep_core::{FrameInput, RunMode, ShipSpec, SimWorld, Vec2, VirusSpec};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn campaign_balance_uses_default_meta_squad_capacity() {
+        assert_eq!(
+            CAMPAIGN_SQUAD_SHIPS,
+            usize::from(starsweep_economy::MetaProgression::default().squad_limit())
+        );
+    }
 
     fn contributions(damages: [f64; WeaponId::ALL.len()]) -> Vec<WeaponContribution> {
         WeaponId::ALL
