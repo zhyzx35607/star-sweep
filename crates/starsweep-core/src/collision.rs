@@ -18,6 +18,7 @@ const EMPTY: u32 = u32::MAX;
 pub(crate) struct ProjectileVirusGrid {
     cell_head: Box<[u32; PROJECTILE_GRID_CELLS]>,
     row_occupied: Box<[u32; PROJECTILE_GRID_ROWS]>,
+    occupied_rows: u64,
     next_node: Box<[u32; PROJECTILE_GRID_NODES]>,
     node_entity: Box<[u32; PROJECTILE_GRID_NODES]>,
     overflow_entities: Box<[u32; MAX_VIRUSES]>,
@@ -32,6 +33,7 @@ impl ProjectileVirusGrid {
         Self {
             cell_head: Box::new([EMPTY; PROJECTILE_GRID_CELLS]),
             row_occupied: Box::new([0; PROJECTILE_GRID_ROWS]),
+            occupied_rows: 0,
             next_node: Box::new([EMPTY; PROJECTILE_GRID_NODES]),
             node_entity: Box::new([0; PROJECTILE_GRID_NODES]),
             overflow_entities: Box::new([0; MAX_VIRUSES]),
@@ -48,6 +50,7 @@ impl ProjectileVirusGrid {
     {
         self.cell_head.fill(EMPTY);
         self.row_occupied.fill(0);
+        self.occupied_rows = 0;
         self.overflow_len = 0;
         self.node_len = 0;
         self.max_indexed_radius = 0.0;
@@ -75,7 +78,12 @@ impl ProjectileVirusGrid {
         let max_row = cell(search_bounds.max.y, PROJECTILE_GRID_ROWS);
         let col_count = max_col - min_col + 1;
         let col_mask = ((1_u32 << col_count) - 1) << min_col;
-        for row in min_row..=max_row {
+        let row_count = max_row - min_row + 1;
+        let row_mask = ((1_u64 << row_count) - 1) << min_row;
+        let mut occupied_rows = self.occupied_rows & row_mask;
+        while occupied_rows != 0 {
+            let row = occupied_rows.trailing_zeros() as usize;
+            occupied_rows &= occupied_rows - 1;
             let mut occupied = self.row_occupied[row] & col_mask;
             let row_start = row * PROJECTILE_GRID_COLS;
             while occupied != 0 {
@@ -131,6 +139,7 @@ impl ProjectileVirusGrid {
         self.next_node[node] = self.cell_head[cell_index];
         self.node_entity[node] = pack_entity(entity);
         self.row_occupied[cell_row] |= 1_u32 << cell_col;
+        self.occupied_rows |= 1_u64 << cell_row;
         self.cell_head[cell_index] = node as u32;
         self.node_len += 1;
         self.max_indexed_radius = self.max_indexed_radius.max(indexed_radius);
@@ -377,6 +386,27 @@ mod tests {
                 entity_id(50)
             ]
         );
+    }
+
+    #[test]
+    fn occupied_row_mask_is_rebuilt_without_stale_rows() {
+        let mut grid = ProjectileVirusGrid::new();
+        grid.rebuild([(
+            entity_id(1),
+            Aabb::new(Vec2::new(17.0, 801.0), Vec2::new(23.0, 807.0)),
+        )]);
+        grid.rebuild([(
+            entity_id(2),
+            Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(23.0, 23.0)),
+        )]);
+
+        let mut visited = Vec::new();
+        grid.query_aabb(
+            Aabb::new(Vec2::new(0.0, 768.0), Vec2::new(32.0, 816.0)),
+            |entity| visited.push(entity),
+        );
+
+        assert!(visited.is_empty());
     }
 
     #[test]

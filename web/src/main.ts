@@ -174,6 +174,7 @@ const hudPlannedRemaining = document.querySelector<HTMLElement>('#hudPlannedRema
 const hudCredits = document.querySelector<HTMLElement>('#hudCredits')!
 const hudWeapons = document.querySelector<HTMLElement>('#hudWeapons')!
 const hudShips = document.querySelector<HTMLElement>('#hudShips')!
+const hudShipsStat = document.querySelector<HTMLElement>('[data-stat="ships"]')!
 const hudCombo = document.querySelector<HTMLElement>('#hudCombo')!
 const hudScore = document.querySelector<HTMLElement>('#hudScore')!
 const hudOverdrive = document.querySelector<HTMLElement>('#hudOverdrive')!
@@ -485,6 +486,7 @@ function updateCockpitTelemetry(): void {
   hudRemaining.textContent = String(telemetry.remaining)
   hudPlannedRemaining.textContent = String(telemetry.plannedRemaining)
   hudShips.textContent = String(telemetry.ships)
+  hudShipsStat.hidden = telemetry.ships <= 1
   const credits = game?.credits() ?? progressionSave.creditsExact
   try {
     hudCredits.textContent = BigInt(credits).toLocaleString('zh-CN')
@@ -2172,7 +2174,6 @@ function prepareInitialGame(): void {
   const welcomeOverlay = document.querySelector<HTMLElement>('#stageWelcomeOverlay')
   const heroPlayNow = document.querySelector<HTMLButtonElement>('#heroPlayNow')
   const heroGuideBtn = document.querySelector<HTMLButtonElement>('#heroGuideBtn')
-  const welcomeModePills = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-welcome-squad]'))
   const coachBox = document.querySelector<HTMLElement>('#beginnerCoach')
   const coachStep = document.querySelector<HTMLElement>('#beginnerCoachStep')
   const coachText = document.querySelector<HTMLElement>('#beginnerCoachText')
@@ -2187,25 +2188,6 @@ function prepareInitialGame(): void {
   } catch {
     coachDismissed = false
   }
-
-  const syncWelcomeSquadButtons = (): void => {
-    const val = squadSizeSelect.value
-    for (const pill of welcomeModePills) {
-      pill.setAttribute('aria-pressed', String(pill.dataset.welcomeSquad === val))
-    }
-  }
-
-  for (const pill of welcomeModePills) {
-    pill.addEventListener('click', () => {
-      const target = pill.dataset.welcomeSquad
-      if (!target) return
-      squadSizeSelect.value = target
-      squadSizeSelect.dispatchEvent(new Event('change', { bubbles: true }))
-      syncWelcomeSquadButtons()
-    })
-  }
-  squadSizeSelect.addEventListener('change', syncWelcomeSquadButtons)
-  syncWelcomeSquadButtons()
 
   heroPlayNow?.addEventListener('click', () => {
     if (welcomeOverlay) welcomeOverlay.hidden = true

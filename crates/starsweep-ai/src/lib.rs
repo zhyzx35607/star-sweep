@@ -546,6 +546,14 @@ fn threat_grid_ship_radius_bound(ships: &[ShipObservation]) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
+#[derive(Clone, Copy)]
+struct ThreatGridRect {
+    first_column: usize,
+    last_column: usize,
+    first_row: usize,
+    last_row: usize,
+}
+
 struct ThreatGrid {
     // Index the union of each threat's four projected bounds once. Enemy
     // projectiles usually move less than one cell across the prediction
@@ -560,6 +568,10 @@ struct ThreatGrid {
     /// threats are visited by several movement candidates, so computing their
     /// linear extrapolation in each candidate callback multiplies work by 24.
     projections: Vec<ThreatProjection>,
+    /// Cell bounds are shared by the counting and bucket-fill passes. Caching
+    /// them avoids repeating the projection and floor/clamp work for every
+    /// indexed threat on each frame.
+    indexed_rects: Vec<Option<ThreatGridRect>>,
     ship_radius_bound: f32,
     enabled: bool,
 }
@@ -584,6 +596,8 @@ impl ThreatGrid {
         };
         self.projections
             .resize(threats.len(), ThreatProjection::default());
+        self.indexed_rects.resize(threats.len(), None);
+        self.indexed_rects.fill(None);
         for (index, threat) in threats.iter().enumerate() {
             let nonnegative_radius = threat.radius.max(0.0);
             let safe_radius = nonnegative_radius + self.ship_radius_bound;
@@ -649,6 +663,12 @@ impl ThreatGrid {
                 self.global.push(index);
                 continue;
             }
+            self.indexed_rects[index] = Some(ThreatGridRect {
+                first_column,
+                last_column: last_column as usize,
+                first_row,
+                last_row: last_row as usize,
+            });
             for row in first_row..=last_row as usize {
                 for column in first_column..=last_column as usize {
                     let cell = row * THREAT_GRID_COLUMNS + column;
@@ -669,44 +689,12 @@ impl ThreatGrid {
         // The old head-linked lists were traversed in descending threat index
         // order. Fill each contiguous bucket in that same order so floating
         // point score accumulation and tie-breaking remain unchanged.
-        for (index, threat) in threats.iter().enumerate().rev() {
-            if threat.urgency <= 0.0 || !threat_has_finite_geometry(*threat) {
+        for (index, rect) in self.indexed_rects.iter().enumerate().rev() {
+            let Some(rect) = rect else {
                 continue;
-            }
-            let influence_radius = self.projections[index].soft_radius;
-            if !influence_radius.is_finite() {
-                continue;
-            }
-            let projected_positions = &self.projections[index].positions;
-            let first_position = projected_positions[0];
-            let last_position = projected_positions[MOVEMENT_HORIZONS.len() - 1];
-            if !grid_position_is_indexable(first_position)
-                || !grid_position_is_indexable(last_position)
-            {
-                continue;
-            }
-            let min_x = first_position.x.min(last_position.x);
-            let min_y = first_position.y.min(last_position.y);
-            let max_x = first_position.x.max(last_position.x);
-            let max_y = first_position.y.max(last_position.y);
-            let min_column = ((min_x - influence_radius) / THREAT_CELL_SIZE).floor() as isize;
-            let max_column = ((max_x + influence_radius) / THREAT_CELL_SIZE).floor() as isize;
-            let min_row = ((min_y - influence_radius) / THREAT_CELL_SIZE).floor() as isize;
-            let max_row = ((max_y + influence_radius) / THREAT_CELL_SIZE).floor() as isize;
-            let first_column = min_column.max(0) as usize;
-            let last_column = max_column.min(THREAT_GRID_COLUMNS as isize - 1);
-            let first_row = min_row.max(0) as usize;
-            let last_row = max_row.min(THREAT_GRID_ROWS as isize - 1);
-            if first_column > last_column as usize || first_row > last_row as usize {
-                continue;
-            }
-            let cell_count =
-                (last_column as usize - first_column + 1) * (last_row as usize - first_row + 1);
-            if cell_count > 36 {
-                continue;
-            }
-            for row in first_row..=last_row as usize {
-                for column in first_column..=last_column as usize {
+            };
+            for row in rect.first_row..=rect.last_row {
+                for column in rect.first_column..=rect.last_column {
                     let cell = row * THREAT_GRID_COLUMNS + column;
                     let cursor = cell_cursors[cell] as usize;
                     self.nodes[cursor] = index as u16;
@@ -793,6 +781,7 @@ impl Default for ThreatGrid {
             nodes: Vec::new(),
             global: Vec::new(),
             projections: Vec::new(),
+            indexed_rects: Vec::new(),
             ship_radius_bound: 18.0,
             enabled: true,
         }

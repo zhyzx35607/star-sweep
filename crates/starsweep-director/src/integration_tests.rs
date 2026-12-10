@@ -164,7 +164,11 @@ fn runtime_regular_spawn_reports_consume_the_authored_l1_species_budget_exactly(
         assert!(snapshot.current_budget_wave >= last_budget_wave);
         observed_budget_waves[wave] = true;
         last_budget_wave = snapshot.current_budget_wave;
-        if director.remaining_planned_enemies() == 0 {
+        if snapshot.remaining_planned_enemies == 0
+            && snapshot.spawn_queue_len == 0
+            && snapshot.deferred_queue_len == 0
+            && snapshot.in_flight_len == 0
+        {
             break;
         }
     }

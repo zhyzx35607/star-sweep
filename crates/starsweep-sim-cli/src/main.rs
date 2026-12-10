@@ -3231,7 +3231,7 @@ fn perf_bench() -> Result<(), String> {
         println!("simulation phases mean/tick: {summary}");
         let projectile = SimWorld::bench_projectile_profile();
         println!(
-            "projectile contact profile mean/tick: snapshot_collect={:.4}us sort={:.4}us candidates={:.2} collectors={:.2} hit_limited_contact={:.4}us calls={:.2}",
+            "projectile contact profile mean/tick: snapshot_collect={:.4}us heapify={:.4}us candidates={:.2} collectors={:.2} hit_limited_contact={:.4}us calls={:.2}",
             projectile[0] as f64 / MEASURED_TICKS as f64 / 1_000.0,
             projectile[1] as f64 / MEASURED_TICKS as f64 / 1_000.0,
             projectile[2] as f64 / MEASURED_TICKS as f64,

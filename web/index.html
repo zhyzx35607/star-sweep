@@ -120,13 +120,12 @@
               <div class="telemetry-row" aria-label="关卡、生命、资源和装备信息">
                 <span data-stat="level">关卡 <b id="hudLevel">01</b></span>
                 <span data-stat="wave">波次 <b id="hudWave">01</b></span>
-                <span data-stat="remaining">剩余敌人 <b id="hudRemaining">0</b></span>
-                <span data-stat="planned">待出场 <b id="hudPlannedRemaining">0</b></span>
+                <span data-stat="remaining" aria-label="场上敌人和待出场敌人">场上 / 待出场 <b id="hudRemaining">0</b> / <b id="hudPlannedRemaining">0</b></span>
                 <span data-stat="hp">血量 <b id="hudHp">100%</b></span>
                 <span data-stat="shield">护盾 <b id="hudShield">0%</b></span>
                 <span data-stat="credits">金币 <b id="hudCredits">0</b></span>
                 <span data-stat="weapons">主 / 副武器 <b id="hudWeapons">—</b></span>
-                <span data-stat="ships">战机 <b id="hudShips">1</b></span>
+                <span data-stat="ships" hidden>战机 <b id="hudShips">1</b></span>
                 <span data-stat="combo">连击 <b id="hudCombo">0</b></span>
                 <span data-stat="score">分数 <b id="hudScore">0</b></span>
               </div>
@@ -142,13 +141,6 @@
                 <div class="welcome-cta-row">
                   <button id="heroPlayNow" type="button" class="welcome-play-btn">▶ 立即开玩</button>
                 </div>
-                <details class="welcome-advanced">
-                  <summary>进阶编队</summary>
-                  <div class="welcome-mode-switch" role="group" aria-label="选择上手编队">
-                    <button id="welcomeSoloBtn" type="button" class="welcome-mode-pill" data-welcome-squad="1" aria-pressed="true">单舰</button>
-                    <button id="welcomeSquadBtn" type="button" class="welcome-mode-pill" data-welcome-squad="4" aria-pressed="false">4 艘编队</button>
-                  </div>
-                </details>
               </div>
             </div>
             <div id="beginnerCoach" class="beginner-coach" hidden role="status" aria-live="polite">

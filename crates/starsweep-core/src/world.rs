@@ -584,6 +584,70 @@ impl<'a> ProjectileContactCollector<'a> {
     }
 }
 
+fn projectile_contact_precedes(
+    left: ProjectileContactCandidate,
+    right: ProjectileContactCandidate,
+) -> bool {
+    left.time
+        .total_cmp(&right.time)
+        .then_with(|| left.order.cmp(&right.order))
+        .is_lt()
+}
+
+fn sift_projectile_contact_heap_down(
+    heap: &mut [Option<ProjectileContactCandidate>],
+    heap_len: usize,
+    mut root: usize,
+) {
+    loop {
+        let left = root * 2 + 1;
+        if left >= heap_len {
+            break;
+        }
+        let right = left + 1;
+        let child = if right < heap_len
+            && projectile_contact_precedes(
+                heap[right].expect("candidate heap prefix is populated"),
+                heap[left].expect("candidate heap prefix is populated"),
+            )
+        {
+            right
+        } else {
+            left
+        };
+        if !projectile_contact_precedes(
+            heap[child].expect("candidate heap prefix is populated"),
+            heap[root].expect("candidate heap prefix is populated"),
+        ) {
+            break;
+        }
+        heap.swap(root, child);
+        root = child;
+    }
+}
+
+fn heapify_projectile_contacts(heap: &mut [Option<ProjectileContactCandidate>], heap_len: usize) {
+    for root in (0..heap_len / 2).rev() {
+        sift_projectile_contact_heap_down(heap, heap_len, root);
+    }
+}
+
+fn pop_projectile_contact(
+    heap: &mut [Option<ProjectileContactCandidate>],
+    heap_len: &mut usize,
+) -> Option<ProjectileContactCandidate> {
+    if *heap_len == 0 {
+        return None;
+    }
+    let minimum = heap[0].take();
+    *heap_len -= 1;
+    if *heap_len > 0 {
+        heap[0] = heap[*heap_len].take();
+        sift_projectile_contact_heap_down(heap, *heap_len, 0);
+    }
+    minimum
+}
+
 #[derive(Clone, Copy)]
 struct ActiveWeaponEffect {
     event: WeaponEvent,
@@ -6351,7 +6415,7 @@ impl SimWorld {
         #[cfg(feature = "bench-profile")]
         let mut contact_collection_ns = 0_u64;
         #[cfg(feature = "bench-profile")]
-        let mut contact_sort_ns = 0_u64;
+        let mut contact_heap_ns = 0_u64;
         #[cfg(feature = "bench-profile")]
         let mut contact_candidates = 0_u64;
         #[cfg(feature = "bench-profile")]
@@ -6393,7 +6457,7 @@ impl SimWorld {
             }
 
             let mut candidate_count = 0;
-            let mut candidate_cursor = 0;
+            let mut candidate_heap_len = 0;
             if use_contact_snapshot {
                 #[cfg(feature = "bench-profile")]
                 let collect_start = std::time::Instant::now();
@@ -6408,21 +6472,17 @@ impl SimWorld {
                     contact_candidates += candidate_count as u64;
                     contact_collectors += 1;
                 }
+                candidate_heap_len = candidate_count;
                 if candidate_count > 1 {
                     #[cfg(feature = "bench-profile")]
-                    let sort_start = std::time::Instant::now();
-                    self.projectile_contact_candidates[..candidate_count].sort_unstable_by(
-                        |left, right| {
-                            let left = left.expect("candidate prefix is populated");
-                            let right = right.expect("candidate prefix is populated");
-                            left.time
-                                .total_cmp(&right.time)
-                                .then_with(|| left.order.cmp(&right.order))
-                        },
+                    let heap_start = std::time::Instant::now();
+                    heapify_projectile_contacts(
+                        &mut self.projectile_contact_candidates[..candidate_count],
+                        candidate_count,
                     );
                     #[cfg(feature = "bench-profile")]
                     {
-                        contact_sort_ns += sort_start.elapsed().as_nanos() as u64;
+                        contact_heap_ns += heap_start.elapsed().as_nanos() as u64;
                     }
                 }
             }
@@ -6437,10 +6497,10 @@ impl SimWorld {
                 let shot = self.projectiles.shots[bullet_index];
                 let virus_contact = if use_contact_snapshot {
                     let mut contact = None;
-                    while candidate_cursor < candidate_count {
-                        let candidate = self.projectile_contact_candidates[candidate_cursor]
-                            .expect("candidate prefix is populated");
-                        candidate_cursor += 1;
+                    while let Some(candidate) = pop_projectile_contact(
+                        &mut self.projectile_contact_candidates[..candidate_count],
+                        &mut candidate_heap_len,
+                    ) {
                         let target_id = candidate.target.entity_id();
                         if !self.viruses.slots.contains(target_id)
                             || shot
@@ -6604,7 +6664,7 @@ impl SimWorld {
         {
             for (metric, value) in BENCH_PROJECTILE_PROFILE.iter().zip([
                 contact_collection_ns,
-                contact_sort_ns,
+                contact_heap_ns,
                 contact_candidates,
                 contact_collectors,
                 hit_limited_contact_ns,
@@ -7701,9 +7761,10 @@ mod tests {
     use starsweep_content::{BossId, VirusId, BOSS_SPECS};
 
     use super::{
-        combine_move_speed_permille, crit_chance_with_combat_bonuses, profile_for, species_index,
-        AbilityPhaseState, FxKind, ProjectileTarget, SimWorld, SporeCloud, SporeCloudView,
-        SweptCircleAabb, TickResult, TimeFieldTargetDamage,
+        combine_move_speed_permille, crit_chance_with_combat_bonuses,
+        heapify_projectile_contacts, pop_projectile_contact, profile_for, species_index,
+        AbilityPhaseState, FxKind, ProjectileContactCandidate, ProjectileTarget, SimWorld,
+        SporeCloud, SporeCloudView, SweptCircleAabb, TickResult, TimeFieldTargetDamage,
     };
     use crate::{
         CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, EntityId, FrameInput, MoveIntent,
@@ -7737,6 +7798,48 @@ mod tests {
         assert_eq!(combine_move_speed_permille(1_200, 1_500), 1_800);
         assert_eq!(combine_move_speed_permille(600, 1_000), 600);
         assert_eq!(combine_move_speed_permille(u16::MAX, u16::MAX), u16::MAX);
+    }
+
+    #[test]
+    fn projectile_contact_heap_pops_contacts_in_time_then_collection_order() {
+        let target = |index| {
+            ProjectileTarget::Body(EntityId {
+                index,
+                generation: 0,
+            })
+        };
+        let mut heap = [
+            Some(ProjectileContactCandidate {
+                time: 0.8,
+                order: 0,
+                target: target(0),
+            }),
+            Some(ProjectileContactCandidate {
+                time: 0.2,
+                order: 2,
+                target: target(1),
+            }),
+            Some(ProjectileContactCandidate {
+                time: 0.2,
+                order: 1,
+                target: target(2),
+            }),
+            Some(ProjectileContactCandidate {
+                time: 0.1,
+                order: 3,
+                target: target(3),
+            }),
+        ];
+        let mut heap_len = heap.len();
+        heapify_projectile_contacts(&mut heap, heap_len);
+
+        let mut ordered = Vec::new();
+        while let Some(candidate) = pop_projectile_contact(&mut heap, &mut heap_len) {
+            ordered.push((candidate.time, candidate.order));
+        }
+
+        assert_eq!(ordered, [(0.1, 3), (0.2, 1), (0.2, 2), (0.8, 0)]);
+        assert_eq!(heap_len, 0);
     }
 
     #[test]
@@ -7827,11 +7930,20 @@ mod tests {
                 .zip(live_regular.iter())
                 .all(|(requested, live)| requested <= live));
 
-            while let Some(id) = world.viruses.slots.id_at(0) {
+            while let Some(&slot) = world.viruses.slots.indices().first() {
+                let id = world
+                    .viruses
+                    .slots
+                    .id_at(usize::from(slot))
+                    .expect("live slot has an entity handle");
                 assert!(world.remove_virus(id));
             }
 
-            if state.remaining_planned_enemies == 0 {
+            if state.remaining_planned_enemies == 0
+                && state.spawn_queue_len == 0
+                && state.deferred_queue_len == 0
+                && state.in_flight_len == 0
+            {
                 break;
             }
         }

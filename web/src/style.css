@@ -2811,3 +2811,40 @@ body {
     padding-left: 6px;
   }
 }
+
+/* Keep the automatic first-run guide compact so it does not hide the action. */
+.controls-tutorial[open]:not(:modal) {
+  position: fixed;
+  inset: auto auto max(52px, env(safe-area-inset-bottom)) 12px;
+  z-index: 14;
+  width: min(380px, calc(100vw - 24px));
+  margin: 0;
+  padding: 12px;
+  border-color: rgba(103, 242, 221, 0.34);
+  border-radius: 8px;
+  background: rgba(7, 13, 28, 0.94);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+.controls-tutorial[open]:not(:modal) h2 {
+  margin: 10px 0 4px;
+  font-size: 18px;
+}
+
+.controls-tutorial[open]:not(:modal) p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.controls-tutorial[open]:not(:modal) .tutorial-actions {
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.controls-tutorial[open]:not(:modal) .tutorial-actions button {
+  min-height: 36px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font-size: 12px;
+}

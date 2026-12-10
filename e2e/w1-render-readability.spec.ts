@@ -22,6 +22,18 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
   test.setTimeout(180_000)
 
   await page.addInitScript(() => {
+    const diagnostics = {
+      scheduled: 0,
+      fired: 0,
+      pending: 0,
+      lastScheduleAt: 0,
+      lastFireAt: 0,
+      lastFrameTime: 0,
+      errors: [] as string[],
+    }
+    Object.assign(window, { __w01Diagnostics: diagnostics })
+    window.addEventListener('error', event => diagnostics.errors.push(event.message))
+    window.addEventListener('unhandledrejection', event => diagnostics.errors.push(String(event.reason)))
     localStorage.setItem('starsweep.controls-tutorial.v1', 'complete')
     localStorage.setItem('starsweep.v3.slot.1', JSON.stringify({
       schema: 3,
@@ -29,7 +41,10 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
       level: 1,
       credits: 0,
       creditsExact: '0',
-      progression: { mainPower: 120, mainRate: 120, wingPower: 120, wingRate: 36 },
+      // Use an early-game loadout so the campaign remains active long enough
+      // to sample late W01 combat. Maximum upgrades clear the full campaign
+      // before tick 700 and make this visual soak end before its first sample.
+      progression: { mainPower: 1, mainRate: 8, wingPower: 1, wingRate: 1 },
       techMask: 0,
       prestige: 0,
       starCoreShards: '0',
@@ -41,7 +56,10 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     // Weapon index zero is W01 Energy Cannon. Keep one ship equipped so this
     // exercise covers its bounce-and-stack visuals without squad effects.
     localStorage.setItem('starsweep.hangar.v1', JSON.stringify({
-      mode: 'campaign',
+      // Campaign has a finite boss sequence and can end before the later
+      // readability samples. Endless keeps the same real combat renderer and
+      // W01 bounce behavior running through the long-duration checkpoints.
+      mode: 'endless',
       level: 1,
       seed: 741_923,
       squadSize: 1,
@@ -56,9 +74,22 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
     const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
     window.requestAnimationFrame = callback => {
-      if (!accelerateCombat) return nativeRequestAnimationFrame(callback)
+      diagnostics.scheduled++
+      diagnostics.pending++
+      diagnostics.lastScheduleAt = performance.now()
+      if (!accelerateCombat) return nativeRequestAnimationFrame(time => {
+        diagnostics.fired++
+        diagnostics.pending--
+        diagnostics.lastFireAt = performance.now()
+        diagnostics.lastFrameTime = time
+        callback(time)
+      })
       return window.setTimeout(() => {
+        diagnostics.fired++
+        diagnostics.pending--
+        diagnostics.lastFireAt = performance.now()
         virtualTime += 100
+        diagnostics.lastFrameTime = virtualTime
         callback(virtualTime)
       }, 16)
     }
@@ -123,7 +154,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
 })
 
 async function readUntilActiveAt(page: import('@playwright/test').Page, targetTick: number) {
-  let latest = { tick: 0, wave: 1, enemies: 0, plannedEnemies: 0, weapon: '', status: '', readout: '' }
+  let latest = { tick: 0, wave: 1, enemies: 0, plannedEnemies: 0, weapon: '', status: '', readout: '', diagnostics: {} }
   try {
     await expect.poll(async () => {
     latest = await page.evaluate(() => ({
@@ -134,10 +165,11 @@ async function readUntilActiveAt(page: import('@playwright/test').Page, targetTi
       weapon: document.querySelector('#hudWeapons')?.textContent?.trim() ?? '',
       status: document.querySelector('#status')?.textContent?.trim() ?? '',
       readout: document.querySelector('#score')?.textContent?.trim() ?? '',
+      diagnostics: (window as Window & { __w01Diagnostics?: Record<string, unknown> }).__w01Diagnostics ?? {},
     }))
     return latest.tick >= targetTick && latest.enemies > 0 ? latest.tick : 0
     }, {
-      timeout: 100_000,
+      timeout: 15_000,
       intervals: [50, 100, 250, 500],
       message: `W01 combat did not reach active tick ${targetTick}`,
     }).toBeGreaterThanOrEqual(targetTick)

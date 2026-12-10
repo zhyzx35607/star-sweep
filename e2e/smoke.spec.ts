@@ -147,10 +147,15 @@ test('WASM runtime, Studio controls, and responsive shell load without browser e
   await expect(squadConsole).not.toHaveAttribute('open', '')
   await expect(page.getByRole('group', { name: '小队战术指令' })).toBeHidden()
   await squadConsole.locator(':scope > summary').click()
-  await expect(page.getByRole('combobox', { name: '小队规模' })).toHaveValue('1')
+  const squadSize = page.getByRole('combobox', { name: '小队规模' })
+  await expect(squadSize).toHaveValue('1')
+  await expect(page.getByRole('group', { name: '小队战术指令' })).toBeHidden()
+  await expect(page.locator('#tacticalOverlay')).toBeHidden()
+  await squadSize.selectOption('2')
   const squadButtons = page.locator('.command-button')
   await expect(squadButtons).toHaveCount(5)
   await expect(page.getByRole('group', { name: '小队战术指令' })).toBeVisible()
+  await expect(page.locator('#tacticalOverlay')).toBeVisible()
   if (viewportFit.innerWidth <= 760) {
     const squadButtonHeights = await squadButtons.evaluateAll(buttons =>
       buttons.map(button => button.getBoundingClientRect().height),
@@ -159,6 +164,8 @@ test('WASM runtime, Studio controls, and responsive shell load without browser e
   }
   await page.getByRole('button', { name: /集火/ }).click()
   await expect(page.locator('.command-button[data-squad-command="1"]')).toHaveAttribute('aria-pressed', 'true')
+  await squadSize.selectOption('1')
+  await expect(page.getByRole('group', { name: '小队战术指令' })).toBeHidden()
   await squadConsole.locator(':scope > summary').click()
 
   await page.getByRole('button', { name: /开始出击/ }).click()

@@ -553,6 +553,8 @@ pub struct SpawnDirector {
     recent_regular_viruses: [Option<VirusId>; 2],
     campaign_wave_budgets: [u32; CAMPAIGN_WAVE_COUNT],
     remaining_species_budget: [[u32; SPECIES_BUDGET_WIDTH]; CAMPAIGN_WAVE_COUNT],
+    active_campaign_wave: usize,
+    campaign_wave_started_tick: u64,
     tension_permille: u16,
 }
 
@@ -606,6 +608,8 @@ impl SpawnDirector {
             recent_regular_viruses,
             campaign_wave_budgets,
             remaining_species_budget,
+            active_campaign_wave: 0,
+            campaign_wave_started_tick: 0,
             tension_permille: 0,
         }
     }
@@ -697,6 +701,8 @@ impl SpawnDirector {
             self.last_boss_activation_tick.unwrap_or(u64::MAX),
             self.last_successful_spawn_tick,
             self.last_empty_fallback_tick.unwrap_or(u64::MAX),
+            self.active_campaign_wave as u64,
+            self.campaign_wave_started_tick,
             u64::from(self.tension_permille),
         ] {
             hash_word(&mut hash, value);
@@ -832,6 +838,7 @@ impl SpawnDirector {
         self.frame = frame;
         self.frame.leading_wave_ehp_permille = self.frame.leading_wave_ehp_permille.min(1_000);
         self.frame.boss_hp_permille = self.frame.boss_hp_permille.map(|hp| hp.min(1_000));
+        self.advance_completed_campaign_waves();
 
         let previous_beat = self.beat;
         self.beat = self.beat_for_tick();
@@ -1271,7 +1278,10 @@ impl SpawnDirector {
         // opening beat rather than making a new wave spawn immediately.
         let previous_pressure_cleared =
             scheduled > 0 && self.frame.alive_non_bosses == 0 && self.pending_non_boss_count() == 0;
+        let wave_started_this_tick =
+            wave_index > 0 && self.campaign_wave_started_tick == self.tick && group_index == 0;
         if self.tick < self.wave_spawn_deadline(wave_index, group_index)
+            && !wave_started_this_tick
             && !previous_pressure_cleared
         {
             return;
@@ -1361,24 +1371,25 @@ impl SpawnDirector {
         None
     }
 
+    fn advance_completed_campaign_waves(&mut self) {
+        while self.active_campaign_wave + 1 < CAMPAIGN_WAVE_COUNT {
+            let wave_remaining = self.remaining_species_budget[self.active_campaign_wave]
+                .iter()
+                .copied()
+                .sum::<u32>();
+            if wave_remaining > 0
+                || self.frame.alive_non_bosses > 0
+                || self.pending_non_boss_count() > 0
+            {
+                break;
+            }
+            self.active_campaign_wave += 1;
+            self.campaign_wave_started_tick = self.tick;
+        }
+    }
+
     fn budget_wave_index(&self) -> usize {
-        let latest = match self.elapsed_ticks() {
-            0..=299 => 0,
-            300..=899 => 1,
-            900..=1_499 => 2,
-            1_500..=1_679 => 3,
-            1_680..=3_599 => 4,
-            _ => 5,
-        };
-        (0..=latest)
-            .find(|wave| {
-                self.remaining_species_budget[*wave]
-                    .iter()
-                    .copied()
-                    .sum::<u32>()
-                    > 0
-            })
-            .unwrap_or(latest)
+        self.active_campaign_wave
     }
 
     fn wave_spawn_deadline(&self, wave_index: usize, group_index: u32) -> u64 {
@@ -1510,7 +1521,11 @@ impl SpawnDirector {
             request,
             automatic_boss: true,
         };
-        if self.spawn_queue.push_back(queued) {
+        // A Boss that has completed its authored warning and cooldown should
+        // not sit behind a backlog of regular wave members. Keep the regular
+        // waves running around Boss encounters, but make the scheduled Boss
+        // dispatchable at its target tick.
+        if self.spawn_queue.push_front(queued) {
             return;
         }
         let _ = self.deferred_queue.push_back(queued);
