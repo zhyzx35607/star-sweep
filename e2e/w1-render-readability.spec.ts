@@ -20,11 +20,16 @@ type CombatSample = {
 test('W01 stacked combat never washes the rendered arena out to white', async ({ page }) => {
   test.skip(test.info().project.name !== 'desktop-chromium', 'Dense combat pixel sampling runs in desktop Chromium.')
   test.setTimeout(300_000)
+  const pageErrors: string[] = []
+  page.on('console', message => {
+    if (message.type() === 'error') pageErrors.push(message.text())
+  })
+  page.on('pageerror', error => pageErrors.push(error.message))
 
   await page.addInitScript(() => {
     // SwiftShader is a CPU renderer in headless Chromium. Keep the CSS arena
-    // size unchanged while using a quarter-resolution WebGL backing store so the
-    // long real-combat soak remains practical on constrained CI hosts.
+    // size unchanged while using a reduced-resolution WebGL backing store so
+    // the long real-combat soak remains practical on constrained CI hosts.
     Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 0.125 })
     const diagnostics = {
       scheduled: 0,
@@ -114,24 +119,13 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
       if (!(event.target as HTMLElement | null)?.closest('#start')) return
       virtualTime = performance.now()
       accelerateCombat = true
-      const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')
-      if (!canvas) return
-      const startedAt = performance.now()
-      window.setInterval(() => {
-        const bounds = canvas.getBoundingClientRect()
-        const phase = (performance.now() - startedAt) / 3_500
-        canvas.dispatchEvent(new PointerEvent('pointermove', {
-          bubbles: true,
-          pointerType: 'mouse',
-          clientX: bounds.left + bounds.width * (0.5 + 0.28 * Math.sin(phase)),
-          clientY: bounds.top + bounds.height * (0.65 + 0.14 * Math.sin(phase * 0.63 + 1)),
-        }))
-      }, 120)
     }, true)
   })
 
   await page.goto('/')
-  await page.locator('#graphicsQuality').selectOption('low')
+  // Exercise the maximum bloom chain because it is the highest-risk path for
+  // stacked W01 projectile brightness.
+  await page.locator('#graphicsQuality').selectOption('high')
   await page.getByRole('button', { name: /开始出击|开始玩/ }).click()
   await chooseFutureDrafts(page)
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
@@ -165,6 +159,10 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     expect(sample.nonBlackRatio, `visible arena detail at tick ${sample.tick}`).toBeGreaterThan(0.03)
     expect(sample.luminanceDeviation, `arena contrast at tick ${sample.tick}`).toBeGreaterThan(0.015)
   }
+  const runtimeErrors = await page.evaluate(() =>
+    (window as Window & { __w01Diagnostics?: { errors: string[] } }).__w01Diagnostics?.errors ?? [],
+  )
+  expect([...pageErrors, ...runtimeErrors], 'browser console and page errors during the soak').toEqual([])
 })
 
 async function readUntilActiveAt(page: import('@playwright/test').Page, targetTick: number) {
