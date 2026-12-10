@@ -6373,27 +6373,35 @@ impl SimWorld {
                 continue;
             }
 
+            let use_contact_snapshot = self.projectiles.shots[bullet_index].hit_limit.is_none();
+            let trace_overlaps_virus_bounds =
+                if use_contact_snapshot || (!has_active_bosses && self.active_spore_clouds == 0) {
+                    self.projectile_trace_overlaps_virus_bounds(bullet_index)
+                } else {
+                    true
+                };
+
             // The projectile-specific narrow phase below also checks these
             // broadphase bounds, but only after dispatching each shot through
             // the full contact path. In crowded frames, long-lived shots can
             // number in the thousands and spend most ticks nowhere near any
             // virus. When there are no boss parts or spore clouds to consider,
             // reject those traces here before entering per-shot contact logic.
-            if !has_active_bosses
-                && self.active_spore_clouds == 0
-                && !self.projectile_trace_overlaps_virus_bounds(bullet_index)
-            {
+            if !has_active_bosses && self.active_spore_clouds == 0 && !trace_overlaps_virus_bounds {
                 ordinal += 1;
                 continue;
             }
 
-            let use_contact_snapshot = self.projectiles.shots[bullet_index].hit_limit.is_none();
             let mut candidate_count = 0;
             let mut candidate_cursor = 0;
             if use_contact_snapshot {
                 #[cfg(feature = "bench-profile")]
                 let collect_start = std::time::Instant::now();
-                candidate_count = self.collect_projectile_contacts(bullet_index, has_active_bosses);
+                candidate_count = self.collect_projectile_contacts(
+                    bullet_index,
+                    has_active_bosses,
+                    trace_overlaps_virus_bounds,
+                );
                 #[cfg(feature = "bench-profile")]
                 {
                     contact_collection_ns += collect_start.elapsed().as_nanos() as u64;
@@ -6714,6 +6722,7 @@ impl SimWorld {
         &mut self,
         bullet_index: usize,
         has_active_bosses: bool,
+        trace_overlaps_virus_bounds: bool,
     ) -> usize {
         let shot = self.projectiles.shots[bullet_index];
         let radius = self.projectiles.radius[bullet_index];
@@ -6725,26 +6734,9 @@ impl SimWorld {
         let viruses = &self.viruses;
         let bosses = &self.bosses;
 
-        // Most long-lived ricochets spend many ticks outside the aggregate
-        // virus bounds. This check skips per-leg AABBs on a miss; if no boss
-        // is active, it also avoids initializing the contact collector. The
-        // union may admit false positives between ricochet legs, which still
-        // pass through the per-leg broadphase and exact CCD below.
-        let mut trace_min = Vec2::new(f32::INFINITY, f32::INFINITY);
-        let mut trace_max = Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
-        let has_virus_targets = !viruses.slots.is_empty();
-        if has_virus_targets {
-            let padding = Vec2::splat(radius + max_virus_motion);
-            for leg in traces {
-                trace_min = trace_min.component_min(leg.start.component_min(leg.end) - padding);
-                trace_max = trace_max.component_max(leg.start.component_max(leg.end) + padding);
-            }
-        }
-        let trace_overlaps_virus_bounds = has_virus_targets
-            && trace_max.x >= virus_bounds_min.x
-            && trace_min.x <= virus_bounds_max.x
-            && trace_max.y >= virus_bounds_min.y
-            && trace_min.y <= virus_bounds_max.y;
+        // The caller computes whether any trace leg overlaps the aggregate
+        // virus bounds. Reuse that result here to avoid rescanning every leg
+        // for long-lived ricochets before the per-leg broadphase.
         if !trace_overlaps_virus_bounds && !has_active_bosses {
             return 0;
         }

@@ -2660,3 +2660,98 @@ body {
 .quick-guide-card {
   display: none;
 }
+
+/* Keep the primary cockpit controls readable on compact screens. */
+.cockpit-tools-menu > summary,
+.actions .launch,
+.actions .quiet,
+.audio-controls summary,
+.volume,
+.viewport-foot,
+.viewport-foot > span:last-child,
+.mobile-overdrive,
+.squad-config,
+.squad-config select,
+.wireframe-toggle,
+.command-heading,
+.command-button,
+.command-button kbd,
+.squad-readout,
+.beginner-coach,
+.coach-badge,
+.coach-text,
+.coach-close {
+  font-size: 12px;
+}
+
+.volume {
+  grid-template-columns: 54px minmax(70px, 1fr);
+}
+
+.command-wheel {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.command-button {
+  min-height: 42px;
+}
+
+.command-button kbd {
+  line-height: 1.2;
+}
+
+@media (max-width: 760px) {
+  .cockpit-tools-menu > summary {
+    min-width: 90px;
+  }
+
+  .actions .quiet {
+    min-width: 46px;
+    padding-right: 7px;
+    padding-left: 7px;
+  }
+
+  .actions .launch {
+    padding-right: 8px;
+    padding-left: 8px;
+  }
+
+  .audio-controls summary {
+    padding-right: 8px;
+    padding-left: 8px;
+  }
+
+  .quick-guide-head strong,
+  .quick-guide-head span,
+  .quick-guide-steps b,
+  .quick-guide-steps span,
+  .quick-guide-steps kbd,
+  .welcome-tip strong,
+  .welcome-tip span,
+  .welcome-foot-hint {
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 400px) {
+  .cockpit-tools-menu > summary {
+    min-width: 82px;
+    padding-right: 6px;
+    padding-left: 6px;
+  }
+
+  .actions {
+    gap: 3px;
+  }
+
+  .actions .quiet {
+    min-width: 42px;
+    padding-right: 5px;
+    padding-left: 5px;
+  }
+
+  .audio-controls summary {
+    padding-right: 6px;
+    padding-left: 6px;
+  }
+}

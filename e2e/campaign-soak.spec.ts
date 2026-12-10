@@ -135,13 +135,8 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
   await expect(page.locator('#aiCommanderSpeedLabel')).toHaveText('4×')
   await expect(page.locator('#hudWave')).toHaveText('01')
 
-  // Record the initial live campaign state before the first pacing boundary.
-  // Watching each boundary keeps this soak from passing just because it reached
-  // a later tick while the visible wave counter was stuck.
-  await expect.poll(async () => (await readCampaignSnapshot(page)).tick, {
-    timeout: 30_000,
-    intervals: [50, 100, 250],
-  }).toBeGreaterThan(30)
+  // Capture wave 1 before the accelerated RAF loop can finish its short opening
+  // wave. Waiting for a tick threshold here can miss that boundary entirely.
   const opening = await readCampaignSnapshot(page)
   expect(opening.runMode).toBe('campaign')
   expect(opening.wave).toBe(1)

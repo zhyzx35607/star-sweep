@@ -1691,7 +1691,7 @@ fn auction_targets(
         owners,
         prices,
         scores,
-        &perception.viruses,
+        target_count,
         eligible_targets,
     );
 
@@ -1718,14 +1718,27 @@ fn complete_unassigned_targets(
     owners: &mut [Option<usize>],
     prices: &mut [f32],
     scores: &[f32],
-    targets: &[TargetObservation],
+    target_count: usize,
     eligible_targets: &[usize],
 ) {
+    if assignments.iter().all(Option::is_some) {
+        return;
+    }
+
     let ship_count = assignments.len();
     let mut best_targets = [None; MAX_SQUAD_SHIPS];
     for (ship_slot, best_target) in best_targets.iter_mut().enumerate().take(ship_count) {
-        *best_target =
-            best_unowned_target(ship_slot, scores, prices, owners, targets, eligible_targets);
+        if assignments[ship_slot].is_some() {
+            continue;
+        }
+        *best_target = best_unowned_target(
+            ship_slot,
+            scores,
+            prices,
+            owners,
+            target_count,
+            eligible_targets,
+        );
     }
 
     let mut unassigned_ship_count = assignments
@@ -1767,7 +1780,7 @@ fn complete_unassigned_targets(
                     scores,
                     prices,
                     owners,
-                    targets,
+                    target_count,
                     eligible_targets,
                 );
             }
@@ -1782,10 +1795,9 @@ fn best_unowned_target(
     scores: &[f32],
     prices: &[f32],
     owners: &[Option<usize>],
-    targets: &[TargetObservation],
+    target_count: usize,
     eligible_targets: &[usize],
 ) -> Option<(usize, f32)> {
-    let target_count = targets.len();
     let mut best = None::<(usize, f32)>;
     for &target_index in eligible_targets {
         if owners[target_index].is_some() {
@@ -3776,7 +3788,7 @@ mod tests {
             &mut owners,
             &mut prices,
             &scores,
-            &targets,
+            targets.len(),
             &[0, 1, 2],
         );
 
