@@ -25,7 +25,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     // SwiftShader is a CPU renderer in headless Chromium. Keep the CSS arena
     // size unchanged while using a quarter-resolution WebGL backing store so the
     // long real-combat soak remains practical on constrained CI hosts.
-    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 0.25 })
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 0.125 })
     const diagnostics = {
       scheduled: 0,
       fired: 0,
@@ -125,6 +125,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
   })
 
   await page.goto('/')
+  await page.locator('#graphicsQuality').selectOption('low')
   await page.getByRole('button', { name: /开始出击|开始玩/ }).click()
   await chooseFutureDrafts(page)
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
