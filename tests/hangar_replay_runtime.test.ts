@@ -146,6 +146,12 @@ describe('Hangar runtime bridge', () => {
 
     expect(response.detail.accepted).toBe(false)
     expect(response.detail.message).toContain('战机 1的武器组合未被仿真引擎接受')
+    expect(response.detail.message).toContain('主武器「能量炮」')
+    expect(response.detail.message).toContain('协战武器「连锁闪电」')
+    expect(response.detail.message).toContain('主武器进化已启用')
+    expect(response.detail.message).toContain('协战武器进化未启用')
+    expect(response.detail.message).toContain('融合技「电弧弹球场」')
+    expect(response.detail.message).toContain('战术人格「突击先锋」')
     expect(response.detail.message).not.toContain('配置失败')
   })
 

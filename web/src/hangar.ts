@@ -916,16 +916,16 @@ export function configureWasmGame(game: HangarWasmGame, value: unknown): HangarC
   const mode = ({ campaign: 0, endless: 1, 'boss-rush': 2, daily: 3 } as const)[config.mode]
   const dailySeed = config.mode === 'daily' ? BigInt(config.seed) : 0n
   if (!game.set_run_mode(mode, config.level, config.seed, dailySeed)) {
-    throw new Error('Rust 仿真引擎拒绝了所选出击模式。')
+    throw new Error(`仿真引擎未接受${runModeLabel(config.mode)}第 ${config.level} 关（随机种子 ${config.seed}），请重新选择出击模式或关卡。`)
   }
   if (config.aiCommander && !(game.set_ai_commander?.(true) ?? false)) {
-    throw new Error('Rust 仿真引擎拒绝了 AI 指挥官模式。')
+    throw new Error('仿真引擎未接受 AI 指挥官配置，请检查编队规模后重试。')
   }
   if (config.localCoop && !(game.enable_local_coop?.() ?? false)) {
-    throw new Error('Rust 仿真引擎拒绝了本地双人配置。')
+    throw new Error('仿真引擎未接受本地双人配置，请至少配置 2 艘战机后重试。')
   }
   if (!game.set_squad_size(config.squadSize)) {
-    throw new Error('Rust 仿真引擎拒绝了所选小队规模。')
+    throw new Error(`仿真引擎未接受 ${config.squadSize} 艘战机的编队规模，请选择 1 至 10 艘战机。`)
   }
   for (const ship of config.ships) {
     const personality = personalityCode(ship.personality)
@@ -939,10 +939,27 @@ export function configureWasmGame(game: HangarWasmGame, value: unknown): HangarC
     )) {
       const unlockLevel = hangarRunUnlockLevel(config)
       const unlockReason = shipWeaponUnlockReason(ship, slotName(ship.slot), unlockLevel)
-      throw new Error(unlockReason ?? `${slotName(ship.slot)}的武器组合未被仿真引擎接受，请检查主武器、协战武器和融合技是否匹配。`)
+      throw new Error(unlockReason ?? describeRejectedShipConfiguration(ship))
     }
   }
   return config
+}
+
+function runModeLabel(mode: HangarConfig['mode']): string {
+  switch (mode) {
+    case 'campaign': return '战役'
+    case 'endless': return '无尽模式'
+    case 'boss-rush': return 'Boss 车轮模式'
+    case 'daily': return '每日挑战'
+  }
+}
+
+function describeRejectedShipConfiguration(ship: HangarShipConfig): string {
+  const support = ship.supportWeapon === null ? '无' : HANGAR_WEAPONS[ship.supportWeapon]!
+  const fusion = ship.fusionId === null ? '无' : HANGAR_FUSIONS[ship.fusionId]![0]
+  const personality = HANGAR_PERSONALITIES.find(([id]) => id === ship.personality)?.[1] ?? '未知'
+  const evolution = (enabled: boolean): string => enabled ? '已启用' : '未启用'
+  return `${slotName(ship.slot)}的武器组合未被仿真引擎接受：主武器「${HANGAR_WEAPONS[ship.primaryWeapon]}」，协战武器「${support}」，主武器进化${evolution(ship.evolved[0])}，协战武器进化${evolution(ship.evolved[1])}，融合技「${fusion}」，战术人格「${personality}」。请调整该配置后重试。`
 }
 
 export function bindHangarConfigurationEvents(

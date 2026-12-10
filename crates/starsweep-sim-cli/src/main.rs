@@ -3492,7 +3492,7 @@ mod tests {
 
     #[test]
     fn campaign_level_summary_reports_clear_win_survival_and_time_rates() {
-        let samples = vec![
+        let samples = [
             (7, 1, campaign_outcome(Some(60), false, false)),
             (7, 2, campaign_outcome(Some(180), true, false)),
             (7, 3, campaign_outcome(None, false, false)),

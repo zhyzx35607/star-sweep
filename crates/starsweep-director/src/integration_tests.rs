@@ -181,6 +181,86 @@ fn runtime_regular_spawn_reports_consume_the_authored_l1_species_budget_exactly(
 }
 
 #[test]
+fn level_one_campaign_never_stalls_after_each_wave_is_cleared() {
+    const WAVE_COUNT: usize = crate::director::CAMPAIGN_WAVE_COUNT;
+
+    let budget = budget_for_level(1).unwrap();
+    let mut director = SpawnDirector::with_seed(1, 0xCA4A_0001);
+    let mut observed_waves = [false; WAVE_COUNT];
+    let mut spawned_per_wave = [0_u32; WAVE_COUNT];
+    let mut previous_wave = 0_u8;
+
+    for _ in 0..10_000 {
+        // The empty frame models an arcade pilot clearing each spawned group
+        // before the next simulation tick. Spawn reservations and planned
+        // enemies still have to carry the director into the next wave.
+        let events = director.advance(DirectorFrame::default());
+        let state = events.state();
+        let wave_index = usize::from(state.current_budget_wave);
+
+        assert!(wave_index < WAVE_COUNT, "director reported an invalid wave");
+        assert!(
+            state.current_budget_wave >= previous_wave,
+            "campaign wave moved backwards"
+        );
+        previous_wave = state.current_budget_wave;
+        observed_waves[wave_index] = true;
+
+        let mut spawns_this_tick = 0_u32;
+        for (ticket, request) in spawns(&events) {
+            if request.kind == SpawnKind::Regular {
+                spawns_this_tick += 1;
+                spawned_per_wave[wave_index] += 1;
+            }
+            director.report_spawn_result(ticket, true).unwrap();
+        }
+
+        let has_pending_work = state.remaining_wave_budget > 0
+            || state.spawn_queue_len > 0
+            || state.deferred_queue_len > 0
+            || state.in_flight_len > 0;
+        if wave_index + 1 < WAVE_COUNT {
+            assert!(
+                has_pending_work || spawns_this_tick > 0,
+                "campaign wave {} had no active or scheduled work on tick {}",
+                wave_index + 1,
+                state.tick
+            );
+        }
+
+        let all_authored_enemies_spawned = budget
+            .waves
+            .iter()
+            .enumerate()
+            .all(|(index, wave)| spawned_per_wave[index] == wave.total_species_budget());
+        let settled = director.remaining_planned_enemies() == 0
+            && director.spawn_queue_len() == 0
+            && director.deferred_queue_len() == 0
+            && director.in_flight_len() == 0;
+        if observed_waves.iter().all(|observed| *observed)
+            && all_authored_enemies_spawned
+            && settled
+        {
+            break;
+        }
+    }
+
+    assert_eq!(observed_waves, [true; WAVE_COUNT]);
+    assert!(
+        spawned_per_wave.iter().all(|count| *count > 0),
+        "every campaign wave must materialize a regular enemy: {spawned_per_wave:?}"
+    );
+    for (wave_index, wave) in budget.waves.iter().enumerate() {
+        assert_eq!(
+            spawned_per_wave[wave_index],
+            wave.total_species_budget(),
+            "campaign wave {} did not spawn its authored enemy budget",
+            wave_index + 1
+        );
+    }
+}
+
+#[test]
 fn every_formation_remains_rigid_for_the_shared_entry_lock_window() {
     assert_eq!(FormationId::ALL.len(), FORMATION_COUNT);
     for id in FormationId::ALL.iter().copied() {
