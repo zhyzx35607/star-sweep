@@ -609,8 +609,7 @@ fn sift_projectile_contact_heap_down(
             && projectile_contact_precedes(
                 heap[right].expect("candidate heap prefix is populated"),
                 heap[left].expect("candidate heap prefix is populated"),
-            )
-        {
+            ) {
             right
         } else {
             left
@@ -6485,6 +6484,14 @@ impl SimWorld {
                         contact_heap_ns += heap_start.elapsed().as_nanos() as u64;
                     }
                 }
+                // Unlimited-hit projectiles use the contact snapshot path. If
+                // it found no virus or boss contacts, and there are no spore
+                // clouds to burn, the per-projectile hit loop cannot produce
+                // any effects. Skip its repeated contact dispatch entirely.
+                if candidate_count == 0 && self.active_spore_clouds == 0 {
+                    ordinal += 1;
+                    continue;
+                }
             }
 
             let mut contact_count = 0_u8;
@@ -7761,10 +7768,10 @@ mod tests {
     use starsweep_content::{BossId, VirusId, BOSS_SPECS};
 
     use super::{
-        combine_move_speed_permille, crit_chance_with_combat_bonuses,
-        heapify_projectile_contacts, pop_projectile_contact, profile_for, species_index,
-        AbilityPhaseState, FxKind, ProjectileContactCandidate, ProjectileTarget, SimWorld,
-        SporeCloud, SporeCloudView, SweptCircleAabb, TickResult, TimeFieldTargetDamage,
+        combine_move_speed_permille, crit_chance_with_combat_bonuses, heapify_projectile_contacts,
+        pop_projectile_contact, profile_for, species_index, AbilityPhaseState, FxKind,
+        ProjectileContactCandidate, ProjectileTarget, SimWorld, SporeCloud, SporeCloudView,
+        SweptCircleAabb, TickResult, TimeFieldTargetDamage,
     };
     use crate::{
         CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, EntityId, FrameInput, MoveIntent,

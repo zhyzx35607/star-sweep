@@ -294,6 +294,9 @@ const VOICES: Record<Sound, Voice> = {
 
 const SCALE = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24, 27, 29, 31, 34, 36]
 const PENTATONIC_VARIATION = [1, 1.122, 1.26, 1.498, 1.682] as const
+// W1 can generate up to 32 ricochet events per simulation tick. Keep the
+// infinite-bounce feedback audible without allocating a sound node per arc.
+const W1_MIN_SOUND_INTERVAL_SECONDS = .075
 
 /** Major-pentatonic accent used to make successive kills, combos, and pickups rise musically. */
 export function pentatonicPitchMultiplier(sound: Sound, noteIndex: number): number {
@@ -333,6 +336,7 @@ class ProceduralAudio {
   private serial = 0
   private outcomeScene: 'victory' | null = null
   private bossPhase: 1 | 2 | 3 = 1
+  private lastW1SoundAt = Number.NEGATIVE_INFINITY
 
   unlock(): void {
     if (!this.context) this.createContext()
@@ -522,6 +526,10 @@ class ProceduralAudio {
     const definition = VOICES[sound]
     if (!definition) return
     const now = context.currentTime
+    if (sound === 'w1') {
+      if (now - this.lastW1SoundAt < W1_MIN_SOUND_INTERVAL_SECONDS) return
+      this.lastW1SoundAt = now
+    }
     const panner = context.createStereoPanner()
     const variation = pentatonicPitchMultiplier(sound, this.serial)
     if (sound === 'coin' || sound === 'combo' || sound === 'explode') this.serial++

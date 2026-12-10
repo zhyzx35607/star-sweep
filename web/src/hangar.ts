@@ -28,6 +28,13 @@ export const HANGAR_WEAPON_PROFILES = [
   [50, 120], [310, 240], [236, 180], [35, 78], [15.5, 48], [2_500, 900],
 ] as const
 
+export interface HangarWeaponChoice {
+  value: string
+  label: string
+  disabled: boolean
+  requirements: string[]
+}
+
 export const HANGAR_FUSIONS = [
   ['电弧弹球场', 0, 15],
   ['永动棱镜阵', 0, 6],
@@ -519,7 +526,8 @@ export function mountHangar(root: ParentNode = document): void {
   populateWeapons(pilotSupport, true)
   populateFusions(pilotFusion)
   populateSquadPresets(squadPreset)
-  const config = readStoredConfig()
+  let storedConfigNotice = ''
+  const config = readStoredConfig(message => { storedConfigNotice = message })
   modeInput.value = config.mode
   levelInput.value = String(config.level)
   seedInput.value = String(config.seed)
@@ -783,6 +791,7 @@ export function mountHangar(root: ParentNode = document): void {
   updateHangarSummary(readInputs(), hangarSummary, sectorButtons)
   const initialConfig = readInputs()
   renderWeaponBuildMap(evolutionMap, fusionMap, initialConfig.ships[0]!, hangarRunUnlockLevel(initialConfig))
+  if (storedConfigNotice) notice.textContent = storedConfigNotice
   for (const field of [levelInput, seedInput]) {
     field.addEventListener('input', () => {
       try {
@@ -972,12 +981,24 @@ export function getStoredHangarConfig(): HangarConfig {
   return readStoredConfig()
 }
 
-function readStoredConfig(): HangarConfig {
+function readStoredConfig(onWarning?: (message: string) => void): HangarConfig {
+  if (typeof window === 'undefined') return validateHangarConfig(DEFAULT_CONFIG)
+  let stored: string | null
   try {
-    const stored = window.localStorage.getItem(HANGAR_STORAGE_KEY)
-    if (stored) return validateHangarConfig(JSON.parse(stored))
+    stored = window.localStorage.getItem(HANGAR_STORAGE_KEY)
   } catch {
-    // A stale or unavailable save must not prevent the Hangar from opening.
+    onWarning?.('浏览器存储不可用，已使用默认机库配置。')
+    return validateHangarConfig(DEFAULT_CONFIG)
+  }
+  if (stored) {
+    try {
+      return validateHangarConfig(JSON.parse(stored))
+    } catch (error) {
+      const reason = error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : '配置数据无法读取'
+      onWarning?.(`保存的机库配置无效：${reason} 已恢复默认配置。`)
+    }
   }
   return validateHangarConfig(DEFAULT_CONFIG)
 }
@@ -1087,6 +1108,36 @@ function populateWeapons(select: HTMLSelectElement, allowEmpty: boolean): void {
   HANGAR_WEAPONS.forEach((name, index) => addOption(select, String(index), `W${String(index + 1).padStart(2, '0')} · ${name}`))
 }
 
+/** Returns the exact selectable state and Chinese lock reason shown by Hangar weapon menus. */
+export function hangarWeaponChoices(
+  supportSlot: boolean,
+  unlockLevel: number,
+  excludedWeapon?: number,
+): HangarWeaponChoice[] {
+  const choices: HangarWeaponChoice[] = []
+  if (supportSlot) {
+    choices.push({ value: '', label: '无协战武器', disabled: false, requirements: [] })
+  }
+  HANGAR_WEAPONS.forEach((name, weaponIndex) => {
+    const requirements = weaponUnlockRequirements(weaponIndex, supportSlot, unlockLevel)
+    const duplicatesPrimary = supportSlot && weaponIndex === excludedWeapon
+    const disabled = requirements.length > 0 || duplicatesPrimary
+    const baseLabel = `W${String(weaponIndex + 1).padStart(2, '0')} · ${name}`
+    const reasonParts = [
+      ...(requirements.length > 0 ? [`🔒 ${requirements.join('；')}`] : []),
+      ...(duplicatesPrimary ? ['不可选：与当前主武器相同'] : []),
+    ]
+    const reasonLabel = reasonParts.length === 0 ? '' : `（${reasonParts.join('；')}）`
+    choices.push({
+      value: String(weaponIndex),
+      label: `${baseLabel}${reasonLabel}`,
+      disabled,
+      requirements,
+    })
+  })
+  return choices
+}
+
 /** Applies authored unlock requirements directly to the visible weapon choices. */
 function refreshWeaponChoices(
   select: HTMLSelectElement,
@@ -1095,42 +1146,48 @@ function refreshWeaponChoices(
   excludedWeapon?: number,
 ): string | null {
   const previousValue = select.value
+  const choices = hangarWeaponChoices(supportSlot, unlockLevel, excludedWeapon)
+  const choiceByValue = new Map(choices.map(choice => [choice.value, choice]))
   for (const option of Array.from(select.options)) {
-    if (option.value === '') {
-      option.disabled = false
-      option.textContent = '无协战武器'
+    const choice = choiceByValue.get(option.value)
+    if (!choice) {
+      option.disabled = true
+      option.textContent = `${option.textContent || '未知武器'}（不可选：武器数据无效）`
       continue
     }
-    const weaponIndex = Number(option.value)
-    if (!Number.isInteger(weaponIndex) || HANGAR_WEAPONS[weaponIndex] === undefined) continue
-    const reasons = weaponUnlockRequirements(weaponIndex, supportSlot, unlockLevel)
-    const duplicatesPrimary = supportSlot && weaponIndex === excludedWeapon
-    option.disabled = reasons.length > 0 || duplicatesPrimary
-    const baseLabel = `W${String(weaponIndex + 1).padStart(2, '0')} · ${HANGAR_WEAPONS[weaponIndex]}`
-    const lockReason = reasons.length > 0 ? `（🔒 ${reasons.join('；')}）` : ''
-    const duplicateReason = duplicatesPrimary ? '（不可选：与当前主武器相同）' : ''
-    option.textContent = `${baseLabel}${lockReason}${duplicateReason}`
+    option.disabled = choice.disabled
+    option.textContent = choice.label
   }
 
-  if (!select.selectedOptions[0]?.disabled) return null
+  const selectedOption = select.selectedOptions[0]
+  if (selectedOption && !selectedOption.disabled) return null
   const selectedDuplicatesPrimary = supportSlot && previousValue !== '' && Number(previousValue) === excludedWeapon
-  const fallback = selectedDuplicatesPrimary
+  const fallback = selectedDuplicatesPrimary || (supportSlot && !selectedOption)
     ? Array.from(select.options).find(option => option.value === '' && !option.disabled)
     : Array.from(select.options).find(option => option.value !== '' && !option.disabled && Number(option.value) !== excludedWeapon)
       ?? Array.from(select.options).find(option => option.value === '' && !option.disabled)
       ?? Array.from(select.options).find(option => option.value !== '' && !option.disabled)
   if (!fallback) return null
   select.value = fallback.value
-  if (previousValue === select.value) return null
+  if (previousValue === select.value && selectedOption) return null
 
-  const previousWeapon = HANGAR_WEAPONS[Number(previousValue)] ?? previousValue
+  const previousWeapon = HANGAR_WEAPONS[Number(previousValue)] ?? (previousValue || '无有效选项')
   const replacement = fallback.value === '' ? '无协战武器' : HANGAR_WEAPONS[Number(fallback.value)] ?? fallback.textContent ?? '可用武器'
   const isPilot = select.id === 'pilotPrimary' || select.id === 'pilotSupport'
   const slot = isPilot ? '主舰' : `战机 ${String(Number(select.closest<HTMLElement>('[data-crew-slot]')?.dataset.crewSlot ?? 0) + 1).padStart(2, '0')}`
   const field = supportSlot ? '协战武器' : '主武器'
+  const previousRequirements = choiceByValue.get(previousValue)?.requirements ?? []
+  const unlockRequirements = previousRequirements.filter(reason => reason !== '与当前主武器相同')
   const correctionReason = selectedDuplicatesPrimary
-    ? `与当前主武器「${HANGAR_WEAPONS[excludedWeapon!] ?? '未知武器'}」重复`
-    : `尚未解锁：${weaponUnlockRequirements(Number(previousValue), supportSlot, unlockLevel).join('，')}`
+    ? [
+      `与当前主武器「${HANGAR_WEAPONS[excludedWeapon!] ?? '未知武器'}」重复`,
+      ...(unlockRequirements.length > 0 ? [`尚未解锁：${unlockRequirements.join('，')}`] : []),
+    ].join('；')
+    : unlockRequirements.length > 0
+      ? `尚未解锁：${unlockRequirements.join('，')}`
+      : selectedOption
+        ? '该武器不可用于当前配置'
+        : '原武器选项已不存在'
   return `${slot}的${field}「${previousWeapon}」${correctionReason}，已自动调整为「${replacement}」。`
 }
 

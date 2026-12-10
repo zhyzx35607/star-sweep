@@ -2576,10 +2576,6 @@ body {
     min-width: 0;
   }
 
-  .sortie-view:has(.audio-controls[open]) .arcade-hud {
-    top: clamp(148px, 22vh, 164px);
-  }
-
   .telemetry-row {
     justify-content: flex-start;
     font-size: 12px;
@@ -2674,18 +2670,19 @@ body {
   }
 }
 
-/* Keep the portrait battlefield centered in the full desktop viewport. */
+/* Keep the desktop controls beside the battlefield instead of over it. */
 @media (min-width: 761px) {
   .sortie-view {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+    grid-template-columns: minmax(220px, 232px) minmax(0, 1fr);
+    gap: 12px;
   }
 
   .sortie-console {
-    position: absolute;
-    inset: 12px auto auto 12px;
-    width: min(232px, calc(100% - 24px));
-    max-height: calc(100% - 24px);
+    position: relative;
+    inset: auto;
+    grid-column: 1;
+    width: auto;
+    max-height: 100%;
     overflow: auto;
     padding: 10px;
     border-color: rgba(103, 188, 220, 0.24);
@@ -2698,6 +2695,12 @@ body {
   .viewport #gameCanvas {
     width: min(calc(100% - 20px), calc((100dvh - 132px) * 0.5625));
     height: calc(100% - 50px);
+  }
+
+  .viewport {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
   }
 
   .telemetry-row {
@@ -2847,4 +2850,11 @@ body {
   padding-top: 6px;
   padding-bottom: 6px;
   font-size: 12px;
+}
+
+/* The mobile controls stay above the arena, including while the mixer is open. */
+@media (max-width: 760px) {
+  .sortie-view:has(.audio-controls[open]) > .viewport {
+    inset: 250px 0 0;
+  }
 }

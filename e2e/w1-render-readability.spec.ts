@@ -22,6 +22,10 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
   test.setTimeout(180_000)
 
   await page.addInitScript(() => {
+    // SwiftShader is a CPU renderer in headless Chromium. Keep the CSS arena
+    // size unchanged while using a quarter-resolution WebGL backing store so the
+    // long real-combat soak remains practical on constrained CI hosts.
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 0.25 })
     const diagnostics = {
       scheduled: 0,
       fired: 0,
@@ -88,10 +92,13 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
         diagnostics.fired++
         diagnostics.pending--
         diagnostics.lastFireAt = performance.now()
-        virtualTime += 100
+        // launch() awaits WASM setup before beginLoop() records its baseline.
+        // Rebase before stepping virtual time so the accelerated clock cannot
+        // start behind that baseline and leave the simulation at tick zero.
+        virtualTime = Math.max(virtualTime, performance.now()) + 100
         diagnostics.lastFrameTime = virtualTime
         callback(virtualTime)
-      }, 16)
+      }, 0)
     }
     window.cancelAnimationFrame = handle => {
       window.clearTimeout(handle)
@@ -169,7 +176,7 @@ async function readUntilActiveAt(page: import('@playwright/test').Page, targetTi
     }))
     return latest.tick >= targetTick && latest.enemies > 0 ? latest.tick : 0
     }, {
-      timeout: 15_000,
+      timeout: 60_000,
       intervals: [50, 100, 250, 500],
       message: `W01 combat did not reach active tick ${targetTick}`,
     }).toBeGreaterThanOrEqual(targetTick)

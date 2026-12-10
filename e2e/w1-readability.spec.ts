@@ -38,7 +38,7 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
     window.requestAnimationFrame = callback => {
       if (!accelerateCombat) return nativeRequestAnimationFrame(callback)
       return window.setTimeout(() => {
-        virtualTime += 100
+        virtualTime = Math.max(virtualTime, performance.now()) + 100
         callback(virtualTime)
       }, 16)
     }

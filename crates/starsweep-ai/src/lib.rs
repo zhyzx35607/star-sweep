@@ -490,11 +490,59 @@ struct WeaponSynergyWeapon {
     element_mask: u8,
 }
 
+/// Per-ship lookup tables for the target-dependent parts of weapon synergy.
+/// The auction evaluates each ship-target pair once, so amortizing the small
+/// role/mask checks here avoids repeating them for every virus in the wave.
+struct WeaponSynergyProfile {
+    role_bonus_by_target_flags: [u8; 16],
+    element_bonus_by_compatible_mask: [u8; 64],
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct TargetAuctionValue {
     species_bonus: f32,
     health_penalty: f32,
     compatible_weapon_mask: u8,
+    weapon_synergy_flags: u8,
+}
+
+impl WeaponSynergyProfile {
+    fn for_weapons(weapons: [Option<WeaponSynergyWeapon>; 2]) -> Self {
+        let mut role_bonus_by_target_flags = [0_u8; 16];
+        for (flags, bonus) in role_bonus_by_target_flags.iter_mut().enumerate() {
+            for weapon in weapons.into_iter().flatten() {
+                *bonus = (*bonus).max(match weapon.role {
+                    WeaponRole::Precision if flags & 0b0001 != 0 => 28,
+                    WeaponRole::Precision if flags & 0b0100 != 0 => 24,
+                    WeaponRole::Area if flags & 0b0010 != 0 => 14,
+                    WeaponRole::Control if flags & 0b1000 != 0 => 18,
+                    WeaponRole::Support if flags & 0b0001 != 0 => 10,
+                    _ => 0,
+                });
+            }
+        }
+
+        let mut element_bonus_by_compatible_mask = [0_u8; 64];
+        for (compatible_mask, bonus) in element_bonus_by_compatible_mask.iter_mut().enumerate() {
+            for weapon in weapons.into_iter().flatten() {
+                if weapon.element_mask & compatible_mask as u8 != 0 {
+                    *bonus += 65;
+                }
+            }
+        }
+
+        Self {
+            role_bonus_by_target_flags,
+            element_bonus_by_compatible_mask,
+        }
+    }
+
+    fn bonus(&self, target: TargetAuctionValue) -> f32 {
+        f32::from(self.role_bonus_by_target_flags[target.weapon_synergy_flags as usize])
+            + f32::from(
+                self.element_bonus_by_compatible_mask[target.compatible_weapon_mask as usize],
+            )
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1623,6 +1671,16 @@ fn auction_targets(
             species_bonus: species_priority(target.kind),
             health_penalty: target.hit_points.max(0.0) as f32 * 0.001,
             compatible_weapon_mask: reaction_compatible_weapon_mask(target.active_elements),
+            weapon_synergy_flags: u8::from(target.rank_priority >= 3.0)
+                | (u8::from(target.rank_priority <= 1.0) << 1)
+                | (u8::from(matches!(
+                    target.kind,
+                    VirusId::Healer | VirusId::Summoner | VirusId::Devourer
+                )) << 2)
+                | (u8::from(matches!(
+                    target.kind,
+                    VirusId::Fast | VirusId::Charger | VirusId::Reflector
+                )) << 3),
         };
     }
     // The auction revisits the same ship-target pairs across all bid rounds,
@@ -1651,6 +1709,7 @@ fn auction_targets(
                 }
             })
         });
+        let synergy_profile = WeaponSynergyProfile::for_weapons(synergy_weapons);
         for &target_index in eligible_targets.iter() {
             scores[ship_slot * target_count + target_index] = assignment_score(
                 perception.viruses[target_index],
@@ -1658,7 +1717,7 @@ fn auction_targets(
                 ship.position,
                 personality,
                 role,
-                synergy_weapons,
+                &synergy_profile,
             );
         }
     }
@@ -2692,7 +2751,7 @@ fn assignment_score(
     position: Vec2,
     personality: AIPersonality,
     role: TacticalRole,
-    weapons: [Option<WeaponSynergyWeapon>; 2],
+    synergy_profile: &WeaponSynergyProfile,
 ) -> f32 {
     let distance_squared = (target.position - position).length_squared();
     let specialist_bonus = match role {
@@ -2708,7 +2767,7 @@ fn assignment_score(
         + personality.aggression * 8.0
         + specialist_bonus
         + target_value.species_bonus
-        + weapon_synergy(target, weapons, target_value.compatible_weapon_mask)
+        + synergy_profile.bonus(target_value)
         // Ghosts in their active phase ignore projectiles. Keep that target
         // below ordinary targets even when rank and element bonuses stack.
         - if target.phased {
@@ -2739,42 +2798,6 @@ fn species_priority(kind: VirusId) -> f32 {
         VirusId::Shield | VirusId::Reflector => 12.0,
         _ => 0.0,
     }
-}
-
-fn weapon_synergy(
-    target: TargetObservation,
-    weapons: [Option<WeaponSynergyWeapon>; 2],
-    compatible_weapon_mask: u8,
-) -> f32 {
-    let mut bonus = 0.0_f32;
-    for weapon in weapons.into_iter().flatten() {
-        bonus = bonus.max(match weapon.role {
-            WeaponRole::Precision if target.rank_priority >= 3.0 => 28.0,
-            WeaponRole::Precision
-                if matches!(
-                    target.kind,
-                    VirusId::Healer | VirusId::Summoner | VirusId::Devourer
-                ) =>
-            {
-                24.0
-            }
-            WeaponRole::Area if target.rank_priority <= 1.0 => 14.0,
-            WeaponRole::Control
-                if matches!(
-                    target.kind,
-                    VirusId::Fast | VirusId::Charger | VirusId::Reflector
-                ) =>
-            {
-                18.0
-            }
-            WeaponRole::Support if target.rank_priority >= 3.0 => 10.0,
-            _ => 0.0,
-        });
-        if weapon.element_mask & compatible_weapon_mask != 0 {
-            bonus += 65.0;
-        }
-    }
-    bonus
 }
 
 #[cfg(test)]
@@ -3039,6 +3062,70 @@ mod tests {
         let gunship = AIPersonality::GUNSHIP.sanitized();
         assert!(vanguard.aggression > sniper.aggression);
         assert!(guardian.rescue_devotion > gunship.rescue_devotion);
+    }
+
+    #[test]
+    fn cached_weapon_synergy_matches_pairwise_scoring_for_all_target_masks() {
+        let roles = [
+            None,
+            Some(WeaponRole::Ricochet),
+            Some(WeaponRole::Area),
+            Some(WeaponRole::Precision),
+            Some(WeaponRole::Escort),
+            Some(WeaponRole::Support),
+            Some(WeaponRole::Control),
+            Some(WeaponRole::Chain),
+            Some(WeaponRole::Blade),
+            Some(WeaponRole::Ultimate),
+        ];
+        let weapon_masks = [0, 1, 2, 7, 16, 32, 63];
+        let target_flags = [0, 1, 2, 4, 5, 6, 8, 9, 10];
+
+        for first_role in roles {
+            for second_role in roles {
+                for first_mask in weapon_masks {
+                    for second_mask in weapon_masks {
+                        let weapons = [
+                            first_role.map(|role| WeaponSynergyWeapon {
+                                role,
+                                element_mask: first_mask,
+                            }),
+                            second_role.map(|role| WeaponSynergyWeapon {
+                                role,
+                                element_mask: second_mask,
+                            }),
+                        ];
+                        let profile = WeaponSynergyProfile::for_weapons(weapons);
+
+                        for target_flags in target_flags {
+                            for compatible_mask in 0..64 {
+                                let mut expected_role = 0.0_f32;
+                                let mut expected_element = 0.0_f32;
+                                for weapon in weapons.into_iter().flatten() {
+                                    expected_role = expected_role.max(match weapon.role {
+                                        WeaponRole::Precision if target_flags & 0b0001 != 0 => 28.0,
+                                        WeaponRole::Precision if target_flags & 0b0100 != 0 => 24.0,
+                                        WeaponRole::Area if target_flags & 0b0010 != 0 => 14.0,
+                                        WeaponRole::Control if target_flags & 0b1000 != 0 => 18.0,
+                                        WeaponRole::Support if target_flags & 0b0001 != 0 => 10.0,
+                                        _ => 0.0,
+                                    });
+                                    if weapon.element_mask & compatible_mask != 0 {
+                                        expected_element += 65.0;
+                                    }
+                                }
+                                let target = TargetAuctionValue {
+                                    compatible_weapon_mask: compatible_mask,
+                                    weapon_synergy_flags: target_flags,
+                                    ..TargetAuctionValue::default()
+                                };
+                                assert_eq!(profile.bonus(target), expected_role + expected_element);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -295,7 +295,7 @@ class MockOscillatorNode extends MockAudioNode {
 const mockAudioContexts: MockAudioContext[] = []
 
 class MockAudioContext {
-  readonly currentTime = 1
+  currentTime = 1
   readonly sampleRate = 44_100
   readonly destination = new MockAudioNode()
   readonly state: AudioContextState = 'running'
@@ -325,7 +325,7 @@ describe('procedural audio runtime', () => {
     expect(() => audio.unlock()).not.toThrow()
   })
 
-  it('uses a window-independent timer and clamps direct stereo pan inputs', () => {
+  it('uses a window-independent timer, clamps direct pan inputs, and coalesces W1 ricochet audio', () => {
     vi.useFakeTimers()
     vi.stubGlobal('AudioContext', MockAudioContext)
     mockAudioContexts.length = 0
@@ -338,6 +338,17 @@ describe('procedural audio runtime', () => {
 
     expect(mockAudioContexts).toHaveLength(1)
     expect(mockAudioContexts[0]!.panners.map(panner => panner.pan.value)).toEqual([0, 0, 1])
+
+    audio.play('w1')
+    const context = mockAudioContexts[0]!
+    const afterFirstW1 = context.panners.length
+    audio.play('w1')
+    context.currentTime += .05
+    audio.play('w1')
+    expect(context.panners).toHaveLength(afterFirstW1)
+    context.currentTime += .026
+    audio.play('w1')
+    expect(context.panners).toHaveLength(afterFirstW1 + 1)
 
     const pannerCount = mockAudioContexts[0]!.panners.length
     audio.setMuted(true)

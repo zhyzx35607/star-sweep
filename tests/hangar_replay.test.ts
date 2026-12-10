@@ -3,6 +3,7 @@ import {
   HANGAR_EVOLUTIONS,
   HANGAR_FUSIONS,
   HANGAR_SQUAD_PRESETS,
+  hangarWeaponChoices,
   hangarUpgradePreview,
   hangarWeaponBuildMap,
   validateHangarConfig,
@@ -28,6 +29,31 @@ function validReplayCode(): string {
 }
 
 describe('Hangar configuration', () => {
+  it('shows disabled weapon choices with their exact unlock and duplicate reasons', () => {
+    const primary = hangarWeaponChoices(false, 1)
+    expect(primary[0]).toMatchObject({
+      value: '0', label: 'W01 · 能量炮', disabled: false, requirements: [],
+    })
+    expect(primary[2]).toMatchObject({
+      value: '2',
+      label: 'W03 · 轨道激光（🔒 需达到第 10 关解锁）',
+      disabled: true,
+      requirements: ['需达到第 10 关解锁'],
+    })
+
+    const support = hangarWeaponChoices(true, 1, 0)
+    expect(support[0]).toMatchObject({ value: '', label: '无协战武器', disabled: false })
+    expect(support[1]).toMatchObject({
+      value: '0',
+      label: 'W01 · 能量炮（🔒 第 30 关开放协战位；不可选：与当前主武器相同）',
+      disabled: true,
+      requirements: ['第 30 关开放协战位'],
+    })
+    expect(support[3]?.requirements).toEqual([
+      '第 30 关开放协战位', '第 10 关解锁「轨道激光」',
+    ])
+  })
+
   it('normalizes a complete multi-ship sortie and keeps each slot bounded', () => {
     const config = validateHangarConfig({
       mode: 'campaign',
