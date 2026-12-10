@@ -34,7 +34,6 @@ import {
   seekWasmReplay,
   takeOverWasmReplay,
   validateReplayCode,
-  type ReplayRecord,
   type ReplayRuntimeCommand,
   type ReplayRuntimeEventDetail,
 } from './replay-theatre'
@@ -323,10 +322,6 @@ function localizedError(error: unknown, fallback: string): string {
   return /[\u3400-\u9fff]/u.test(message) ? message : fallback
 }
 
-function runModeLabel(mode: string): string {
-  return ({ campaign: '战役', endless: '无尽', 'boss-rush': 'Boss 车轮战', daily: '每日挑战' } as Record<string, string>)[mode] ?? '未知模式'
-}
-
 function unlockHangarAudio(): void {
   audio.setScene('hangar')
   audio.unlock()
@@ -432,6 +427,9 @@ function closeControlsTutorial(): void {
 function showAutomaticTutorialOnce(): void {
   if (automaticTutorialShown) return
   automaticTutorialShown = true
+  // A fixed guide obscures too much of the small battlefield on phones. Keep
+  // first-run help available from 操作指南, which opens it as a modal on demand.
+  if (window.matchMedia('(max-width: 760px)').matches) return
   try {
     if (window.localStorage.getItem('starsweep.controls-tutorial.v1') === 'complete') return
   } catch {
@@ -1465,13 +1463,6 @@ bindHangarConfigurationEvents(window, async config => {
     throw new Error(localizedError(error, '出击配置载入失败，请检查引擎资源后重试。'))
   }
   return '出击配置已载入，点击「开始出击」启动战斗。'
-})
-
-window.addEventListener('starsweep:replay-selected', event => {
-  const record = (event as CustomEvent<ReplayRecord>).detail
-  // Selecting an entry only previews it in the theatre; it does not replace
-  // the currently running campaign or its live status.
-  if (record && replayPlayback) status.textContent = `已选择回放 · ${runModeLabel(record.mode)} · 第 ${record.level} 关`
 })
 
 window.addEventListener('starsweep:replay-ghost', event => {

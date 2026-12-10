@@ -9,6 +9,7 @@ const PROJECTILE_GRID_CELLS: usize = PROJECTILE_GRID_COLS * PROJECTILE_GRID_ROWS
 const PROJECTILE_MAX_INDEXED_RADIUS: f32 = 16.0;
 const PROJECTILE_GRID_NODES: usize = MAX_VIRUSES;
 const EMPTY: u32 = u32::MAX;
+const PROJECTILE_GRID_SMALL_QUERY_CELLS: usize = 16;
 
 /// Fine, fixed-storage broadphase dedicated to swept projectile/body contacts.
 /// Other weapon-area queries keep using the general 48px spatial grid. Finer
@@ -77,28 +78,51 @@ impl ProjectileVirusGrid {
         let min_row = cell(search_bounds.min.y, PROJECTILE_GRID_ROWS);
         let max_row = cell(search_bounds.max.y, PROJECTILE_GRID_ROWS);
         let col_count = max_col - min_col + 1;
-        let col_mask = ((1_u32 << col_count) - 1) << min_col;
         let row_count = max_row - min_row + 1;
-        let row_mask = ((1_u64 << row_count) - 1) << min_row;
-        let mut occupied_rows = self.occupied_rows & row_mask;
-        while occupied_rows != 0 {
-            let row = occupied_rows.trailing_zeros() as usize;
-            occupied_rows &= occupied_rows - 1;
-            let mut occupied = self.row_occupied[row] & col_mask;
-            let row_start = row * PROJECTILE_GRID_COLS;
-            while occupied != 0 {
-                let col = occupied.trailing_zeros() as usize;
-                occupied &= occupied - 1;
-                let mut node = self.cell_head[row_start + col];
-                while node != EMPTY {
-                    let node_index = node as usize;
-                    let entity = unpack_entity(self.node_entity[node_index]);
-                    node = self.next_node[node_index];
-                    // The expanded bounds are only needed to locate cells by
-                    // entity center. Refine against the actual query so
-                    // targets outside it do not trigger unnecessary CCD.
-                    if self.overlaps_bounds(entity.index(), bounds) {
-                        visit(entity);
+        if row_count * col_count <= PROJECTILE_GRID_SMALL_QUERY_CELLS {
+            // Most projectile legs cover only a handful of cells. Direct
+            // row-major head loads avoid two bit-mask scans for these small
+            // ranges while preserving cell and linked-list visit order.
+            for row in min_row..=max_row {
+                let row_start = row * PROJECTILE_GRID_COLS;
+                for col in min_col..=max_col {
+                    let mut node = self.cell_head[row_start + col];
+                    while node != EMPTY {
+                        let node_index = node as usize;
+                        let entity = unpack_entity(self.node_entity[node_index]);
+                        node = self.next_node[node_index];
+                        // The expanded bounds are only needed to locate cells
+                        // by entity center. Refine against the actual query so
+                        // targets outside it do not trigger unnecessary CCD.
+                        if self.overlaps_bounds(entity.index(), bounds) {
+                            visit(entity);
+                        }
+                    }
+                }
+            }
+        } else {
+            let col_mask = ((1_u32 << col_count) - 1) << min_col;
+            let row_mask = ((1_u64 << row_count) - 1) << min_row;
+            let mut occupied_rows = self.occupied_rows & row_mask;
+            while occupied_rows != 0 {
+                let row = occupied_rows.trailing_zeros() as usize;
+                occupied_rows &= occupied_rows - 1;
+                let mut occupied = self.row_occupied[row] & col_mask;
+                let row_start = row * PROJECTILE_GRID_COLS;
+                while occupied != 0 {
+                    let col = occupied.trailing_zeros() as usize;
+                    occupied &= occupied - 1;
+                    let mut node = self.cell_head[row_start + col];
+                    while node != EMPTY {
+                        let node_index = node as usize;
+                        let entity = unpack_entity(self.node_entity[node_index]);
+                        node = self.next_node[node_index];
+                        // The expanded bounds are only needed to locate cells
+                        // by entity center. Refine against the actual query so
+                        // targets outside it do not trigger unnecessary CCD.
+                        if self.overlaps_bounds(entity.index(), bounds) {
+                            visit(entity);
+                        }
                     }
                 }
             }
@@ -383,6 +407,50 @@ mod tests {
                 entity_id(30),
                 entity_id(20),
                 entity_id(10),
+                entity_id(50)
+            ]
+        );
+    }
+
+    #[test]
+    fn small_query_preserves_row_major_and_overflow_visit_order() {
+        let mut grid = ProjectileVirusGrid::new();
+        grid.rebuild([
+            (
+                entity_id(10),
+                Aabb::new(Vec2::new(20.0, 20.0), Vec2::new(24.0, 24.0)),
+            ),
+            (
+                entity_id(20),
+                Aabb::new(Vec2::new(20.0, 20.0), Vec2::new(24.0, 24.0)),
+            ),
+            (
+                entity_id(30),
+                Aabb::new(Vec2::new(30.0, 20.0), Vec2::new(34.0, 24.0)),
+            ),
+            (
+                entity_id(40),
+                Aabb::new(Vec2::new(20.0, 30.0), Vec2::new(24.0, 34.0)),
+            ),
+            (
+                entity_id(50),
+                Aabb::new(Vec2::new(14.0, 14.0), Vec2::new(50.0, 50.0)),
+            ),
+        ]);
+
+        let mut visited = Vec::new();
+        grid.query_aabb(
+            Aabb::new(Vec2::new(16.0, 16.0), Vec2::new(32.0, 32.0)),
+            |entity| visited.push(entity),
+        );
+
+        assert_eq!(
+            visited,
+            [
+                entity_id(20),
+                entity_id(10),
+                entity_id(30),
+                entity_id(40),
                 entity_id(50)
             ]
         );

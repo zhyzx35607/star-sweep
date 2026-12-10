@@ -74,12 +74,35 @@ test('recorded sorties can be replayed, inspected, resumed, and exported', async
   await expect(page.locator('#replayNotice')).toHaveText('回放位置已更新。')
   await expect(page.locator('#replayTick')).toHaveText(`${takeoverTick} / ${totalTicks}`)
 
-  await page.locator('#replaySpeed').selectOption('2')
+  await page.locator('#replaySpeed').selectOption('0.25')
   await page.getByRole('button', { name: '播放录像' }).click()
   await expect.poll(() => page.evaluate(tick =>
     (window as Window & { __replayStates?: { tick: number; playing: boolean }[] }).__replayStates
       ?.some(state => state.playing && state.tick > tick) ?? false,
   takeoverTick)).toBe(true)
+
+  // Selecting a replay while its playback owns the simulation must leave the
+  // combat status alone; the theatre itself already reports the selection.
+  await page.evaluate(() => {
+    const probe = window as Window & {
+      __replaySelectionSnapshot?: { status: string | null; notice: string | null }
+    }
+    window.addEventListener('starsweep:replay-selected', () => {
+      probe.__replaySelectionSnapshot = {
+        status: document.querySelector('#status')?.textContent ?? null,
+        notice: document.querySelector('#replayNotice')?.textContent ?? null,
+      }
+    }, { once: true })
+  })
+  await page.locator('#replayList .replay-entry').click()
+  const selectionSnapshot = await page.evaluate(() =>
+    (window as Window & { __replaySelectionSnapshot?: { status: string | null; notice: string | null } })
+      .__replaySelectionSnapshot,
+  )
+  expect(selectionSnapshot).toEqual({
+    status: '引擎运行中 · 60 Hz',
+    notice: 'Replay loaded. Start playback to inspect the recording.',
+  })
 
   const tickBeforeTakeover = Number((await page.locator('#score').textContent())?.match(/帧\s+(\d+)/)?.[1] ?? 0)
   await page.getByRole('button', { name: '从此帧接管' }).click()

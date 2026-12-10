@@ -19,7 +19,7 @@ type CombatSample = {
 
 test('W01 stacked combat never washes the rendered arena out to white', async ({ page }) => {
   test.skip(test.info().project.name !== 'desktop-chromium', 'Dense combat pixel sampling runs in desktop Chromium.')
-  test.setTimeout(180_000)
+  test.setTimeout(300_000)
 
   await page.addInitScript(() => {
     // SwiftShader is a CPU renderer in headless Chromium. Keep the CSS arena
@@ -72,9 +72,15 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
 
     // Keep the real WASM simulation and renderer active while advancing six
     // game ticks per browser frame. The frame clock is accelerated only after
-    // the real Start control is clicked.
+    // the real Start control is clicked. This test-only clock shim removes the
+    // app's normal 100ms catch-up cap so each expensive WebGL frame can cover
+    // up to one second of real simulation without changing WASM/game rules.
     let accelerateCombat = false
     let virtualTime = performance.now()
+    const nativeMin = Math.min.bind(Math)
+    Math.min = ((...values: number[]) => values[0] === 100 && (values[1] ?? 0) > 100
+      ? values[1]!
+      : nativeMin(...values)) as typeof Math.min
     const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
     const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
     window.requestAnimationFrame = callback => {
@@ -95,7 +101,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
         // launch() awaits WASM setup before beginLoop() records its baseline.
         // Rebase before stepping virtual time so the accelerated clock cannot
         // start behind that baseline and leave the simulation at tick zero.
-        virtualTime = Math.max(virtualTime, performance.now()) + 100
+        virtualTime = Math.max(virtualTime, performance.now()) + 1_000
         diagnostics.lastFrameTime = virtualTime
         callback(virtualTime)
       }, 0)
@@ -177,7 +183,7 @@ async function readUntilActiveAt(page: import('@playwright/test').Page, targetTi
     }))
     return latest.tick >= targetTick && latest.enemies > 0 ? latest.tick : 0
     }, {
-      timeout: 60_000,
+      timeout: 120_000,
       intervals: [50, 100, 250, 500],
       message: `W01 combat did not reach active tick ${targetTick}`,
     }).toBeGreaterThanOrEqual(targetTick)
