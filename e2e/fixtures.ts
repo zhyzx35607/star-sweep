@@ -61,9 +61,14 @@ export async function selectCockpitTab(page: Page, radioId: string, label: strin
     if (!(await toolsMenu.evaluate(element => (element as HTMLDetailsElement).open))) {
       await toolsMenu.locator(':scope > summary').click()
     }
-    await toolsMenu.locator('.cockpit-tab').filter({ hasText: label }).click()
-  } else {
-    await page.locator('.cockpit-tab.is-primary-tab').filter({ hasText: label }).click()
   }
-  await expect(page.locator(radioId)).toBeChecked()
+
+  // Target the visible label that owns the requested radio. Matching a tab
+  // only by text/class can select the wrong view when menus are open or when
+  // the page is under load; the radio id is the authoritative tab identity.
+  const radio = page.locator(radioId)
+  const tabLabel = page.locator(`label.cockpit-tab:has(> ${radioId})`)
+  await expect(tabLabel).toHaveCount(1)
+  await tabLabel.click()
+  await expect(radio).toBeChecked()
 }

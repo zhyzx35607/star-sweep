@@ -114,7 +114,7 @@ button {
   margin-left: 7px;
   color: var(--cyan);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.14em;
 }
 
@@ -125,7 +125,7 @@ button {
   gap: 8px;
   margin-left: auto;
   color: #a4b3cb;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.08em;
   text-align: right;
 }
@@ -292,7 +292,7 @@ button {
 .index {
   margin: 0;
   color: var(--cyan);
-  font-size: 9px;
+  font-size: 12px;
   text-transform: uppercase;
 }
 
@@ -337,7 +337,7 @@ button {
   background: linear-gradient(135deg, #77f3dc, #52d7d9);
   box-shadow: 0 0 20px rgba(54, 218, 214, 0.13);
   color: #041116;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
 }
 
@@ -360,7 +360,7 @@ button {
   border: 1px solid var(--line);
   background: rgba(9, 16, 33, 0.78);
   color: #bdcbe0;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .quiet:hover:not(:disabled) {
@@ -385,7 +385,7 @@ button {
 .audio-controls {
   position: relative;
   z-index: 8;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .audio-controls summary {
@@ -438,7 +438,7 @@ button {
   align-items: center;
   gap: 8px;
   color: #9aa9c0;
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .volume input {
@@ -462,13 +462,28 @@ button {
   box-shadow: inset 0 1px rgba(255, 255, 255, 0.03);
 }
 
+/* Keep solo arcade mode focused while leaving the squad-size opt-in visible. */
+.squad-advanced-body:has(#squadSize option[value="1"]:checked) .wireframe-toggle,
+.squad-advanced-body:has(#squadSize option[value="1"]:checked) .command-heading,
+.squad-advanced-body:has(#squadSize option[value="1"]:checked) .command-wheel,
+.squad-advanced-body:has(#squadSize option[value="1"]:checked) .squad-readout {
+  display: none;
+}
+
+.squad-advanced-body:has(#squadSize option[value="1"]:checked)::after {
+  content: "选择 2 艘以上可启用小队战术与 AI 战术线框";
+  color: #8fa2c1;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .squad-config {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   color: #9ba8c2;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.07em;
 }
 
@@ -485,7 +500,7 @@ button {
   border-radius: 4px;
   background: #080e20;
   color: var(--text);
-  font: 11px "Noto Sans SC", "PingFang SC", sans-serif;
+  font: 12px "Noto Sans SC", "PingFang SC", sans-serif;
 }
 
 .squad-config select {
@@ -498,7 +513,7 @@ button {
   justify-content: space-between;
   margin-top: 2px;
   color: #b2bfd5;
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .command-heading span:last-child {
@@ -525,13 +540,13 @@ button {
   background: rgba(9, 17, 36, 0.9);
   color: #9daac3;
   cursor: pointer;
-  font-size: 9px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
 .command-button kbd {
   color: var(--cyan);
-  font: 9px var(--mono);
+  font: 12px var(--mono);
 }
 
 .command-button:hover,
@@ -549,7 +564,7 @@ button {
   overflow: hidden;
   margin: 0;
   color: #8494b0;
-  font-size: 8px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -622,7 +637,7 @@ button {
   justify-content: space-between;
   gap: 10px;
   color: #8194ae;
-  font: 8px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.08em;
   pointer-events: none;
 }
@@ -644,7 +659,7 @@ button {
 
 .viewport-head select {
   padding: 3px 5px;
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .viewport-foot {
@@ -676,7 +691,7 @@ button {
   border-radius: 5px;
   background: rgba(5, 10, 25, 0.7);
   color: #91a4bd;
-  font: 8px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.045em;
   backdrop-filter: blur(8px);
 }
@@ -703,7 +718,7 @@ button {
   border-radius: 4px;
   background: rgba(40, 12, 42, 0.54);
   color: #f097d4;
-  font: 7px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.08em;
 }
 
@@ -761,7 +776,7 @@ button {
   border-radius: 5px;
   background: rgba(22, 17, 19, .72);
   color: #ffd692;
-  font: 7px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: .05em;
 }
 
@@ -787,7 +802,7 @@ button {
   border-radius: 4px;
   background: rgba(5, 10, 25, 0.58);
   color: #9eb3ce;
-  font-size: 7px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -802,7 +817,7 @@ button {
   box-shadow: 0 0 16px rgba(54, 218, 214, 0.14);
   color: #9cfff1;
   cursor: pointer;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.06em;
   pointer-events: auto;
   touch-action: none;
@@ -833,7 +848,7 @@ button {
   justify-content: space-between;
   gap: 12px;
   color: var(--cyan);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .controls-tutorial h2 {
@@ -895,7 +910,7 @@ button {
 .encyclopedia-panel > p,
 .balance-studio > p {
   color: #93a1b9;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.65;
 }
 
@@ -906,7 +921,7 @@ button {
 
 .hangar-field {
   color: #9ba8c2;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.065em;
 }
 
@@ -941,7 +956,7 @@ button {
   flex-wrap: wrap;
   gap: 8px 18px;
   color: #8c9db7;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
 }
 
 .upgrade-grid button,
@@ -981,7 +996,7 @@ button {
 
 .live-indicator {
   color: var(--cyan);
-  font-size: 8px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -996,7 +1011,7 @@ button {
   display: grid;
   gap: 6px;
   color: #aab7ce;
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .studio-controls select {
@@ -1008,7 +1023,7 @@ button {
   min-width: 160px;
   margin: 0;
   color: #94a3bc;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .cockpit .balance-studio {
@@ -1024,7 +1039,7 @@ button {
 
 .balance-config label {
   color: #aab7ce;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.055em;
 }
 
@@ -1036,7 +1051,7 @@ button {
 .studio-notice,
 .studio-progress {
   color: #9bb0ca;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
 }
 
 .studio-results h3 {
@@ -1045,7 +1060,7 @@ button {
 
 .studio-results details {
   color: #9aa9c4;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
 }
 
 .file-control {
@@ -1059,7 +1074,7 @@ button {
   background: rgba(9, 16, 33, 0.78);
   color: #bdcbe0;
   cursor: pointer;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .file-control input {
@@ -1098,7 +1113,7 @@ button {
   }
 
   .console-heading .eyebrow {
-    font-size: 8px;
+    font-size: 12px;
   }
 
   .sortie-console h1 {
@@ -1111,7 +1126,7 @@ button {
   .sortie-console h1 em {
     display: inline;
     margin: 0 0 0 5px;
-    font-size: 9px;
+    font-size: 12px;
     letter-spacing: 0.1em;
   }
 
@@ -1134,12 +1149,12 @@ button {
 
   .actions .launch {
     padding: 6px 8px;
-    font-size: 10px;
+    font-size: 12px;
   }
 
   .actions .quiet {
     padding: 5px 7px;
-    font-size: 9px;
+    font-size: 12px;
   }
 
   .audio-controls summary {
@@ -1156,7 +1171,7 @@ button {
 
   .squad-config {
     gap: 6px;
-    font-size: 8px;
+    font-size: 12px;
   }
 
   .squad-config select {
@@ -1165,7 +1180,7 @@ button {
   }
 
   .command-heading {
-    font-size: 8px;
+    font-size: 12px;
   }
 
   .command-wheel {
@@ -1175,15 +1190,15 @@ button {
   .command-button {
     min-height: 32px;
     gap: 1px;
-    font-size: 7px;
+    font-size: 12px;
   }
 
   .command-button kbd {
-    font-size: 8px;
+    font-size: 12px;
   }
 
   .squad-readout {
-    font-size: 7px;
+    font-size: 12px;
   }
 }
 
@@ -1217,17 +1232,17 @@ button {
   }
 
   .wordmark {
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .wordmark span {
     margin-left: 3px;
-    font-size: 9px;
+    font-size: 12px;
   }
 
   .status {
     gap: 5px;
-    font-size: 7px;
+    font-size: 12px;
   }
 
   .cockpit-tabs {
@@ -1238,7 +1253,7 @@ button {
   .cockpit-tab {
     min-height: 40px;
     border-radius: 5px;
-    font-size: clamp(10px, 2.85vw, 12px);
+    font-size: clamp(12px, 2.85vw, 12px);
     letter-spacing: 0;
   }
 
@@ -1331,27 +1346,27 @@ button {
   }
 
   .squad-config {
-    font-size: 8px;
+    font-size: 12px;
   }
 
   .squad-config select {
     width: 105px;
     padding: 5px 6px;
-    font-size: 10px;
+    font-size: 12px;
   }
 
   .command-heading {
-    font-size: 8px;
+    font-size: 12px;
   }
 
   .command-button {
     min-height: 42px;
     gap: 1px;
-    font-size: 8px;
+    font-size: 12px;
   }
 
   .squad-readout {
-    font-size: 7px;
+    font-size: 12px;
   }
 
   .arcade-hud {
@@ -1363,11 +1378,11 @@ button {
   .telemetry-row {
     gap: 6px;
     padding: 4px 6px;
-    font-size: 7px;
+    font-size: 12px;
   }
 
   .boss-hud-label {
-    font-size: 6px;
+    font-size: 12px;
     gap: 5px;
     padding: 3px 5px;
   }
@@ -1381,7 +1396,7 @@ button {
   }
 
   .overdrive-hud {
-    font-size: 7px;
+    font-size: 12px;
     gap: 5px;
     padding: 3px 6px;
   }
@@ -1392,7 +1407,7 @@ button {
 
   .readout {
     max-width: calc(100vw - 30px);
-    font-size: 6px;
+    font-size: 12px;
   }
 
   .viewport-head,
@@ -1415,7 +1430,7 @@ button {
     border: 1px solid rgba(134, 166, 214, 0.16);
     border-radius: 4px;
     background: rgba(5, 10, 25, 0.62);
-    font-size: 7px;
+    font-size: 12px;
   }
 
   .mobile-overdrive {
@@ -1472,7 +1487,7 @@ button {
 
 @media (max-width: 400px) {
   .cockpit-tab {
-    font-size: 10px;
+    font-size: 12px;
   }
 
   .actions {
@@ -1483,18 +1498,18 @@ button {
 
   .actions .launch {
     padding: 7px 8px;
-    font-size: 10px;
+    font-size: 12px;
   }
 
   .actions .quiet {
     min-width: 39px;
     padding: 6px 5px;
-    font-size: 9px;
+    font-size: 12px;
   }
 
   .audio-controls summary {
     padding: 0 6px;
-    font-size: 9px;
+    font-size: 12px;
   }
 
   .mute-button {
@@ -1505,7 +1520,7 @@ button {
 
   .telemetry-row {
     gap: 5px;
-    font-size: 7px;
+    font-size: 12px;
   }
 
   .cockpit .balance-config {
@@ -1516,7 +1531,7 @@ button {
 .cockpit .upgrade-preview {
   display: block;
   color: #9cb6d5;
-  font: 8px/1.55 var(--mono);
+  font: 12px/1.55 var(--mono);
   letter-spacing: 0;
   overflow-wrap: anywhere;
   white-space: pre-line;
@@ -1526,12 +1541,113 @@ button {
 .cockpit .upgrade-preview-note {
   margin: 8px 0 0;
   color: #83dcd7;
-  font: 9px/1.55 var(--mono);
+  font: 12px/1.55 var(--mono);
   letter-spacing: 0;
 }
 
 .cockpit .upgrade-preview-note {
   color: #8291aa;
+}
+
+/* Keep the battlefield broad while the console floats above its left edge. */
+@media (min-width: 761px) {
+  .sortie-view {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .viewport {
+    grid-column: 1;
+  }
+
+  .viewport #gameCanvas {
+    width: min(calc(100% - 20px), calc((100dvh - 132px) * 0.5625));
+    height: calc(100% - 50px);
+  }
+}
+
+/* Keep the live combat readouts legible across desktop and mobile sizes. */
+.status {
+  font-size: 12px;
+}
+
+.sortie-console h1 {
+  font-size: 16px;
+}
+
+.sortie-console h1 em,
+.console-heading .eyebrow,
+.viewport-head,
+.viewport-foot,
+.viewport-head select,
+.viewport-foot > span:last-child,
+.volume,
+.boss-hud-label,
+.overdrive-hud,
+.squad-console > summary,
+.squad-config,
+.squad-config select,
+.wireframe-toggle,
+.command-heading,
+.command-button,
+.command-button kbd,
+.squad-readout {
+  font-size: 12px;
+}
+
+.boss-health-track,
+.boss-stagger-track {
+  height: 6px;
+}
+
+.overdrive-hud > i {
+  width: clamp(48px, 7vw, 84px);
+  height: 6px;
+}
+
+.readout {
+  max-width: min(420px, 48vw);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.viewport canvas.arena-hud-overlay {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+@media (max-width: 760px) {
+  .status {
+    font-size: 12px;
+  }
+
+  .sortie-console h1,
+  .sortie-console h1 em {
+    font-size: 12px;
+  }
+
+  .boss-health-track,
+  .boss-stagger-track {
+    height: 6px;
+  }
+
+  .squad-console > summary {
+    min-height: 42px;
+  }
+
+  .squad-config,
+  .squad-config select,
+  .wireframe-toggle,
+  .command-heading,
+  .command-button,
+  .command-button kbd,
+  .squad-readout {
+    font-size: 12px;
+  }
+
+  .command-button {
+    min-height: 42px;
+  }
 }
 
 .cockpit .weapon-build-map {
@@ -1561,7 +1677,7 @@ button {
 .cockpit .weapon-build-heading > p {
   margin: 0;
   color: #7e91ad;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
 }
 
 .cockpit .weapon-build-legend {
@@ -1575,7 +1691,7 @@ button {
   border: 1px solid rgba(134, 166, 214, 0.18);
   border-radius: 4px;
   color: #8b9bb6;
-  font: 8px var(--mono);
+  font: 12px var(--mono);
 }
 
 .cockpit .weapon-build-legend [data-map-legend="primary"],
@@ -1613,7 +1729,7 @@ button {
 .cockpit .weapon-map-subtitle {
   margin: 16px 0 8px;
   color: #9fb1cc;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   letter-spacing: 0.08em;
 }
 
@@ -1656,14 +1772,14 @@ button {
 .cockpit .weapon-map-code {
   display: block;
   color: #7185a3;
-  font: 8px var(--mono);
+  font: 12px var(--mono);
 }
 
 .cockpit .weapon-map-card strong {
   display: block;
   margin-top: 4px;
   color: #e1edff;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -1674,7 +1790,7 @@ button {
   display: block;
   margin-top: 5px;
   color: #8fd9dd;
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -1793,7 +1909,7 @@ body {
   border-radius: 999px;
   background: rgba(103, 242, 221, 0.14);
   color: #82f5e1;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .quick-guide-steps {
@@ -1831,7 +1947,7 @@ body {
   border-radius: 4px;
   background: rgba(18, 44, 66, 0.8);
   color: #8df8e6;
-  font: 11px var(--mono);
+  font: 12px var(--mono);
 }
 
 /* Interactive Welcome Overlay inside viewport before game starts */
@@ -1864,27 +1980,6 @@ body {
   text-align: center;
 }
 
-.welcome-ship-badge {
-  display: grid;
-  place-items: center;
-  width: 72px;
-  height: 72px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(103, 242, 221, 0.16), transparent 72%);
-  animation: welcomeFloat 3.2s ease-in-out infinite;
-}
-
-@keyframes welcomeFloat {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-5px); }
-}
-
-.welcome-eyebrow {
-  color: #7bf4e0;
-  font: 11px var(--mono);
-  letter-spacing: 0.16em;
-}
-
 .welcome-title {
   margin: -4px 0 0;
   color: #f4fbff;
@@ -1901,39 +1996,39 @@ body {
   line-height: 1.5;
 }
 
-.welcome-tips {
-  display: grid;
-  width: 100%;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.welcome-tip {
-  display: grid;
-  gap: 3px;
-  padding: 9px 6px;
-  border: 1px solid rgba(132, 174, 224, 0.18);
-  border-radius: 9px;
-  background: rgba(7, 15, 34, 0.76);
-}
-
-.welcome-tip strong {
-  color: #ecfbff;
-  font-size: 12.5px;
-  font-weight: 650;
-}
-
-.welcome-tip span {
-  color: #8fa6c6;
-  font-size: 11.5px;
-}
-
 .welcome-mode-switch {
   display: grid;
   width: 100%;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+
+.welcome-advanced {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+}
+
+.welcome-advanced > summary {
+  justify-self: center;
+  color: #91a7c5;
+  cursor: pointer;
+  font-size: 12px;
+  list-style: none;
+}
+
+.welcome-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.welcome-advanced > summary::after {
+  margin-left: 6px;
+  color: var(--cyan);
+  content: "⌄";
+}
+
+.welcome-advanced[open] > summary::after {
+  content: "⌃";
 }
 
 .welcome-mode-pill {
@@ -1959,12 +2054,11 @@ body {
 .welcome-cta-row {
   display: flex;
   width: 100%;
-  gap: 10px;
   margin-top: 2px;
 }
 
 .welcome-play-btn {
-  flex: 1.4;
+  flex: 1;
   min-height: 46px;
   padding: 10px 18px;
   border: 1px solid rgba(128, 255, 232, 0.75);
@@ -1982,32 +2076,6 @@ body {
 .welcome-play-btn:hover {
   filter: brightness(1.08);
   transform: translateY(-1px);
-}
-
-.welcome-guide-btn {
-  flex: 1;
-  min-height: 46px;
-  padding: 10px 14px;
-  border: 1px solid rgba(132, 174, 224, 0.34);
-  border-radius: 10px;
-  background: rgba(12, 25, 52, 0.85);
-  color: #d6e9ff;
-  cursor: pointer;
-  font-size: 13.5px;
-  font-weight: 650;
-  transition: border-color 140ms ease, background 140ms ease;
-}
-
-.welcome-guide-btn:hover {
-  border-color: rgba(103, 242, 221, 0.55);
-  background: rgba(24, 48, 82, 0.88);
-}
-
-.welcome-foot-hint {
-  margin: 0;
-  color: #7f97b8;
-  font-size: 11.5px;
-  line-height: 1.45;
 }
 
 /* Live In-Game Beginner Coach Pill */
@@ -2041,7 +2109,7 @@ body {
   border-radius: 999px;
   background: rgba(103, 242, 221, 0.2);
   color: #82fae5;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -2061,7 +2129,7 @@ body {
   background: rgba(18, 36, 66, 0.88);
   color: #cfe6ff;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: 12px;
   pointer-events: auto;
 }
 
@@ -2144,7 +2212,7 @@ body {
   }
 
   .command-heading {
-    font-size: 11.5px;
+    font-size: 12px;
   }
 
   .command-wheel {
@@ -2154,16 +2222,16 @@ body {
   .command-button {
     min-height: 40px;
     gap: 2px;
-    font-size: 11px;
+    font-size: 12px;
     border-radius: 6px;
   }
 
   .command-button kbd {
-    font-size: 10.5px;
+    font-size: 12px;
   }
 
   .squad-readout {
-    font-size: 11.5px;
+    font-size: 12px;
     color: #97aecb;
   }
 
@@ -2206,7 +2274,7 @@ body {
     left: 14px;
     min-height: 30px;
     padding: 0 12px;
-    font-size: 11.5px;
+    font-size: 12px;
   }
 
   .arcade-hud {
@@ -2224,7 +2292,7 @@ body {
   }
 
   .overdrive-hud {
-    font-size: 11.5px;
+    font-size: 12px;
   }
 
   .overdrive-hud > i {
@@ -2233,7 +2301,7 @@ body {
   }
 
   .readout {
-    font-size: 11px;
+    font-size: 12px;
   }
 }
 
@@ -2251,7 +2319,7 @@ body {
 
   .cockpit-tab {
     min-height: 40px;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .quick-guide-card {
@@ -2259,33 +2327,11 @@ body {
   }
 
   .welcome-card {
-    gap: 9px;
+    gap: 10px;
     padding: 16px 14px 14px;
   }
 
-  .welcome-ship-badge {
-    width: 52px;
-    height: 52px;
-  }
-
-  .welcome-tips {
-    gap: 5px;
-  }
-
-  .welcome-tip {
-    padding: 6px 4px;
-  }
-
-  .welcome-tip strong {
-    font-size: 11px;
-  }
-
-  .welcome-tip span {
-    font-size: 10px;
-  }
-
-  .welcome-play-btn,
-  .welcome-guide-btn {
+  .welcome-play-btn {
     min-height: 42px;
     font-size: 14px;
   }
@@ -2296,7 +2342,7 @@ body {
   }
 
   .coach-text {
-    font-size: 11.5px;
+    font-size: 12px;
   }
 }
 
@@ -2401,7 +2447,7 @@ body {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 5px 12px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -2412,7 +2458,7 @@ body {
 .boss-hud-label {
   align-items: center;
   min-height: 28px;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 @media (max-width: 760px) {
@@ -2433,7 +2479,7 @@ body {
     min-width: 90px;
     min-height: 42px;
     padding: 0 8px;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .cockpit-tools-list {
@@ -2453,7 +2499,7 @@ body {
     gap: 5px 9px;
     padding: 6px 8px;
     border-radius: 7px;
-    font-size: 10px;
+    font-size: 12px;
     line-height: 1.5;
     background: rgba(5, 10, 25, 0.88);
   }
@@ -2461,7 +2507,7 @@ body {
   .boss-hud-label {
     gap: 7px;
     padding: 4px 7px;
-    font-size: 10px;
+    font-size: 12px;
   }
 
   .boss-health-track {
@@ -2481,13 +2527,13 @@ body {
   .cockpit-tools-menu > summary {
     min-width: 82px;
     padding: 0 6px;
-    font-size: 10px;
+    font-size: 12px;
   }
 
   .telemetry-row {
     gap: 4px 7px;
     padding: 5px 6px;
-    font-size: 10px;
+    font-size: 12px;
   }
 }
 
@@ -2522,7 +2568,7 @@ body {
   .audio-controls[open] .volume {
     grid-template-columns: max-content minmax(28px, 1fr);
     gap: 4px;
-    font-size: 10px;
+    font-size: 12px;
     letter-spacing: 0;
   }
 
@@ -2628,12 +2674,25 @@ body {
   }
 }
 
-/* Give the battlefield the visual lead on desktop while keeping its portrait
-   play area centered between the console and the viewport edges. */
+/* Keep the portrait battlefield centered in the full desktop viewport. */
 @media (min-width: 761px) {
   .sortie-view {
-    grid-template-columns: clamp(250px, 22vw, 300px) minmax(0, 1fr);
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .sortie-console {
+    position: absolute;
+    inset: 12px auto auto 12px;
+    width: min(232px, calc(100% - 24px));
+    max-height: calc(100% - 24px);
+    overflow: auto;
+    padding: 10px;
+    border-color: rgba(103, 188, 220, 0.24);
+    border-radius: 8px;
+    background: rgba(6, 12, 27, 0.78);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3), inset 0 1px rgba(255, 255, 255, 0.04);
+    backdrop-filter: blur(12px);
   }
 
   .viewport #gameCanvas {
@@ -2725,10 +2784,7 @@ body {
   .quick-guide-head span,
   .quick-guide-steps b,
   .quick-guide-steps span,
-  .quick-guide-steps kbd,
-  .welcome-tip strong,
-  .welcome-tip span,
-  .welcome-foot-hint {
+  .quick-guide-steps kbd {
     font-size: 12px;
   }
 }

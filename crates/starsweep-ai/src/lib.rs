@@ -497,12 +497,6 @@ struct TargetAuctionValue {
     compatible_weapon_mask: u8,
 }
 
-#[derive(Clone, Copy, Default)]
-struct ThreatCellNode {
-    threat_index: u16,
-    next: u32,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct ThreatScoringProfile {
     critical_health_multiplier: f32,
@@ -555,9 +549,12 @@ fn threat_grid_ship_radius_bound(ships: &[ShipObservation]) -> f32 {
 struct ThreatGrid {
     // Index the union of each threat's four projected bounds once. Enemy
     // projectiles usually move less than one cell across the prediction
-    // horizon, so four independent grids duplicate nearly every node.
-    heads: [u32; THREAT_GRID_CELLS],
-    nodes: Vec<ThreatCellNode>,
+    // horizon, so four independent grids duplicate nearly every node. Each
+    // cell owns a contiguous range in `nodes`, which keeps the planner's hot
+    // threat-query loop cache-friendly.
+    cell_starts: [u32; THREAT_GRID_CELLS],
+    cell_ends: [u32; THREAT_GRID_CELLS],
+    nodes: Vec<u16>,
     global: Vec<usize>,
     /// Threat positions at the planner's fixed prediction horizons. Most
     /// threats are visited by several movement candidates, so computing their
@@ -576,7 +573,8 @@ impl ThreatGrid {
     }
 
     fn rebuild(&mut self, threats: &[Threat], ship_radius_bound: f32) {
-        self.heads.fill(u32::MAX);
+        self.cell_starts.fill(0);
+        self.cell_ends.fill(0);
         self.nodes.clear();
         self.global.clear();
         self.ship_radius_bound = if ship_radius_bound.is_finite() && ship_radius_bound > 0.0 {
@@ -607,6 +605,8 @@ impl ThreatGrid {
         if !self.enabled {
             return;
         }
+
+        let mut cell_counts = [0_u32; THREAT_GRID_CELLS];
         for (index, threat) in threats.iter().enumerate() {
             if threat.urgency <= 0.0 || !threat_has_finite_geometry(*threat) {
                 self.global.push(index);
@@ -652,12 +652,65 @@ impl ThreatGrid {
             for row in first_row..=last_row as usize {
                 for column in first_column..=last_column as usize {
                     let cell = row * THREAT_GRID_COLUMNS + column;
-                    let node_index = self.nodes.len() as u32;
-                    self.nodes.push(ThreatCellNode {
-                        threat_index: index as u16,
-                        next: self.heads[cell],
-                    });
-                    self.heads[cell] = node_index;
+                    cell_counts[cell] += 1;
+                }
+            }
+        }
+
+        let mut total_nodes = 0_u32;
+        for cell in 0..THREAT_GRID_CELLS {
+            self.cell_starts[cell] = total_nodes;
+            total_nodes += cell_counts[cell];
+            self.cell_ends[cell] = total_nodes;
+        }
+        self.nodes.resize(total_nodes as usize, 0);
+
+        let mut cell_cursors = self.cell_starts;
+        // The old head-linked lists were traversed in descending threat index
+        // order. Fill each contiguous bucket in that same order so floating
+        // point score accumulation and tie-breaking remain unchanged.
+        for (index, threat) in threats.iter().enumerate().rev() {
+            if threat.urgency <= 0.0 || !threat_has_finite_geometry(*threat) {
+                continue;
+            }
+            let influence_radius = self.projections[index].soft_radius;
+            if !influence_radius.is_finite() {
+                continue;
+            }
+            let projected_positions = &self.projections[index].positions;
+            let first_position = projected_positions[0];
+            let last_position = projected_positions[MOVEMENT_HORIZONS.len() - 1];
+            if !grid_position_is_indexable(first_position)
+                || !grid_position_is_indexable(last_position)
+            {
+                continue;
+            }
+            let min_x = first_position.x.min(last_position.x);
+            let min_y = first_position.y.min(last_position.y);
+            let max_x = first_position.x.max(last_position.x);
+            let max_y = first_position.y.max(last_position.y);
+            let min_column = ((min_x - influence_radius) / THREAT_CELL_SIZE).floor() as isize;
+            let max_column = ((max_x + influence_radius) / THREAT_CELL_SIZE).floor() as isize;
+            let min_row = ((min_y - influence_radius) / THREAT_CELL_SIZE).floor() as isize;
+            let max_row = ((max_y + influence_radius) / THREAT_CELL_SIZE).floor() as isize;
+            let first_column = min_column.max(0) as usize;
+            let last_column = max_column.min(THREAT_GRID_COLUMNS as isize - 1);
+            let first_row = min_row.max(0) as usize;
+            let last_row = max_row.min(THREAT_GRID_ROWS as isize - 1);
+            if first_column > last_column as usize || first_row > last_row as usize {
+                continue;
+            }
+            let cell_count =
+                (last_column as usize - first_column + 1) * (last_row as usize - first_row + 1);
+            if cell_count > 36 {
+                continue;
+            }
+            for row in first_row..=last_row as usize {
+                for column in first_column..=last_column as usize {
+                    let cell = row * THREAT_GRID_COLUMNS + column;
+                    let cursor = cell_cursors[cell] as usize;
+                    self.nodes[cursor] = index as u16;
+                    cell_cursors[cell] += 1;
                 }
             }
         }
@@ -721,13 +774,11 @@ impl ThreatGrid {
         let last_row = max_row.min(THREAT_GRID_ROWS as isize - 1) as usize;
         for row in first_row..=last_row {
             for column in first_column..=last_column {
-                let mut node_index = self.heads[row * THREAT_GRID_COLUMNS + column];
-                while node_index != u32::MAX {
-                    let node = self.nodes[node_index as usize];
-                    if !visit(usize::from(node.threat_index)) {
+                let cell = row * THREAT_GRID_COLUMNS + column;
+                for node_index in self.cell_starts[cell]..self.cell_ends[cell] {
+                    if !visit(usize::from(self.nodes[node_index as usize])) {
                         return;
                     }
-                    node_index = node.next;
                 }
             }
         }
@@ -737,7 +788,8 @@ impl ThreatGrid {
 impl Default for ThreatGrid {
     fn default() -> Self {
         Self {
-            heads: [u32::MAX; THREAT_GRID_CELLS],
+            cell_starts: [0; THREAT_GRID_CELLS],
+            cell_ends: [0; THREAT_GRID_CELLS],
             nodes: Vec::new(),
             global: Vec::new(),
             projections: Vec::new(),

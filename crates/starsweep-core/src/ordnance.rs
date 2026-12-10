@@ -157,6 +157,8 @@ pub(crate) const MAX_TRACE_LEGS: usize = 3;
 pub(crate) struct Trace {
     legs: [TraceLeg; MAX_TRACE_LEGS],
     len: u8,
+    bounds_min: Vec2,
+    bounds_max: Vec2,
 }
 
 impl Trace {
@@ -167,6 +169,15 @@ impl Trace {
     }
 
     fn push(&mut self, start: Vec2, end: Vec2, time_start: f32, time_end: f32) {
+        let leg_min = start.component_min(end);
+        let leg_max = start.component_max(end);
+        if self.len == 0 {
+            self.bounds_min = leg_min;
+            self.bounds_max = leg_max;
+        } else {
+            self.bounds_min = self.bounds_min.component_min(leg_min);
+            self.bounds_max = self.bounds_max.component_max(leg_max);
+        }
         self.legs[usize::from(self.len)] = TraceLeg {
             start,
             end,
@@ -178,6 +189,19 @@ impl Trace {
 
     pub(crate) fn legs(&self) -> &[TraceLeg] {
         &self.legs[..usize::from(self.len)]
+    }
+
+    pub(crate) fn overlaps_expanded_bounds(
+        &self,
+        bounds_min: Vec2,
+        bounds_max: Vec2,
+        padding: f32,
+    ) -> bool {
+        self.len > 0
+            && self.bounds_max.x + padding >= bounds_min.x
+            && self.bounds_min.x - padding <= bounds_max.x
+            && self.bounds_max.y + padding >= bounds_min.y
+            && self.bounds_min.y - padding <= bounds_max.y
     }
 }
 

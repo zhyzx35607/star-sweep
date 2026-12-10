@@ -22,6 +22,22 @@ type CampaignSnapshot = {
   rafMaxDurationMs: number
   rafLastError: string
   pageHeartbeat: number
+  wasm: {
+    tick: number
+    modeCode: number
+    level: number
+    liveViruses: number
+    spawnQueue: number
+    deferredQueue: number
+    inFlight: number
+    budgetWave: number
+    remainingWaveBudget: number
+    remainingPlannedEnemies: number
+    remainingThreatBudget: number
+    replayActive: boolean
+    replayErrorTick: number
+    replayComplete: boolean
+  } | null
 }
 
 test('a solo campaign keeps spawning, advances waves, and stays readable through extended w1 combat', async ({ page }) => {
@@ -55,7 +71,6 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
       level: 1,
       seed: 741_923,
       squadSize: 1,
-      aiCommander: true,
       ships: [{ primaryWeapon: 0, supportWeapon: null, evolved: [false, false], fusionId: null, personality: 'vanguard' }],
     }))
 
@@ -124,15 +139,12 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
     }, true)
   })
 
-  await page.goto('/')
+  await page.goto('/?campaign-soak-debug=1')
   const start = page.getByRole('button', { name: /开始出击|开始玩/ })
   await expect(start).toBeVisible()
   await start.click()
   await chooseFutureDrafts(page)
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
-  await expect(page.locator('#aiCommanderPanel')).toBeVisible()
-  await page.locator('#aiCommanderPanel [data-ai-speed="4"]').click()
-  await expect(page.locator('#aiCommanderSpeedLabel')).toHaveText('4×')
   await expect(page.locator('#hudWave')).toHaveText('01')
 
   // Capture wave 1 before the accelerated RAF loop can finish its short opening
@@ -147,7 +159,11 @@ test('a solo campaign keeps spawning, advances waves, and stays readable through
     const boundary = await sampleWaveUntilAdvance(page, wave, previousBoundary, 90_000)
     expect(boundary.wave, `campaign boundary ${wave} → ${wave + 1}`).toBe(wave + 1)
     expect(boundary.tick, `tick at wave ${wave + 1}`).toBeGreaterThan(previousBoundary.tick)
-    expect(boundary.score, `score monotonicity at wave ${wave + 1}`).toBeGreaterThanOrEqual(previousBoundary.score)
+    expect(boundary.score, `score must advance while clearing wave ${wave}`).toBeGreaterThan(previousBoundary.score)
+    expect(
+      boundary.activeEnemies + boundary.plannedRemaining,
+      `wave ${wave + 1} must have live enemies or scheduled spawns as soon as its HUD counter appears`,
+    ).toBeGreaterThan(0)
     waveSnapshots.push(boundary)
     previousBoundary = boundary
   }
@@ -256,6 +272,7 @@ async function readCampaignSnapshot(page: import('@playwright/test').Page): Prom
       rafLastError: string
       pageHeartbeat: number
     } }).__campaignSoakDiagnostics
+    const wasm = (window as typeof window & { __campaignSoakSnapshot?: () => number[] }).__campaignSoakSnapshot?.()
     return {
       tick,
       score,
@@ -275,6 +292,22 @@ async function readCampaignSnapshot(page: import('@playwright/test').Page): Prom
       rafMaxDurationMs: diagnostics?.rafMaxDurationMs ?? 0,
       rafLastError: diagnostics?.rafLastError ?? '',
       pageHeartbeat: diagnostics?.pageHeartbeat ?? 0,
+      wasm: wasm ? {
+        tick: wasm[0] ?? 0,
+        modeCode: wasm[1] ?? 0,
+        level: wasm[2] ?? 0,
+        liveViruses: wasm[3] ?? 0,
+        spawnQueue: wasm[4] ?? 0,
+        deferredQueue: wasm[5] ?? 0,
+        inFlight: wasm[6] ?? 0,
+        budgetWave: wasm[7] ?? 0,
+        remainingWaveBudget: wasm[8] ?? 0,
+        remainingPlannedEnemies: wasm[9] ?? 0,
+        remainingThreatBudget: wasm[10] ?? 0,
+        replayActive: (wasm[11] ?? 0) !== 0,
+        replayErrorTick: wasm[12] ?? 0,
+        replayComplete: (wasm[13] ?? 0) !== 0,
+      } : null,
     }
   })
 }
@@ -287,13 +320,15 @@ async function sampleWaveUntilAdvance(
 ): Promise<CampaignSnapshot> {
   let previousSnapshot = opening
   let latestSnapshot = opening
+  const diagnosticSamples: CampaignSnapshot[] = []
   let lastCombatEvidenceTick = opening.tick
   let lastTickAdvanceAt = Date.now()
   const deadline = Date.now() + timeout
 
   while (Date.now() < deadline) {
-    await page.waitForTimeout(300)
+    await page.waitForTimeout(100)
     latestSnapshot = await readCampaignSnapshot(page)
+    if (latestSnapshot.tick >= 450 && latestSnapshot.tick <= 850) diagnosticSamples.push(latestSnapshot)
     if (latestSnapshot.wave > currentWave) return latestSnapshot
 
     expect(latestSnapshot.wave, `campaign regressed while observing wave ${currentWave}`).toBe(currentWave)
@@ -327,7 +362,8 @@ async function sampleWaveUntilAdvance(
 
   const outputPath = test.info().outputPath('campaign-wave-timeout.json')
   await mkdir(dirname(outputPath), { recursive: true })
-  await writeFile(outputPath, JSON.stringify(latestSnapshot, null, 2))
+  const evidence = { latestSnapshot, diagnosticSamples }
+  await writeFile(outputPath, JSON.stringify(evidence, null, 2))
   await test.info().attach('campaign-wave-timeout.json', { path: outputPath, contentType: 'application/json' })
   const screenshot = await page.screenshot({ fullPage: true, timeout: 10_000 }).catch(() => null)
   if (screenshot) {
@@ -335,7 +371,7 @@ async function sampleWaveUntilAdvance(
     await writeFile(screenshotPath, screenshot)
     await test.info().attach('campaign-wave-timeout.png', { path: screenshotPath, contentType: 'image/png' })
   }
-  throw new Error(`Campaign did not advance beyond wave ${currentWave}. Latest state: ${JSON.stringify(latestSnapshot)}`)
+  throw new Error(`Campaign did not advance beyond wave ${currentWave}. Latest state: ${JSON.stringify(evidence)}`)
 }
 
 async function saveArenaEvidence(

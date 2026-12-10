@@ -1,5 +1,9 @@
 import { expect, selectCockpitTab, test } from './fixtures'
 
+// The app initializes its WebGL renderer before the first interaction. Keep
+// the UI assertions unchanged while allowing that startup work on loaded CI hosts.
+test.setTimeout(60_000)
+
 test('new wingman slots show disabled weapons with their unlock requirements', async ({ page }) => {
   await page.goto('/')
   await page.locator('.squad-console > summary').click()
@@ -46,7 +50,7 @@ test('locked weapon selections are corrected before they can be applied', async 
 
 test('early campaign presets replace locked weapons before saving or applying', async ({ page }) => {
   await page.goto('/')
-  await page.locator('.cockpit-tab.is-primary-tab').filter({ hasText: '机库升级' }).click()
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
 
   await page.locator('#squadPreset').selectOption('iron-triangle')
 

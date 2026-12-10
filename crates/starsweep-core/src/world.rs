@@ -6620,19 +6620,11 @@ impl SimWorld {
             return false;
         }
         let padding = self.projectiles.radius[bullet_index] + self.max_virus_motion;
-        self.projectiles.traces[bullet_index]
-            .legs()
-            .iter()
-            .any(|leg| {
-                let min_x = leg.start.x.min(leg.end.x) - padding;
-                let max_x = leg.start.x.max(leg.end.x) + padding;
-                let min_y = leg.start.y.min(leg.end.y) - padding;
-                let max_y = leg.start.y.max(leg.end.y) + padding;
-                max_x >= self.virus_bounds_min.x
-                    && min_x <= self.virus_bounds_max.x
-                    && max_y >= self.virus_bounds_min.y
-                    && min_y <= self.virus_bounds_max.y
-            })
+        self.projectiles.traces[bullet_index].overlaps_expanded_bounds(
+            self.virus_bounds_min,
+            self.virus_bounds_max,
+            padding,
+        )
     }
 
     fn spawn_missile_impact_cluster(
@@ -6762,10 +6754,7 @@ impl SimWorld {
                     && query_bounds.max.y >= virus_bounds_min.y
                     && query_bounds.min.y <= virus_bounds_max.y;
                 if overlaps_virus_bounds {
-                    projectile_virus_grid.query_aabb(query_bounds, |slot| {
-                        let Some(id) = viruses.slots.id_at(usize::from(slot)) else {
-                            return;
-                        };
+                    projectile_virus_grid.query_aabb(query_bounds, |id| {
                         if shot.recent.blocked(id, tick, HIT_COOLDOWN_TICKS) {
                             return;
                         }
@@ -6909,10 +6898,7 @@ impl SimWorld {
                 && query_bounds.max.y >= self.virus_bounds_min.y
                 && query_bounds.min.y <= self.virus_bounds_max.y;
             if overlaps_virus_bounds {
-                self.projectile_virus_grid.query_aabb(query_bounds, |slot| {
-                    let Some(id) = viruses.slots.id_at(usize::from(slot)) else {
-                        return;
-                    };
+                self.projectile_virus_grid.query_aabb(query_bounds, |id| {
                     if recent.blocked(id, self.tick, HIT_COOLDOWN_TICKS) {
                         return;
                     }
@@ -7388,11 +7374,17 @@ impl SimWorld {
         let mut minimum = Vec2::splat(f32::INFINITY);
         let mut maximum = Vec2::splat(f32::NEG_INFINITY);
         let viruses = &self.viruses;
-        let mut projectile_entries =
-            [(0_u16, starsweep_grid::Aabb::new(Vec2::ZERO, Vec2::ZERO)); MAX_VIRUSES];
+        let mut projectile_entries = [(
+            EntityId {
+                index: 0,
+                generation: 0,
+            },
+            starsweep_grid::Aabb::new(Vec2::ZERO, Vec2::ZERO),
+        ); MAX_VIRUSES];
         let mut projectile_entry_count = 0;
         let entries = viruses.slots.indices().iter().copied().map(|slot| {
             let index = usize::from(slot);
+            let id = viruses.slots.id_at(index).expect("live virus slot");
             let radius = viruses.radius[index];
             maximum_motion_squared = maximum_motion_squared
                 .max((viruses.current[index] - viruses.previous[index]).length_squared());
@@ -7400,7 +7392,7 @@ impl SimWorld {
             let bounds_min = viruses.current[index] - half_extent;
             let bounds_max = viruses.current[index] + half_extent;
             projectile_entries[projectile_entry_count] =
-                (slot, starsweep_grid::Aabb::new(bounds_min, bounds_max));
+                (id, starsweep_grid::Aabb::new(bounds_min, bounds_max));
             projectile_entry_count += 1;
             minimum = minimum.component_min(bounds_min);
             maximum = maximum.component_max(bounds_max);

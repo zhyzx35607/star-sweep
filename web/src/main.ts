@@ -113,6 +113,7 @@ type RustGame = {
   render_data_len(): number
   render_data_ptr(): number
   tick(): bigint
+  campaign_debug_snapshot(): Float64Array
   state_hash(): bigint
   spawn_demo_virus(species: number, x: number, y: number): boolean
   start_encyclopedia_sandbox(
@@ -806,6 +807,12 @@ async function installGame(candidate: RustGame, config: HangarConfig, save = pro
 
 function bindRuntime(candidate: RustGame, module: WasmModule): void {
   game = candidate
+  const debugWindow = window as Window & { __campaignSoakSnapshot?: () => number[] }
+  if (new URLSearchParams(window.location.search).get('campaign-soak-debug') === '1') {
+    debugWindow.__campaignSoakSnapshot = () => Array.from(candidate.campaign_debug_snapshot())
+  } else {
+    delete debugWindow.__campaignSoakSnapshot
+  }
   audioOutcomeAnnounced = false
   linearMemory = module.linear_memory()
   renderBufferPointer = candidate.render_data_ptr()

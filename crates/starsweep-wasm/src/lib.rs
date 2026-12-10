@@ -1447,6 +1447,55 @@ impl WasmGame {
     pub fn tick(&self) -> u64 {
         self.world.tick()
     }
+
+    /// Test-only browser soak snapshot for diagnosing stalled campaign director work.
+    ///
+    /// Float64 values keep the browser-facing shape compact while preserving every
+    /// integer used here exactly. The order is: tick, mode code, level, live viruses,
+    /// queued spawns, deferred spawns, in-flight spawns, budget wave, remaining wave
+    /// budget, remaining planned enemies, remaining threat budget, replay active,
+    /// replay error tick, and replay complete.
+    pub fn campaign_debug_snapshot(&self) -> Vec<f64> {
+        let mut live_viruses = 0_u32;
+        self.world.for_each_virus(|_| live_viruses += 1);
+        let director = self.world.director_state();
+        let (
+            spawn_queue,
+            deferred_queue,
+            in_flight,
+            budget_wave,
+            remaining_wave_budget,
+            remaining_planned_enemies,
+            remaining_threat_budget,
+        ) = director.map_or((0, 0, 0, 0, 0, 0, 0), |state| {
+            (
+                u32::from(state.spawn_queue_len),
+                u32::from(state.deferred_queue_len),
+                u32::from(state.in_flight_len),
+                u32::from(state.current_budget_wave),
+                state.remaining_wave_budget,
+                state.remaining_planned_enemies,
+                u32::from(state.remaining_threat_budget),
+            )
+        });
+        vec![
+            self.world.tick() as f64,
+            f64::from(self.run_mode_code),
+            f64::from(self.run_level),
+            f64::from(live_viruses),
+            f64::from(spawn_queue),
+            f64::from(deferred_queue),
+            f64::from(in_flight),
+            f64::from(budget_wave),
+            f64::from(remaining_wave_budget),
+            f64::from(remaining_planned_enemies),
+            f64::from(remaining_threat_budget),
+            f64::from(u8::from(self.replay_playback.is_some())),
+            self.replay_error_tick() as f64,
+            f64::from(u8::from(self.replay_is_complete())),
+        ]
+    }
+
     pub fn state_hash(&self) -> u64 {
         self.world.state_hash()
     }

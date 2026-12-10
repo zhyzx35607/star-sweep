@@ -1,6 +1,6 @@
 use starsweep_grid::Aabb;
 
-use crate::{Vec2, MAX_VIRUSES};
+use crate::{EntityId, Vec2, MAX_VIRUSES};
 
 const PROJECTILE_CELL_SIZE: f32 = 16.0;
 const PROJECTILE_GRID_COLS: usize = 29;
@@ -19,8 +19,8 @@ pub(crate) struct ProjectileVirusGrid {
     cell_head: Box<[u32; PROJECTILE_GRID_CELLS]>,
     row_occupied: Box<[u32; PROJECTILE_GRID_ROWS]>,
     next_node: Box<[u32; PROJECTILE_GRID_NODES]>,
-    node_entity: Box<[u16; PROJECTILE_GRID_NODES]>,
-    overflow_entities: Box<[u16; MAX_VIRUSES]>,
+    node_entity: Box<[u32; PROJECTILE_GRID_NODES]>,
+    overflow_entities: Box<[u32; MAX_VIRUSES]>,
     entity_bounds: Box<[[f32; 4]; MAX_VIRUSES]>,
     overflow_len: usize,
     node_len: usize,
@@ -44,7 +44,7 @@ impl ProjectileVirusGrid {
 
     pub(crate) fn rebuild<I>(&mut self, entities: I)
     where
-        I: IntoIterator<Item = (u16, Aabb)>,
+        I: IntoIterator<Item = (EntityId, Aabb)>,
     {
         self.cell_head.fill(EMPTY);
         self.row_occupied.fill(0);
@@ -58,7 +58,7 @@ impl ProjectileVirusGrid {
 
     pub(crate) fn query_aabb<F>(&mut self, bounds: Aabb, mut visit: F)
     where
-        F: FnMut(u16),
+        F: FnMut(EntityId),
     {
         if !bounds.min.is_finite() || !bounds.max.is_finite() {
             return;
@@ -84,26 +84,26 @@ impl ProjectileVirusGrid {
                 let mut node = self.cell_head[row_start + col];
                 while node != EMPTY {
                     let node_index = node as usize;
-                    let entity = self.node_entity[node_index];
+                    let entity = unpack_entity(self.node_entity[node_index]);
                     node = self.next_node[node_index];
                     // The expanded bounds are only needed to locate cells by
                     // entity center. Refine against the actual query so
                     // targets outside it do not trigger unnecessary CCD.
-                    if self.overlaps_bounds(usize::from(entity), bounds) {
+                    if self.overlaps_bounds(entity.index(), bounds) {
                         visit(entity);
                     }
                 }
             }
         }
         for index in 0..self.overflow_len {
-            let entity = self.overflow_entities[index];
-            if self.overlaps_bounds(usize::from(entity), bounds) {
+            let entity = unpack_entity(self.overflow_entities[index]);
+            if self.overlaps_bounds(entity.index(), bounds) {
                 visit(entity);
             }
         }
     }
 
-    fn insert(&mut self, entity: u16, bounds: Aabb) {
+    fn insert(&mut self, entity: EntityId, bounds: Aabb) {
         let bounds = Aabb::new(
             bounds.min.component_min(bounds.max),
             bounds.min.component_max(bounds.max),
@@ -111,14 +111,14 @@ impl ProjectileVirusGrid {
         if !bounds.min.is_finite() || !bounds.max.is_finite() {
             return;
         }
-        self.entity_bounds[usize::from(entity)] =
+        self.entity_bounds[entity.index()] =
             [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y];
         let radius_x = (bounds.max.x - bounds.min.x) * 0.5;
         let radius_y = (bounds.max.y - bounds.min.y) * 0.5;
         let indexed_radius = radius_x.max(radius_y);
         if indexed_radius > PROJECTILE_MAX_INDEXED_RADIUS || self.node_len == PROJECTILE_GRID_NODES
         {
-            self.overflow_entities[self.overflow_len] = entity;
+            self.overflow_entities[self.overflow_len] = pack_entity(entity);
             self.overflow_len += 1;
             return;
         }
@@ -129,7 +129,7 @@ impl ProjectileVirusGrid {
         let cell_index = cell_row * PROJECTILE_GRID_COLS + cell_col;
         let node = self.node_len;
         self.next_node[node] = self.cell_head[cell_index];
-        self.node_entity[node] = entity;
+        self.node_entity[node] = pack_entity(entity);
         self.row_occupied[cell_row] |= 1_u32 << cell_col;
         self.cell_head[cell_index] = node as u32;
         self.node_len += 1;
@@ -142,6 +142,19 @@ impl ProjectileVirusGrid {
             && max_x >= bounds.min.x
             && min_y <= bounds.max.y
             && max_y >= bounds.min.y
+    }
+}
+
+#[inline]
+fn pack_entity(entity: EntityId) -> u32 {
+    u32::from(entity.index) | (u32::from(entity.generation) << 16)
+}
+
+#[inline]
+fn unpack_entity(entity: u32) -> EntityId {
+    EntityId {
+        index: entity as u16,
+        generation: (entity >> 16) as u16,
     }
 }
 
@@ -183,8 +196,15 @@ pub(crate) fn circle_contact_time(start: Vec2, end: Vec2, radius: f32) -> Option
 #[cfg(test)]
 mod tests {
     use super::{circle_contact_time, swept_bounds, ProjectileVirusGrid};
-    use crate::Vec2;
+    use crate::{EntityId, Vec2};
     use starsweep_grid::Aabb;
+
+    fn entity_id(index: u16) -> EntityId {
+        EntityId {
+            index,
+            generation: 0,
+        }
+    }
 
     #[test]
     fn sweep_detects_high_speed_crossing_between_frames() {
@@ -235,9 +255,18 @@ mod tests {
     fn projectile_grid_visits_multi_cell_viruses_once_and_keeps_overflow_visible() {
         let mut grid = ProjectileVirusGrid::new();
         grid.rebuild([
-            (7, Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(47.0, 47.0))),
-            (9, Aabb::new(Vec2::new(10.0, 10.0), Vec2::new(210.0, 210.0))),
-            (12, Aabb::new(Vec2::new(33.0, 17.0), Vec2::new(47.0, 31.0))),
+            (
+                entity_id(7),
+                Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(47.0, 47.0)),
+            ),
+            (
+                entity_id(9),
+                Aabb::new(Vec2::new(10.0, 10.0), Vec2::new(210.0, 210.0)),
+            ),
+            (
+                entity_id(12),
+                Aabb::new(Vec2::new(33.0, 17.0), Vec2::new(47.0, 31.0)),
+            ),
         ]);
 
         let mut visited = Vec::new();
@@ -245,9 +274,9 @@ mod tests {
             Aabb::new(Vec2::new(0.0, 0.0), Vec2::new(64.0, 64.0)),
             |entity| visited.push(entity),
         );
-        visited.sort_unstable();
+        visited.sort_unstable_by_key(|entity| entity.index);
 
-        assert_eq!(visited, [7, 9, 12]);
+        assert_eq!(visited, [entity_id(7), entity_id(9), entity_id(12)]);
 
         let mut distant = Vec::new();
         grid.query_aabb(
@@ -262,10 +291,16 @@ mod tests {
         let mut grid = ProjectileVirusGrid::new();
         grid.rebuild([
             // This indexed body sets the search padding to eight pixels.
-            (1, Aabb::new(Vec2::new(20.0, 20.0), Vec2::new(36.0, 36.0))),
+            (
+                entity_id(1),
+                Aabb::new(Vec2::new(20.0, 20.0), Vec2::new(36.0, 36.0)),
+            ),
             // Its center is inside the expanded cell range, but its AABB is
             // entirely beyond the actual query and must not be visited.
-            (2, Aabb::new(Vec2::new(66.0, 30.0), Vec2::new(74.0, 38.0))),
+            (
+                entity_id(2),
+                Aabb::new(Vec2::new(66.0, 30.0), Vec2::new(74.0, 38.0)),
+            ),
         ]);
 
         let mut visited = Vec::new();
@@ -274,19 +309,52 @@ mod tests {
             |entity| visited.push(entity),
         );
 
-        assert_eq!(visited, [1]);
+        assert_eq!(visited, [entity_id(1)]);
+    }
+
+    #[test]
+    fn projectile_grid_preserves_entity_generations() {
+        let mut grid = ProjectileVirusGrid::new();
+        let live_entity = EntityId {
+            index: 7,
+            generation: 42,
+        };
+        grid.rebuild([(
+            live_entity,
+            Aabb::new(Vec2::new(20.0, 20.0), Vec2::new(28.0, 28.0)),
+        )]);
+
+        let mut visited = Vec::new();
+        grid.query_aabb(
+            Aabb::new(Vec2::new(16.0, 16.0), Vec2::new(32.0, 32.0)),
+            |entity| visited.push(entity),
+        );
+
+        assert_eq!(visited, [live_entity]);
     }
 
     #[test]
     fn row_masks_preserve_cell_and_overflow_visit_order() {
         let mut grid = ProjectileVirusGrid::new();
         grid.rebuild([
-            (10, Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(23.0, 23.0))),
-            (20, Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(23.0, 23.0))),
-            (30, Aabb::new(Vec2::new(1.0, 17.0), Vec2::new(7.0, 23.0))),
-            (40, Aabb::new(Vec2::new(33.0, 1.0), Vec2::new(39.0, 7.0))),
             (
-                50,
+                entity_id(10),
+                Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(23.0, 23.0)),
+            ),
+            (
+                entity_id(20),
+                Aabb::new(Vec2::new(17.0, 17.0), Vec2::new(23.0, 23.0)),
+            ),
+            (
+                entity_id(30),
+                Aabb::new(Vec2::new(1.0, 17.0), Vec2::new(7.0, 23.0)),
+            ),
+            (
+                entity_id(40),
+                Aabb::new(Vec2::new(33.0, 1.0), Vec2::new(39.0, 7.0)),
+            ),
+            (
+                entity_id(50),
                 Aabb::new(Vec2::new(80.0, 80.0), Vec2::new(120.0, 120.0)),
             ),
         ]);
@@ -299,7 +367,16 @@ mod tests {
 
         // Query order remains row-major, each cell's linked-list insertion
         // order remains newest-first, and oversized entities remain last.
-        assert_eq!(visited, [40, 30, 20, 10, 50]);
+        assert_eq!(
+            visited,
+            [
+                entity_id(40),
+                entity_id(30),
+                entity_id(20),
+                entity_id(10),
+                entity_id(50)
+            ]
+        );
     }
 
     #[test]
@@ -315,7 +392,7 @@ mod tests {
                 4.0 + f32::from(index % 13)
             };
             entities.push((
-                index,
+                entity_id(index),
                 Aabb::new(
                     Vec2::new(x - radius, y - radius),
                     Vec2::new(x + radius, y + radius),
@@ -323,7 +400,7 @@ mod tests {
             ));
         }
         entities.push((
-            200,
+            entity_id(200),
             Aabb::new(Vec2::new(24.0, 224.0), Vec2::new(56.0, 256.0)),
         ));
         grid.rebuild(entities.iter().copied());
@@ -345,8 +422,10 @@ mod tests {
         for query in queries {
             let mut visited = Vec::new();
             grid.query_aabb(query, |entity| visited.push(entity));
-            visited.sort_unstable();
-            assert!(visited.windows(2).all(|pair| pair[0] != pair[1]));
+            visited.sort_unstable_by_key(|entity| entity.index);
+            assert!(visited
+                .windows(2)
+                .all(|pair| pair[0].index != pair[1].index));
 
             for (entity, bounds) in &entities {
                 let intersects = bounds.min.x <= query.max.x
@@ -355,10 +434,13 @@ mod tests {
                     && bounds.max.y >= query.min.y;
                 if intersects {
                     assert!(
-                        visited.binary_search(entity).is_ok(),
-                        "query ({:?}, {:?}) missed entity {entity} with bounds ({:?}, {:?})",
+                        visited
+                            .binary_search_by_key(&entity.index, |candidate| candidate.index)
+                            .is_ok(),
+                        "query ({:?}, {:?}) missed entity {:?} with bounds ({:?}, {:?})",
                         query.min,
                         query.max,
+                        entity,
                         bounds.min,
                         bounds.max
                     );
