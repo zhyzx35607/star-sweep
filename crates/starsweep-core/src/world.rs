@@ -19,7 +19,7 @@ use starsweep_director::{
     DirectorEvent, DirectorFrame, DirectorState, RunMode, SpawnDirector, SpawnKind, SpawnRequest,
     TickEvents,
 };
-use starsweep_grid::{SpatialHashGrid, CELL_SIZE, GRID_COLS, GRID_ROWS};
+use starsweep_grid::{Aabb, SpatialHashGrid, CELL_SIZE, GRID_COLS, GRID_ROWS};
 use starsweep_math::GameRng;
 
 use crate::collision::{circle_contact_time, swept_bounds, ProjectileVirusGrid};
@@ -720,6 +720,8 @@ pub struct SimWorld {
     resonance_ready_at: Box<[u64; RESONANCE_CELLS]>,
     spore_clouds: Box<[Option<SporeCloud>; MAX_SPORE_CLOUDS]>,
     active_spore_clouds: usize,
+    spore_cloud_grid: SpatialHashGrid<MAX_SPORE_CLOUDS>,
+    spore_cloud_grid_max_radius: f32,
     director: Option<SpawnDirector>,
     run_mode: Option<RunMode>,
     director_events: Option<TickEvents>,
@@ -787,6 +789,8 @@ impl SimWorld {
             resonance_ready_at: Box::new([0; RESONANCE_CELLS]),
             spore_clouds: Box::new([None; MAX_SPORE_CLOUDS]),
             active_spore_clouds: 0,
+            spore_cloud_grid: SpatialHashGrid::new(),
+            spore_cloud_grid_max_radius: 0.0,
             director: None,
             run_mode: None,
             director_events: None,
@@ -6327,6 +6331,9 @@ impl SimWorld {
     }
 
     fn resolve_projectile_hits(&mut self) {
+        if self.active_spore_clouds > 0 {
+            self.rebuild_spore_cloud_grid();
+        }
         // The projectile contact loop performs a boss-part sweep for every
         // unlimited-hit shot. Cache this once per tick so an empty boss roster
         // does not need to be rediscovered for every projectile trace.
@@ -7039,33 +7046,66 @@ impl SimWorld {
         (position, outcome)
     }
 
-    fn first_spore_cloud_contact(&self, bullet_index: usize) -> Option<(f32, usize)> {
+    fn rebuild_spore_cloud_grid(&mut self) {
+        let mut max_radius = 0.0_f32;
+        self.spore_cloud_grid.rebuild(
+            self.spore_clouds
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, cloud)| {
+                    cloud.map(|cloud| {
+                        max_radius = max_radius.max(cloud.view.radius);
+                        let position = cloud.view.position;
+                        (slot as u32, Aabb::new(position, position))
+                    })
+                }),
+        );
+        self.spore_cloud_grid_max_radius = max_radius;
+    }
+
+    fn first_spore_cloud_contact(&mut self, bullet_index: usize) -> Option<(f32, usize)> {
         if self.active_spore_clouds == 0 {
             return None;
         }
+        if self.spore_cloud_grid.len() != self.active_spore_clouds {
+            self.rebuild_spore_cloud_grid();
+        }
         let radius = self.projectiles.radius[bullet_index];
         let traces = self.projectiles.traces[bullet_index].legs();
-        let mut collision: Option<(f32, usize)> = None;
+        let padding = Vec2::splat(radius + self.spore_cloud_grid_max_radius);
+        let clouds = &self.spore_clouds;
+        let grid = &mut self.spore_cloud_grid;
         for leg in traces {
-            for (cloud_slot, cloud) in self.spore_clouds.iter().enumerate() {
-                let Some(cloud) = cloud else { continue };
+            let query_bounds = Aabb::new(
+                leg.start.component_min(leg.end) - padding,
+                leg.start.component_max(leg.end) + padding,
+            );
+            let mut collision: Option<(f32, usize)> = None;
+            grid.query_aabb(query_bounds, |slot| {
+                let cloud_slot = slot as usize;
+                let Some(cloud) = clouds[cloud_slot] else {
+                    return;
+                };
                 let relative_start = leg.start - cloud.view.position;
                 let relative_end = leg.end - cloud.view.position;
                 let Some(time) =
                     circle_contact_time(relative_start, relative_end, radius + cloud.view.radius)
                 else {
-                    continue;
+                    return;
                 };
                 let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
-                if collision.is_none_or(|(nearest, _)| global_time < nearest) {
+                if collision.is_none_or(|(nearest, nearest_slot)| {
+                    global_time < nearest
+                        || (global_time == nearest && cloud_slot < nearest_slot)
+                }) {
                     collision = Some((global_time, cloud_slot));
                 }
-            }
+            });
             if let Some(hit) = collision {
                 return Some(hit);
             }
         }
-        collision
+        None
     }
 
     fn apply_virus_damage(
@@ -7634,13 +7674,13 @@ mod tests {
 
     use super::{
         combine_move_speed_permille, crit_chance_with_combat_bonuses, profile_for, species_index,
-        AbilityPhaseState, FxKind, ProjectileTarget, SimWorld, SweptCircleAabb, TickResult,
-        TimeFieldTargetDamage,
+        AbilityPhaseState, FxKind, ProjectileTarget, SimWorld, SporeCloud, SporeCloudView,
+        SweptCircleAabb, TickResult, TimeFieldTargetDamage,
     };
     use crate::{
         CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput,
-        ProjectileSpec, RunMode, ShipSpec, Vec2, VirusSpec, ARENA_H, ARENA_W, MAX_SHIPS,
-        MAX_VIRUSES,
+        EntityId, ProjectileSpec, RunMode, ShipSpec, Vec2, VirusSpec, ARENA_H, ARENA_W,
+        MAX_SHIPS, MAX_VIRUSES,
     };
     use starsweep_content::WeaponId;
 
@@ -7900,7 +7940,7 @@ mod tests {
 
     #[test]
     fn hit_limited_projectile_still_contacts_virus_when_no_bosses_are_active() {
-        let mut world = SimWorld::new(0xC011_1DE);
+        let mut world = SimWorld::new(0x0C01_11DE);
         let virus = world
             .spawn_virus(VirusSpec {
                 position: Vec2::new(90.0, 75.0),
@@ -11564,6 +11604,57 @@ mod tests {
             world.resolve_projectile_hits();
         }
         assert_eq!(world.spore_clouds().count(), 2);
+    }
+
+    #[test]
+    fn spore_cloud_contact_grid_matches_swept_circle_contact_and_slot_ties() {
+        let mut world = SimWorld::with_fx(19, false);
+        let first = SporeCloud {
+            view: SporeCloudView {
+                position: Vec2::new(200.0, 220.0),
+                radius: 35.0,
+                expires_at_tick: 100,
+                owner: EntityId {
+                    index: 0,
+                    generation: 0,
+                },
+            },
+        };
+        let second = SporeCloud {
+            view: SporeCloudView {
+                position: Vec2::new(200.0, 220.0),
+                radius: 35.0,
+                ..first.view
+            },
+        };
+        world.spore_clouds[3] = Some(first);
+        world.spore_clouds[8] = Some(second);
+        world.active_spore_clouds = 2;
+        let projectile = world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(200.0, 150.0),
+                velocity: Vec2::new(0.0, 2_400.0),
+                radius: 5.0,
+                lifespan: None,
+                wall_bounces: Some(0),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.projectiles.step();
+
+        let (time, slot) = world
+            .first_spore_cloud_contact(projectile.index())
+            .expect("the projectile's swept path intersects the cloud circles");
+
+        assert_eq!(slot, 3);
+        assert!((time - 0.75).abs() < 0.000_01);
+
+        world.spore_clouds[3] = None;
+        world.active_spore_clouds = 1;
+        assert_eq!(
+            world.first_spore_cloud_contact(projectile.index()),
+            Some((time, 8))
+        );
     }
 
     #[test]

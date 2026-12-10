@@ -18,6 +18,32 @@ test('new wingman slots show disabled weapons with their unlock requirements', a
   expect(await lockedSupport.textContent()).toContain('第 30 关开放协战位')
 })
 
+test('locked weapon selections are corrected before they can be applied', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.squad-console > summary').click()
+  await page.locator('#squadSize').selectOption('2')
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
+
+  const lockedPrimary = page.locator('#pilotPrimary option[value="2"]')
+  await expect(lockedPrimary).toBeDisabled()
+  expect(await lockedPrimary.textContent()).toContain('需达到第 10 关解锁')
+
+  // Model stale saved state and automation that bypasses the native disabled option.
+  await page.locator('#pilotPrimary').evaluate(select => {
+    const input = select as HTMLSelectElement
+    input.value = '2'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+
+  await expect(page.locator('#pilotPrimary')).toHaveValue('0')
+  await expect(page.locator('#hangarNotice')).toContainText('主舰的主武器「轨道激光」尚未解锁')
+  await expect(page.locator('#hangarNotice')).toContainText('已自动调整为「能量炮」')
+
+  await page.locator('#applyHangar').click()
+  await expect(page.locator('#hangarNotice')).toContainText('出击配置已载入')
+  await expect(page.locator('#hangarNotice')).not.toContainText(/配置失败|尚未解锁/)
+})
+
 test('early campaign presets replace locked weapons before saving or applying', async ({ page }) => {
   await page.goto('/')
   await page.locator('.cockpit-tab.is-primary-tab').filter({ hasText: '机库升级' }).click()
