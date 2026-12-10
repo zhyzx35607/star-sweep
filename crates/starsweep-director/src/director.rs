@@ -1263,7 +1263,17 @@ impl SpawnDirector {
         let wave_budget = self.campaign_wave_budgets[wave_index];
         let scheduled = wave_budget.saturating_sub(remaining);
         let group_index = scheduled / 6;
-        if self.tick < self.wave_spawn_deadline(wave_index, group_index) {
+        // Authored deadlines establish a steady pacing floor, but a cleared
+        // encounter should not leave the player alone until a distant group
+        // timestamp. Preserve the authored group size and release the next
+        // group as soon as the prior non-boss pressure and its spawn requests
+        // are gone. `scheduled > 0` keeps the first group on its authored
+        // opening beat rather than making a new wave spawn immediately.
+        let previous_pressure_cleared =
+            scheduled > 0 && self.frame.alive_non_bosses == 0 && self.pending_non_boss_count() == 0;
+        if self.tick < self.wave_spawn_deadline(wave_index, group_index)
+            && !previous_pressure_cleared
+        {
             return;
         }
         if self
@@ -2595,7 +2605,7 @@ mod tests {
     }
 
     #[test]
-    fn l1_climax_budget_is_spread_across_its_authored_window() {
+    fn l1_climax_next_group_spawns_promptly_after_the_arena_clears() {
         let climax_wave = 4;
         let mut director = SpawnDirector::new(1);
         assert_eq!(director.campaign_wave_budgets[climax_wave], 10);
@@ -2606,52 +2616,86 @@ mod tests {
         {
             wave_budget.fill(0);
         }
+        director.tutorial_spawn_scheduled = true;
+        director.debut_spawn_scheduled = true;
         director.tick = 1_680;
+        director.last_successful_spawn_tick = director.tick;
 
-        for _ in 0..120 {
-            let events = director.advance(test_frame());
+        let mut first_group_spawns = 0;
+        while first_group_spawns < 6 {
+            let frame = DirectorFrame {
+                alive_non_bosses: first_group_spawns,
+                live_non_boss_threat: first_group_spawns,
+                ..test_frame()
+            };
+            let events = director.advance(frame);
             for (ticket, _) in spawn_events(events) {
+                first_group_spawns += 1;
                 director.report_spawn_result(ticket, true).unwrap();
             }
         }
-        assert_eq!(director.tick_count(), 1_800);
+        let first_group_tick = director.tick_count();
+        let next_authored_deadline = director.wave_spawn_deadline(climax_wave, 1);
         assert_eq!(
             director.remaining_species_budget[climax_wave]
                 .iter()
                 .copied()
                 .sum::<u32>(),
             4,
-            "only the first six-virus group should be scheduled in the first 120 ticks"
+            "the first authored group should retain its six-virus budget"
         );
 
-        for _ in 0..840 {
-            let events = director.advance(test_frame());
-            for (ticket, _) in spawn_events(events) {
-                director.report_spawn_result(ticket, true).unwrap();
-            }
+        // Keep the first group alive until well before its second authored
+        // deadline. It must not be followed by another group while pressure
+        // remains, but the second group must not leave a long empty-screen gap
+        // after the arena is cleared.
+        let clear_tick = next_authored_deadline - 512;
+        assert!(clear_tick > first_group_tick);
+        while director.tick_count().saturating_add(1) < clear_tick {
+            let events = director.advance(DirectorFrame {
+                alive_non_bosses: 6,
+                live_non_boss_threat: 6,
+                ..test_frame()
+            });
+            assert_eq!(
+                spawn_events(events).count(),
+                0,
+                "the next authored group must wait while the previous pressure remains"
+            );
+            assert_eq!(
+                director.remaining_species_budget[climax_wave]
+                    .iter()
+                    .copied()
+                    .sum::<u32>(),
+                4
+            );
         }
-        assert_eq!(director.tick_count(), 2_640);
-        assert_eq!(
-            director.remaining_species_budget[climax_wave]
-                .iter()
-                .copied()
-                .sum::<u32>(),
-            4,
-            "the second group must wait for its authored deadline"
+        assert!(
+            next_authored_deadline.saturating_sub(clear_tick) >= 500,
+            "the test should exercise a substantial gap before the authored deadline"
         );
 
-        for (ticket, _) in spawn_events(director.advance(test_frame())) {
+        let clear_events = director.advance(test_frame());
+        let mut second_group_spawns = 0;
+        for (ticket, request) in spawn_events(clear_events) {
+            assert_eq!(request.kind, SpawnKind::Regular);
+            second_group_spawns += 1;
             director.report_spawn_result(ticket, true).unwrap();
         }
-        assert_eq!(director.tick_count(), 2_641);
+        assert_eq!(director.tick_count(), clear_tick);
+        assert_eq!(
+            second_group_spawns, 4,
+            "the complete final group should begin on the first empty-arena tick"
+        );
         assert_eq!(
             director.remaining_species_budget[climax_wave]
                 .iter()
                 .copied()
                 .sum::<u32>(),
             0,
-            "the final group should be scheduled at its authored deadline"
+            "the final four-virus group must retain its authored budget"
         );
+        assert_eq!(first_group_spawns + second_group_spawns, 10);
     }
 
     #[test]

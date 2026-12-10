@@ -16,9 +16,31 @@ starsweep-combat ─ starsweep-director ─ starsweep-boss
 starsweep-roguelike ─ starsweep-economy ─ starsweep-ai
                          │
 starsweep-core ─ starsweep-replay ─ starsweep-wasm ─ WebGL2 client
+starsweep-sim-cli ─ native campaign / weapon / economy simulation and performance benchmarks
 ```
 
 The native simulation runs at a fixed 60 Hz. Its catalogs define 21 virus species, 20 authored bosses with three phases each, 18 support weapons and evolutions, 12 weapon fusions, six sectors, deterministic replays, squad tactics, and roguelike builds. The browser reads a packed linear-memory view of the Rust simulation.
+
+### Rust crate responsibilities
+
+The runtime consists of these 12 crates. A separate native CLI supports development and CI verification:
+
+| Crate | Responsibility |
+| --- | --- |
+| `starsweep-math` | Deterministic vectors, geometry, and random-number foundations. |
+| `starsweep-grid` | Entity spatial indexing and neighborhood queries. |
+| `starsweep-content` | Static definitions for viruses, weapons, relics, and levels. |
+| `starsweep-combat` | Primary and support weapons, damage, elemental reactions, graze, and combo rules. |
+| `starsweep-director` | Campaign waves, spawn budgets, and enemy formation scheduling. |
+| `starsweep-boss` | Boss phases, attack scripts, hazard zones, and breakable components. |
+| `starsweep-roguelike` | Relics, in-run upgrade choices, and their effects. |
+| `starsweep-economy` | Currency, upgrade pricing, unlocks, and prestige economy. |
+| `starsweep-ai` | Wingmate tactical decisions, target assignment, and coordinated evasion. |
+| `starsweep-replay` | Deterministic input recordings, state hashes, and multiplayer protocol data. |
+| `starsweep-core` | Fixed-step ECS simulation, entity state, and the unified game loop. |
+| `starsweep-wasm` | Browser exports for the simulation API and compact render snapshots. |
+
+`starsweep-sim-cli` is the 13th workspace crate and is not part of the browser runtime. It runs native campaign, weapon, and economy simulations in parallel and provides performance benchmarks.
 
 ## Support weapon roster
 

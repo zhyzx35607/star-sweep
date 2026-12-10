@@ -6427,7 +6427,7 @@ impl SimWorld {
                 } else {
                     #[cfg(feature = "bench-profile")]
                     let contact_start = std::time::Instant::now();
-                    let contact = self.first_projectile_contact(bullet_index);
+                    let contact = self.first_projectile_contact(bullet_index, has_active_bosses);
                     #[cfg(feature = "bench-profile")]
                     {
                         hit_limited_contact_ns += contact_start.elapsed().as_nanos() as u64;
@@ -6824,7 +6824,11 @@ impl SimWorld {
         collector.count()
     }
 
-    fn first_projectile_contact(&mut self, bullet_index: usize) -> Option<(f32, ProjectileTarget)> {
+    fn first_projectile_contact(
+        &mut self,
+        bullet_index: usize,
+        has_active_bosses: bool,
+    ) -> Option<(f32, ProjectileTarget)> {
         let shot = self.projectiles.shots[bullet_index];
         let radius = self.projectiles.radius[bullet_index];
         let recent = shot.recent;
@@ -6905,73 +6909,78 @@ impl SimWorld {
                     }
                 });
             }
-            for owner in self.bosses.active_owners() {
-                let owner_slot = owner.index();
-                if recent.blocked(owner, self.tick, HIT_COOLDOWN_TICKS)
-                    || self
-                        .bosses
-                        .runtime(owner_slot)
-                        .is_none_or(|runtime| runtime.is_invulnerable(self.tick))
-                    || self.bosses.is_ability_invulnerable(owner_slot, self.tick)
-                {
-                    continue;
-                }
-                let boss_start =
-                    viruses.previous[owner_slot].lerp(viruses.current[owner_slot], leg.time_start);
-                let boss_end =
-                    viruses.previous[owner_slot].lerp(viruses.current[owner_slot], leg.time_end);
-                let part_count = self
-                    .bosses
-                    .runtime(owner_slot)
-                    .map_or(0, |runtime| usize::from(runtime.script().part_count));
-                for part_index in 0..part_count {
-                    let part = self
-                        .bosses
-                        .runtime(owner_slot)
-                        .expect("owner has runtime")
-                        .script()
-                        .parts[part_index];
-                    if self
-                        .bosses
-                        .runtime(owner_slot)
-                        .and_then(|runtime| runtime.part_health(part.id))
-                        .is_none_or(|health| health <= 0.0)
+            if has_active_bosses {
+                for owner in self.bosses.active_owners() {
+                    let owner_slot = owner.index();
+                    if recent.blocked(owner, self.tick, HIT_COOLDOWN_TICKS)
+                        || self
+                            .bosses
+                            .runtime(owner_slot)
+                            .is_none_or(|runtime| runtime.is_invulnerable(self.tick))
+                        || self.bosses.is_ability_invulnerable(owner_slot, self.tick)
                     {
                         continue;
                     }
-                    let offset = viruses.radius[owner_slot] + 16.0;
-                    let start = self
+                    let boss_start = self.viruses.previous[owner_slot]
+                        .lerp(self.viruses.current[owner_slot], leg.time_start);
+                    let boss_end = self.viruses.previous[owner_slot]
+                        .lerp(self.viruses.current[owner_slot], leg.time_end);
+                    let part_count = self
                         .bosses
                         .runtime(owner_slot)
-                        .unwrap()
-                        .part_position(part.id, boss_start, offset)
-                        .unwrap_or(boss_start);
-                    let end = self
-                        .bosses
-                        .runtime(owner_slot)
-                        .unwrap()
-                        .part_position(part.id, boss_end, offset)
-                        .unwrap_or(boss_end);
-                    for trace in [(leg.start, leg.end, start, end, leg.time_start, leg.time_end)] {
-                        let (shot_start, shot_end, part_start, part_end, time_start, time_end) =
-                            trace;
-                        let relative_start = shot_start - part_start;
-                        let relative_end = shot_end - part_end;
-                        let hit_radius = radius + (viruses.radius[owner_slot] * 0.12).max(6.0);
-                        let Some(local_time) =
-                            circle_contact_time(relative_start, relative_end, hit_radius)
-                        else {
+                        .map_or(0, |runtime| usize::from(runtime.script().part_count));
+                    for part_index in 0..part_count {
+                        let part = self
+                            .bosses
+                            .runtime(owner_slot)
+                            .expect("owner has runtime")
+                            .script()
+                            .parts[part_index];
+                        if self
+                            .bosses
+                            .runtime(owner_slot)
+                            .and_then(|runtime| runtime.part_health(part.id))
+                            .is_none_or(|health| health <= 0.0)
+                        {
                             continue;
-                        };
-                        let global_time = time_start + (time_end - time_start) * local_time;
-                        if collision.is_none_or(|(nearest, _)| global_time < nearest) {
-                            collision = Some((
-                                global_time,
-                                ProjectileTarget::BossPart {
-                                    boss: owner,
-                                    part: part.id,
-                                },
-                            ));
+                        }
+                        let offset = self.viruses.radius[owner_slot] + 16.0;
+                        let start = self
+                            .bosses
+                            .runtime(owner_slot)
+                            .unwrap()
+                            .part_position(part.id, boss_start, offset)
+                            .unwrap_or(boss_start);
+                        let end = self
+                            .bosses
+                            .runtime(owner_slot)
+                            .unwrap()
+                            .part_position(part.id, boss_end, offset)
+                            .unwrap_or(boss_end);
+                        for trace in
+                            [(leg.start, leg.end, start, end, leg.time_start, leg.time_end)]
+                        {
+                            let (shot_start, shot_end, part_start, part_end, time_start, time_end) =
+                                trace;
+                            let relative_start = shot_start - part_start;
+                            let relative_end = shot_end - part_end;
+                            let hit_radius =
+                                radius + (self.viruses.radius[owner_slot] * 0.12).max(6.0);
+                            let Some(local_time) =
+                                circle_contact_time(relative_start, relative_end, hit_radius)
+                            else {
+                                continue;
+                            };
+                            let global_time = time_start + (time_end - time_start) * local_time;
+                            if collision.is_none_or(|(nearest, _)| global_time < nearest) {
+                                collision = Some((
+                                    global_time,
+                                    ProjectileTarget::BossPart {
+                                        boss: owner,
+                                        part: part.id,
+                                    },
+                                ));
+                            }
                         }
                     }
                 }
@@ -7890,6 +7899,39 @@ mod tests {
     }
 
     #[test]
+    fn hit_limited_projectile_still_contacts_virus_when_no_bosses_are_active() {
+        let mut world = SimWorld::new(0xC011_1DE);
+        let virus = world
+            .spawn_virus(VirusSpec {
+                position: Vec2::new(90.0, 75.0),
+                velocity: Vec2::ZERO,
+                radius: 5.0,
+                hit_points: 25.0,
+                ..VirusSpec::normal(VirusId::Normal, Vec2::new(90.0, 75.0))
+            })
+            .unwrap();
+        let shot = world
+            .spawn_projectile(ProjectileSpec {
+                position: Vec2::new(90.0, 75.0),
+                velocity: Vec2::ZERO,
+                radius: 1.0,
+                damage: 5.0,
+                hit_limit: Some(1),
+                lifespan: Some(5),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.projectiles.step();
+        world.rebuild_virus_grid();
+
+        let contact = world.first_projectile_contact(shot.index(), false);
+        assert!(matches!(
+            contact,
+            Some((_, ProjectileTarget::Body(target))) if target == virus
+        ));
+    }
+
+    #[test]
     fn matching_element_breaks_a_located_part_and_routes_its_stagger_through_combat_vitals() {
         let (mut world, boss) = authored_boss_world(BossId::Apex01);
         enter_authored_phase_one(&mut world);
@@ -7909,7 +7951,7 @@ mod tests {
             .unwrap();
         world.projectiles.step();
         world.rebuild_virus_grid();
-        let contact = world.first_projectile_contact(shot.index());
+        let contact = world.first_projectile_contact(shot.index(), true);
         assert!(
             matches!(
                 contact,
@@ -7951,7 +7993,7 @@ mod tests {
             .unwrap();
         world.projectiles.step();
         world.rebuild_virus_grid();
-        assert!(world.first_projectile_contact(0).is_some());
+        assert!(world.first_projectile_contact(0, true).is_some());
         world.resolve_projectile_hits();
         assert_eq!(world.virus(boss).unwrap().hit_points, 0.0);
         world.step(idle_frame());
