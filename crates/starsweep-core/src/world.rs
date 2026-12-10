@@ -3820,6 +3820,16 @@ impl SimWorld {
             let slot = usize::from(self.ships.slots.indices()[ordinal]);
             if input.pilots.get(slot).is_some_and(|pilot| pilot.fire) {
                 let targets = self.weapon_targets_for_ship(slot, None);
+                let ship_position = self.ships.current[slot];
+                let mut main_aim = targets[0].map_or(Vec2::new(0.0, -1.0), |target| {
+                    let distance = (target.position - ship_position).length();
+                    let intercept = target.position + target.velocity * (distance / 680.0);
+                    (intercept - ship_position).normalized()
+                });
+                if main_aim == Vec2::ZERO {
+                    main_aim = Vec2::new(0.0, -1.0);
+                }
+                let main_aim_side = Vec2::new(-main_aim.y, main_aim.x);
                 let mut hook = self
                     .roguelike_build
                     .apply(starsweep_roguelike::HookContext {
@@ -3881,7 +3891,7 @@ impl SimWorld {
                         };
                     for pellet in 0..pellets {
                         let lateral = f32::from(pellet) - f32::from(pellets - 1) * 0.5;
-                        let position = self.ships.current[slot]
+                        let position = ship_position
                             + Vec2::new(lateral * 7.0, -self.ships.radius[slot] - 2.0);
                         let crit = hook.crit_chance_permille > 0
                             && self.game_rng.next_u32() % 1_000
@@ -3906,7 +3916,7 @@ impl SimWorld {
                         }
                         let mut projectile = ProjectileSpec {
                             position,
-                            velocity: Vec2::new(lateral * 13.0, -680.0),
+                            velocity: main_aim * 680.0 + main_aim_side * (lateral * 13.0),
                             owner: slot as u8,
                             damage,
                             armor_piercing,
@@ -6363,6 +6373,20 @@ impl SimWorld {
                 continue;
             }
 
+            // The projectile-specific narrow phase below also checks these
+            // broadphase bounds, but only after dispatching each shot through
+            // the full contact path. In crowded frames, long-lived shots can
+            // number in the thousands and spend most ticks nowhere near any
+            // virus. When there are no boss parts or spore clouds to consider,
+            // reject those traces here before entering per-shot contact logic.
+            if !has_active_bosses
+                && self.active_spore_clouds == 0
+                && !self.projectile_trace_overlaps_virus_bounds(bullet_index)
+            {
+                ordinal += 1;
+                continue;
+            }
+
             let use_contact_snapshot = self.projectiles.shots[bullet_index].hit_limit.is_none();
             let mut candidate_count = 0;
             let mut candidate_cursor = 0;
@@ -6581,6 +6605,26 @@ impl SimWorld {
                 metric.fetch_add(value, std::sync::atomic::Ordering::Relaxed);
             }
         }
+    }
+
+    fn projectile_trace_overlaps_virus_bounds(&self, bullet_index: usize) -> bool {
+        if self.viruses.slots.is_empty() {
+            return false;
+        }
+        let padding = self.projectiles.radius[bullet_index] + self.max_virus_motion;
+        self.projectiles.traces[bullet_index]
+            .legs()
+            .iter()
+            .any(|leg| {
+                let min_x = leg.start.x.min(leg.end.x) - padding;
+                let max_x = leg.start.x.max(leg.end.x) + padding;
+                let min_y = leg.start.y.min(leg.end.y) - padding;
+                let max_y = leg.start.y.max(leg.end.y) + padding;
+                max_x >= self.virus_bounds_min.x
+                    && min_x <= self.virus_bounds_max.x
+                    && max_y >= self.virus_bounds_min.y
+                    && min_y <= self.virus_bounds_max.y
+            })
     }
 
     fn spawn_missile_impact_cluster(
@@ -7048,18 +7092,19 @@ impl SimWorld {
 
     fn rebuild_spore_cloud_grid(&mut self) {
         let mut max_radius = 0.0_f32;
-        self.spore_cloud_grid.rebuild(
-            self.spore_clouds
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, cloud)| {
-                    cloud.map(|cloud| {
-                        max_radius = max_radius.max(cloud.view.radius);
-                        let position = cloud.view.position;
-                        (slot as u32, Aabb::new(position, position))
-                    })
-                }),
-        );
+        self.spore_cloud_grid
+            .rebuild(
+                self.spore_clouds
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(slot, cloud)| {
+                        cloud.map(|cloud| {
+                            max_radius = max_radius.max(cloud.view.radius);
+                            let position = cloud.view.position;
+                            (slot as u32, Aabb::new(position, position))
+                        })
+                    }),
+            );
         self.spore_cloud_grid_max_radius = max_radius;
     }
 
@@ -7095,8 +7140,7 @@ impl SimWorld {
                 };
                 let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
                 if collision.is_none_or(|(nearest, nearest_slot)| {
-                    global_time < nearest
-                        || (global_time == nearest && cloud_slot < nearest_slot)
+                    global_time < nearest || (global_time == nearest && cloud_slot < nearest_slot)
                 }) {
                     collision = Some((global_time, cloud_slot));
                 }
@@ -7678,8 +7722,8 @@ mod tests {
         SweptCircleAabb, TickResult, TimeFieldTargetDamage,
     };
     use crate::{
-        CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, FrameInput, MoveIntent, PilotInput,
-        EntityId, ProjectileSpec, RunMode, ShipSpec, Vec2, VirusSpec, ARENA_H, ARENA_W,
+        CombatBuffKind, DirectorEvent, EnemyOrbSpec, EnemyRank, EntityId, FrameInput, MoveIntent,
+        PilotInput, ProjectileSpec, RunMode, ShipSpec, Vec2, VirusSpec, ARENA_H, ARENA_W,
         MAX_SHIPS, MAX_VIRUSES,
     };
     use starsweep_content::WeaponId;
@@ -7811,6 +7855,59 @@ mod tests {
         assert_eq!(observed_budget_waves, [true; CAMPAIGN_WAVE_COUNT]);
         assert!(regular_spawns_by_wave.iter().all(|count| *count > 0));
         assert_eq!(world.director_state().unwrap().remaining_planned_enemies, 0);
+    }
+
+    #[test]
+    fn campaign_stationary_primary_fire_clears_enemies_and_keeps_spawning() {
+        use starsweep_director::SpawnKind;
+
+        let mut world = SimWorld::with_run_mode(0xCA4A_0001, RunMode::Campaign { level: 1 })
+            .expect("level one is a valid campaign run");
+        world.spawn_ship(ShipSpec::default()).unwrap();
+
+        let mut regular_spawn_events = 0_u32;
+        let mut last_score = 0;
+        let mut last_wave = 0;
+        let mut saw_score_increase = false;
+        let mut saw_wave_progress = false;
+        for _ in 0..8_000 {
+            let mut input = idle_frame();
+            input.pilots[0].fire = true;
+            world.step(input);
+
+            if let Some(events) = world.director_events() {
+                regular_spawn_events += events
+                    .iter()
+                    .filter(|event| {
+                        matches!(event, DirectorEvent::Spawn { request, .. } if request.kind == SpawnKind::Regular)
+                    })
+                    .count() as u32;
+            }
+
+            let state = world.director_state().expect("campaign director is active");
+            assert!(state.current_budget_wave >= last_wave);
+            saw_wave_progress |= state.current_budget_wave > last_wave;
+            last_wave = state.current_budget_wave;
+
+            let score = world.score();
+            saw_score_increase |= score > last_score;
+            last_score = score;
+        }
+
+        assert!(
+            world.eliminations() > 6,
+            "autofire should keep eliminating enemies"
+        );
+        assert!(saw_score_increase, "real combat should award score");
+        assert!(
+            regular_spawn_events > 12,
+            "the campaign should keep dispatching viruses"
+        );
+        assert!(
+            saw_wave_progress,
+            "the campaign wave counter should progress"
+        );
+        assert!(world.director_state().unwrap().remaining_planned_enemies < 70);
     }
 
     fn authored_boss_world(boss: BossId) -> (SimWorld, crate::EntityId) {

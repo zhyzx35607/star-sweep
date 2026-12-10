@@ -15,6 +15,11 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Desensitization and secret-leakage gate
+        run: python3 .github/scripts/desensitize_check.py .
       - uses: actions/configure-pages@v5
       - uses: actions/setup-node@v4
         with:
@@ -60,6 +65,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: [build-and-pages, rust-sim-and-quality]
     runs-on: ubuntu-latest
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
     permissions:
       pages: write
       id-token: write
@@ -69,6 +76,35 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  pages-smoke:
+    if: github.ref == 'refs/heads/main'
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify deployed GitHub Pages URL returns HTTP 200
+        env:
+          PAGE_URL: ${{ needs.deploy.outputs.page_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${PAGE_URL}" ]]; then
+            echo "GitHub Pages deployment did not provide a URL"
+            exit 1
+          fi
+
+          for attempt in {1..12}; do
+            status=$(curl --location --silent --output /dev/null --write-out '%{http_code}' --max-time 10 "${PAGE_URL}" || true)
+            if [[ "${status}" == "200" ]]; then
+              echo "GitHub Pages is serving ${PAGE_URL} with HTTP 200"
+              exit 0
+            fi
+            echo "Attempt ${attempt}/12: ${PAGE_URL} returned HTTP ${status:-unknown}; retrying"
+            sleep 10
+          done
+
+          echo "GitHub Pages did not return HTTP 200 after 12 attempts"
+          exit 1
 
   rust-sim-and-quality:
     runs-on: ubuntu-latest

@@ -123,21 +123,28 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
 })
 
 async function readUntilActiveAt(page: import('@playwright/test').Page, targetTick: number) {
-  let latest = { tick: 0, wave: 1, enemies: 0, plannedEnemies: 0, weapon: '' }
-  await expect.poll(async () => {
+  let latest = { tick: 0, wave: 1, enemies: 0, plannedEnemies: 0, weapon: '', status: '', readout: '' }
+  try {
+    await expect.poll(async () => {
     latest = await page.evaluate(() => ({
       tick: Number(document.querySelector('#score')?.textContent?.match(/帧\s+(\d+)/)?.[1] ?? 0),
       wave: Number((document.querySelector('#hudWave')?.textContent ?? '0').replace(/\D/g, '')) || 0,
       enemies: Number((document.querySelector('#hudRemaining')?.textContent ?? '0').replace(/\D/g, '')) || 0,
       plannedEnemies: Number((document.querySelector('#hudPlannedRemaining')?.textContent ?? '0').replace(/\D/g, '')) || 0,
       weapon: document.querySelector('#hudWeapons')?.textContent?.trim() ?? '',
+      status: document.querySelector('#status')?.textContent?.trim() ?? '',
+      readout: document.querySelector('#score')?.textContent?.trim() ?? '',
     }))
     return latest.tick >= targetTick && latest.enemies > 0 ? latest.tick : 0
-  }, {
-    timeout: 100_000,
-    intervals: [50, 100, 250, 500],
-    message: `W01 combat did not reach active tick ${targetTick}; latest state ${JSON.stringify(latest)}`,
-  }).toBeGreaterThanOrEqual(targetTick)
+    }, {
+      timeout: 100_000,
+      intervals: [50, 100, 250, 500],
+      message: `W01 combat did not reach active tick ${targetTick}`,
+    }).toBeGreaterThanOrEqual(targetTick)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`W01 combat did not reach active tick ${targetTick}; latest actual DOM state ${JSON.stringify(latest)}\n${detail}`, { cause: error })
+  }
   return latest
 }
 
