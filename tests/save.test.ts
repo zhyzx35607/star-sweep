@@ -24,13 +24,23 @@ describe('local save migration', () => {
     expect(storage.getItem('star_sweep_save_2')).toBe(JSON.stringify(legacy))
   })
 
-  it('migrates the v1 single-save key once and ignores malformed records', () => {
+  it('migrates the first virus-hunter slot once and ignores malformed records', () => {
     const storage = new MemoryStorage()
     storage.setItem('virus_hunter_save_1', JSON.stringify({ level: 9, coins: 20 }))
     storage.setItem('star_sweep_save_2', '{invalid')
     expect(migrateLegacySaves(storage).migrated).toBe(1)
     expect(migrateLegacySaves(storage).migrated).toBe(0)
     expect(JSON.parse(storage.getItem('starsweep.v3.slot.1')!).level).toBe(9)
+  })
+
+  it('migrates numbered virus-hunter saves into their matching slots', () => {
+    const storage = new MemoryStorage()
+    storage.setItem('virus_hunter_save_2', JSON.stringify({ level: 12, coins: 240 }))
+    storage.setItem('virus_hunter_save_3', JSON.stringify({ level: 19, coins: 760 }))
+
+    expect(migrateLegacySaves(storage)).toEqual({ migrated: 2, activeSlot: 1 })
+    expect(JSON.parse(storage.getItem('starsweep.v3.slot.2')!)).toMatchObject({ slot: 2, level: 12, credits: 240 })
+    expect(JSON.parse(storage.getItem('starsweep.v3.slot.3')!)).toMatchObject({ slot: 3, level: 19, credits: 760 })
   })
 
   it.each(['0', '-2', '4', '1.5', 'nope', ''])('falls back to slot 1 for invalid active slot pointer %j', pointer => {

@@ -23,7 +23,7 @@ export interface PlayerSaveV3 {
 
 const TARGET_PREFIX = 'starsweep.v3.slot.'
 const LEGACY_SLOT_PREFIX = 'star_sweep_save_'
-const LEGACY_SINGLE_KEY = 'virus_hunter_save_1'
+const LEGACY_VIRUS_HUNTER_PREFIX = 'virus_hunter_save_'
 const SLOT_POINTER = 'star_sweep_slot'
 
 function parseRecord(raw: string | null): Record<string, unknown> | null {
@@ -150,13 +150,13 @@ export function savePlayerSave(storage: StoragePort, value: PlayerSaveV3): Playe
 export function migrateLegacySaves(storage: StoragePort): { migrated: number; activeSlot: number } {
   const pointer = Number(storage.getItem(SLOT_POINTER))
   const activeSlot = Number.isInteger(pointer) && pointer >= 1 && pointer <= 3 ? pointer : 1
-  const single = parseRecord(storage.getItem(LEGACY_SINGLE_KEY))
   let migrated = 0
 
   for (let slot = 1; slot <= 3; slot++) {
     const targetKey = `${TARGET_PREFIX}${slot}`
     if (storage.getItem(targetKey) !== null) continue
-    const source = parseRecord(storage.getItem(`${LEGACY_SLOT_PREFIX}${slot}`)) ?? (slot === 1 ? single : null)
+    const source = parseRecord(storage.getItem(`${LEGACY_SLOT_PREFIX}${slot}`))
+      ?? parseRecord(storage.getItem(`${LEGACY_VIRUS_HUNTER_PREFIX}${slot}`))
     if (!source) continue
     storage.setItem(targetKey, JSON.stringify(migrateRecord(slot, source)))
     migrated++
