@@ -55,6 +55,8 @@ test('recorded sorties can be replayed, inspected, resumed, and exported', async
   }))
   expect(snapshot.events).toHaveLength(1)
   expect(snapshot.stored).toHaveLength(1)
+  await expect(page.locator('#replayPlay')).toBeDisabled()
+  await page.locator('#replayList .replay-entry').click()
   await expect(page.locator('#replayPlay')).toBeEnabled()
   const shareCode = await page.locator('#replayShareCode').inputValue()
   expect(shareCode.length).toBeGreaterThan(40)

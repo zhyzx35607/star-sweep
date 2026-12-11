@@ -6778,7 +6778,7 @@ impl SimWorld {
         has_active_bosses: bool,
         trace_overlaps_virus_bounds: bool,
     ) -> usize {
-        let shot = self.projectiles.shots[bullet_index];
+        let recent = &self.projectiles.shots[bullet_index].recent;
         let radius = self.projectiles.radius[bullet_index];
         let traces = self.projectiles.traces[bullet_index].legs();
         let tick = self.tick;
@@ -6822,7 +6822,7 @@ impl SimWorld {
                         if collector.contains(ProjectileTarget::Body(id), 0) {
                             return;
                         }
-                        if shot.recent.blocked(id, tick, HIT_COOLDOWN_TICKS) {
+                        if recent.blocked(id, tick, HIT_COOLDOWN_TICKS) {
                             return;
                         }
                         let index = id.index();
@@ -6859,7 +6859,7 @@ impl SimWorld {
             if has_active_bosses {
                 for owner in bosses.active_owners() {
                     let owner_slot = owner.index();
-                    if shot.recent.blocked(owner, tick, HIT_COOLDOWN_TICKS)
+                    if recent.blocked(owner, tick, HIT_COOLDOWN_TICKS)
                         || bosses
                             .runtime(owner_slot)
                             .is_none_or(|runtime| runtime.is_invulnerable(tick))
@@ -6939,9 +6939,8 @@ impl SimWorld {
         bullet_index: usize,
         has_active_bosses: bool,
     ) -> Option<(f32, ProjectileTarget)> {
-        let shot = self.projectiles.shots[bullet_index];
         let radius = self.projectiles.radius[bullet_index];
-        let recent = shot.recent;
+        let recent = &self.projectiles.shots[bullet_index].recent;
         let traces = self.projectiles.traces[bullet_index].legs();
         let viruses = &self.viruses;
 
