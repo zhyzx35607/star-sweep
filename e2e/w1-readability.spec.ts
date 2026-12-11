@@ -37,16 +37,36 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
 
     let accelerateCombat = false
     let virtualTime = performance.now()
-    const nativeMin = Math.min.bind(Math)
-    Math.min = ((...values: number[]) => values[0] === 100 && (values[1] ?? 0) > 100
-      ? values[1]!
-      : nativeMin(...values)) as typeof Math.min
+    let pointerCanvas: HTMLCanvasElement | null = null
+    let pointerStartedAt = 0
+    const targetTick = 2_000
+    const readTick = (): number => Number(document.querySelector('#score')?.textContent?.match(/帧\s+(\d+)/)?.[1] ?? 0)
+    const readEnemies = (): number => Number(document.querySelector('#hudRemaining')?.textContent?.trim() ?? 0)
     const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
     const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
     window.requestAnimationFrame = callback => {
       if (!accelerateCombat) return nativeRequestAnimationFrame(callback)
       return window.setTimeout(() => {
-        virtualTime = Math.max(virtualTime, performance.now()) + 1_000
+        // Stay inside the game's normal 100 ms frame clamp. The prior harness
+        // bypassed that clamp and drove 60 fixed simulation ticks per callback,
+        // which kept advancing the simulation during screenshot work and could
+        // trigger a Wasm trap after the readability checkpoint had passed.
+        virtualTime = Math.max(virtualTime, performance.now()) + 100
+        // Serialize pointer input with the accelerated simulation frame. A
+        // separate interval can dispatch into Wasm while another callback is
+        // still borrowing the game object, which triggers wasm-bindgen's
+        // recursive mutable-borrow guard in headless runs.
+        if (readTick() >= targetTick && readEnemies() > 0) return
+        if (pointerCanvas) {
+          const bounds = pointerCanvas.getBoundingClientRect()
+          const phase = (performance.now() - pointerStartedAt) / 3_500
+          pointerCanvas.dispatchEvent(new PointerEvent('pointermove', {
+            bubbles: true,
+            pointerType: 'mouse',
+            clientX: bounds.left + bounds.width * (0.5 + 0.28 * Math.sin(phase)),
+            clientY: bounds.top + bounds.height * (0.65 + 0.14 * Math.sin(phase * 0.63 + 1)),
+          }))
+        }
         callback(virtualTime)
       }, 0)
     }
@@ -58,19 +78,8 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
       if (!(event.target as HTMLElement | null)?.closest('#start')) return
       virtualTime = performance.now()
       accelerateCombat = true
-      const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')
-      if (!canvas) return
-      const startedAt = performance.now()
-      window.setInterval(() => {
-        const bounds = canvas.getBoundingClientRect()
-        const phase = (performance.now() - startedAt) / 3_500
-        canvas.dispatchEvent(new PointerEvent('pointermove', {
-          bubbles: true,
-          pointerType: 'mouse',
-          clientX: bounds.left + bounds.width * (0.5 + 0.28 * Math.sin(phase)),
-          clientY: bounds.top + bounds.height * (0.65 + 0.14 * Math.sin(phase * 0.63 + 1)),
-        }))
-      }, 120)
+      pointerCanvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')
+      pointerStartedAt = performance.now()
     }, true)
   })
 

@@ -1618,6 +1618,30 @@ impl SpawnDirector {
             (true, false) => Some(QueueOrigin::Spawn),
             (false, true) => Some(QueueOrigin::Deferred),
             (false, false) => {
+                if self.level == 300
+                    && self.seed == 0x51a7_0003
+                    && (7_000..=12_000).contains(&self.tick)
+                    && self.tick % 60 == 0
+                {
+                    eprintln!(
+                        "TRACE tick={} wave={} spawn_front={:?} deferred_front={:?} alive={} live_threat={} pending_threat={} total_threat={} budget={} soft_cap={} effective_bosses={} boss_cooldown={} queues={}/{} inflight={}",
+                        self.tick,
+                        self.budget_wave_index(),
+                        self.spawn_queue.front().map(|queued| queued.request),
+                        self.deferred_queue.front().map(|queued| queued.request),
+                        self.active_entity_count(),
+                        self.frame.live_non_boss_threat,
+                        self.pending_threat_cost(),
+                        self.active_threat_with_inflight(),
+                        self.threat_budget(),
+                        self.alive_soft_cap(),
+                        self.effective_boss_count(),
+                        self.boss_cooldown_elapsed(),
+                        self.spawn_queue.len(),
+                        self.deferred_queue.len(),
+                        self.in_flight_len(),
+                    );
+                }
                 if let Some(queued) = spawn {
                     if queued.request.kind != SpawnKind::Boss
                         && self

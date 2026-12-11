@@ -498,7 +498,7 @@ function updateCockpitTelemetry(): void {
   const wingRate = game?.upgrade_level(3) ?? progressionSave.progression.wingRate
   const primary = HANGAR_WEAPONS[pilot.primaryWeapon] ?? '主炮'
   const support = pilot.supportWeapon === null ? '无副武器' : HANGAR_WEAPONS[pilot.supportWeapon] ?? '副武器'
-  hudWeapons.textContent = `${primary} 威力${mainPower} 射速${mainRate} / ${support} 威力${wingPower} 射速${wingRate}`
+  hudWeapons.textContent = `${primary} · 威力等级 ${mainPower} · 射速等级 ${mainRate} / ${support} · 威力等级 ${wingPower} · 射速等级 ${wingRate}`
   hudCombo.textContent = String(game?.combo_score() ?? 0)
   hudScore.textContent = telemetry.score.toLocaleString('zh-CN')
   hudOverdrive.style.width = `${Math.round(telemetry.overdrive * 100)}%`

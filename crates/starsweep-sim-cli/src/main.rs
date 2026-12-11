@@ -224,6 +224,7 @@ fn main() {
         "ai-bench" => ai_bench(),
         "perf-bench" => perf_bench(),
         "campaign-scan" => campaign_scan(),
+        "trace-one" => trace_one(),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -1834,6 +1835,12 @@ fn campaign_scan() -> Result<(), String> {
     for (level, seed, outcome) in outcomes {
         println!("L{level}/seed={seed:08x} clear={:?} alive={} hp={:.1} rem={} elim={} boss={} state={:?}", outcome.clear_tick.map(|tick| tick as f64 / 60.0), !outcome.player_defeated, outcome.ship_health, outcome.remaining_viruses, outcome.eliminations, outcome.boss_encountered, outcome.director_state);
     }
+    Ok(())
+}
+
+fn trace_one() -> Result<(), String> {
+    let outcome = simulate_campaign(300, 0x51a7_0003, CAMPAIGN_SAMPLE_TICKS)?;
+    println!("{outcome:#?}");
     Ok(())
 }
 
