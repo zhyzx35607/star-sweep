@@ -11,6 +11,7 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
     // full-size CSS arena that the screenshot samples.
     Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 0.125 })
     localStorage.setItem('starsweep.controls-tutorial.v1', 'complete')
+    localStorage.setItem('starsweep.beginner-coach.v1', 'done')
     localStorage.setItem('starsweep.v3.slot.1', JSON.stringify({
       schema: 3,
       slot: 1,
@@ -109,6 +110,9 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
   })
   const arenaCanvas = page.locator(active.selector).first()
   await expect(arenaCanvas).toBeVisible()
+  await expect(page.locator('#stageWelcomeOverlay')).toBeHidden()
+  await expect(page.locator('#hudWave')).toBeVisible()
+  await expect(page.locator('#hudRemaining')).toBeVisible()
   const screenshot = await arenaCanvas.screenshot()
   const metrics = await page.evaluate(async encodedPng => {
     const image = new Image()
@@ -143,6 +147,14 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
   const screenshotPath = test.info().outputPath(`w1-arena-tick-${state.tick}.png`)
   await writeFile(screenshotPath, screenshot)
   await test.info().attach(`w1-arena-tick-${state.tick}.png`, { path: screenshotPath, contentType: 'image/png' })
+
+  const combatScreenshot = await page.locator('.viewport').screenshot()
+  const combatScreenshotPath = test.info().outputPath('w1-live-combat-viewport.png')
+  await writeFile(combatScreenshotPath, combatScreenshot)
+  await test.info().attach('w1-live-combat-viewport.png', {
+    path: combatScreenshotPath,
+    contentType: 'image/png',
+  })
 
   expect(state.tick).toBeGreaterThanOrEqual(2_000)
   expect(state.wave).toBeGreaterThan(0)

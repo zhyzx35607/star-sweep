@@ -63,6 +63,7 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
 
   await page.addInitScript(() => {
     localStorage.setItem('starsweep.controls-tutorial.v1', 'complete')
+    localStorage.setItem('starsweep.beginner-coach.v1', 'done')
     localStorage.setItem('starsweep.v3.slot.1', JSON.stringify({
       schema: 3,
       slot: 1,
@@ -153,6 +154,24 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
   expect(current.wasm, 'the Rust campaign diagnostic snapshot must be available').not.toBeNull()
   expect(current.wasm?.modeCode).toBe(0)
   expect(current.wasm?.replayActive).toBe(false)
+  await expect(page.locator('#stageWelcomeOverlay')).toBeHidden()
+  await expect(page.locator('#hudWave')).toBeVisible()
+  await expect(page.locator('#hudRemaining')).toBeVisible()
+  expect(current.draftOpen, 'the campaign combat screenshot must not be covered by an upgrade draft').toBe(false)
+  expect(current.wave, 'the campaign combat screenshot must show an in-progress wave').toBeLessThan(6)
+  expect(
+    current.activeEnemies + current.plannedRemaining + (current.wasm?.liveViruses ?? 0)
+      + (current.wasm?.spawnQueue ?? 0) + (current.wasm?.deferredQueue ?? 0)
+      + (current.wasm?.inFlight ?? 0) + (current.wasm?.remainingPlannedEnemies ?? 0),
+    'the campaign combat screenshot must include live or scheduled enemies',
+  ).toBeGreaterThan(0)
+  const combatScreenshot = await page.locator('.viewport').screenshot()
+  const combatScreenshotPath = test.info().outputPath('campaign-live-combat-viewport.png')
+  await writeFile(combatScreenshotPath, combatScreenshot)
+  await test.info().attach('campaign-live-combat-viewport.png', {
+    path: combatScreenshotPath,
+    contentType: 'image/png',
+  })
   const completedSnapshot = await waitForCampaignCompletion(page, 90_000)
   const waveTransitions = await readCampaignWaveTransitions(page)
   expect(

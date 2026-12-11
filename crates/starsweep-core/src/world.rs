@@ -6448,11 +6448,7 @@ impl SimWorld {
 
             let use_contact_snapshot = self.projectiles.shots[bullet_index].hit_limit.is_none();
             let trace_overlaps_virus_bounds =
-                if use_contact_snapshot || (!has_active_bosses && self.active_spore_clouds == 0) {
-                    self.projectile_trace_overlaps_virus_bounds(bullet_index)
-                } else {
-                    true
-                };
+                self.projectile_trace_overlaps_virus_bounds(bullet_index);
 
             // The projectile-specific narrow phase below also checks these
             // broadphase bounds, but only after dispatching each shot through
@@ -6557,7 +6553,11 @@ impl SimWorld {
                 } else {
                     #[cfg(feature = "bench-profile")]
                     let contact_start = std::time::Instant::now();
-                    let contact = self.first_projectile_contact(bullet_index, has_active_bosses);
+                    let contact = self.first_projectile_contact(
+                        bullet_index,
+                        has_active_bosses,
+                        trace_overlaps_virus_bounds,
+                    );
                     #[cfg(feature = "bench-profile")]
                     {
                         hit_limited_contact_ns += contact_start.elapsed().as_nanos() as u64;
@@ -6974,6 +6974,7 @@ impl SimWorld {
         &mut self,
         bullet_index: usize,
         has_active_bosses: bool,
+        trace_overlaps_virus_bounds: bool,
     ) -> Option<(f32, ProjectileTarget)> {
         let radius = self.projectiles.radius[bullet_index];
         let recent = &self.projectiles.shots[bullet_index].recent;
@@ -6986,19 +6987,7 @@ impl SimWorld {
             return None;
         }
         let padding = radius + self.max_virus_motion;
-        if let [leg] = traces {
-            let min_x = leg.start.x.min(leg.end.x) - padding;
-            let max_x = leg.start.x.max(leg.end.x) + padding;
-            let min_y = leg.start.y.min(leg.end.y) - padding;
-            let max_y = leg.start.y.max(leg.end.y) + padding;
-            if max_x < self.virus_bounds_min.x
-                || min_x > self.virus_bounds_max.x
-                || max_y < self.virus_bounds_min.y
-                || min_y > self.virus_bounds_max.y
-            {
-                return None;
-            }
-        }
+        let single_trace_leg = traces.len() == 1;
         let mut collision: Option<(f32, ProjectileTarget)> = None;
 
         for leg in traces {
@@ -7006,10 +6995,17 @@ impl SimWorld {
             // the maximum target displacement since the grid was rebuilt so
             // fast targets remain discoverable along their previous path.
             let query_bounds = swept_bounds(leg.start, leg.end, padding);
-            let overlaps_virus_bounds = query_bounds.max.x >= self.virus_bounds_min.x
-                && query_bounds.min.x <= self.virus_bounds_max.x
-                && query_bounds.max.y >= self.virus_bounds_min.y
-                && query_bounds.min.y <= self.virus_bounds_max.y;
+            // The resolver preflights the trace against the aggregate bounds.
+            // A one-leg trace has the same bounds, so reuse that result rather
+            // than repeating its scalar and AABB overlap checks. Multi-leg
+            // traces still need a per-leg check because their aggregate AABB
+            // can cover empty space between ricochets.
+            let overlaps_virus_bounds = trace_overlaps_virus_bounds
+                && (single_trace_leg
+                    || (query_bounds.max.x >= self.virus_bounds_min.x
+                        && query_bounds.min.x <= self.virus_bounds_max.x
+                        && query_bounds.max.y >= self.virus_bounds_min.y
+                        && query_bounds.min.y <= self.virus_bounds_max.y));
             if overlaps_virus_bounds {
                 self.projectile_virus_grid.query_aabb(query_bounds, |id| {
                     if recent.blocked(id, self.tick, HIT_COOLDOWN_TICKS) {
@@ -8216,7 +8212,10 @@ mod tests {
         world.projectiles.step();
         world.rebuild_virus_grid();
 
-        let contact = world.first_projectile_contact(shot.index(), false);
+        let trace_overlaps_virus_bounds =
+            world.projectile_trace_overlaps_virus_bounds(shot.index());
+        let contact =
+            world.first_projectile_contact(shot.index(), false, trace_overlaps_virus_bounds);
         assert!(matches!(
             contact,
             Some((_, ProjectileTarget::Body(target))) if target == virus
@@ -8243,7 +8242,10 @@ mod tests {
             .unwrap();
         world.projectiles.step();
         world.rebuild_virus_grid();
-        let contact = world.first_projectile_contact(shot.index(), true);
+        let trace_overlaps_virus_bounds =
+            world.projectile_trace_overlaps_virus_bounds(shot.index());
+        let contact =
+            world.first_projectile_contact(shot.index(), true, trace_overlaps_virus_bounds);
         assert!(
             matches!(
                 contact,
@@ -8314,7 +8316,10 @@ mod tests {
             .unwrap();
         world.projectiles.step();
         world.rebuild_virus_grid();
-        assert!(world.first_projectile_contact(0, true).is_some());
+        let trace_overlaps_virus_bounds = world.projectile_trace_overlaps_virus_bounds(0);
+        assert!(world
+            .first_projectile_contact(0, true, trace_overlaps_virus_bounds)
+            .is_some());
         world.resolve_projectile_hits();
         assert_eq!(world.virus(boss).unwrap().hit_points, 0.0);
         world.step(idle_frame());
