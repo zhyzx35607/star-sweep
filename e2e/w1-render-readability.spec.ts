@@ -1,5 +1,7 @@
 import { expect, test } from './fixtures'
 import { chooseFutureDrafts } from './fixtures'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 type CombatSample = {
   tick: number
@@ -282,6 +284,13 @@ async function captureRenderedArena(page: import('@playwright/test').Page) {
 }
 
 async function saveEvidence(sample: CombatSample) {
+  const evidenceDir = process.env.STARSWEEP_E2E_EVIDENCE_DIR
+  if (evidenceDir) {
+    await mkdir(evidenceDir, { recursive: true })
+    await writeFile(join(evidenceDir, `w01-arena-tick-${sample.tick}.png`), sample.screenshot)
+    const { screenshot: _screenshot, ...metrics } = sample
+    await writeFile(join(evidenceDir, `w01-arena-tick-${sample.tick}.json`), JSON.stringify(metrics, null, 2))
+  }
   await test.info().attach(`w01-arena-tick-${sample.tick}.png`, {
     body: sample.screenshot,
     contentType: 'image/png',

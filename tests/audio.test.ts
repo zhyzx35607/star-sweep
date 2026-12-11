@@ -258,11 +258,23 @@ describe('procedural audio catalogue', () => {
   })
 })
 
+type MockAutomationEvent = { kind: 'set' | 'ramp' | 'target'; value: number; time: number }
+
 class MockAudioParam {
   value = 0
-  setValueAtTime(value: number): void { this.value = value }
-  exponentialRampToValueAtTime(value: number): void { this.value = value }
-  setTargetAtTime(value: number): void { this.value = value }
+  readonly events: MockAutomationEvent[] = []
+  setValueAtTime(value: number, time = 0): void {
+    this.value = value
+    this.events.push({ kind: 'set', value, time })
+  }
+  exponentialRampToValueAtTime(value: number, time = 0): void {
+    this.value = value
+    this.events.push({ kind: 'ramp', value, time })
+  }
+  setTargetAtTime(value: number, time = 0): void {
+    this.value = value
+    this.events.push({ kind: 'target', value, time })
+  }
 }
 
 class MockAudioNode {
@@ -288,8 +300,10 @@ class MockOscillatorNode extends MockAudioNode {
   type: OscillatorType = 'sine'
   frequency = new MockAudioParam()
   onended: (() => void) | null = null
-  start(): void {}
-  stop(): void {}
+  readonly startTimes: number[] = []
+  readonly stopTimes: number[] = []
+  start(time = 0): void { this.startTimes.push(time) }
+  stop(time = 0): void { this.stopTimes.push(time) }
 }
 
 const mockAudioContexts: MockAudioContext[] = []
@@ -300,16 +314,26 @@ class MockAudioContext {
   readonly destination = new MockAudioNode()
   readonly state: AudioContextState = 'running'
   readonly panners: MockStereoPannerNode[] = []
+  readonly gains: MockGainNode[] = []
+  readonly oscillators: MockOscillatorNode[] = []
 
   constructor() { mockAudioContexts.push(this) }
-  createGain(): MockGainNode { return new MockGainNode() }
+  createGain(): MockGainNode {
+    const gain = new MockGainNode()
+    this.gains.push(gain)
+    return gain
+  }
   createBiquadFilter(): MockBiquadFilterNode { return new MockBiquadFilterNode() }
   createStereoPanner(): MockStereoPannerNode {
     const panner = new MockStereoPannerNode()
     this.panners.push(panner)
     return panner
   }
-  createOscillator(): MockOscillatorNode { return new MockOscillatorNode() }
+  createOscillator(): MockOscillatorNode {
+    const oscillator = new MockOscillatorNode()
+    this.oscillators.push(oscillator)
+    return oscillator
+  }
   resume(): Promise<void> { return Promise.resolve() }
 }
 
@@ -325,22 +349,95 @@ describe('procedural audio runtime', () => {
     expect(() => audio.unlock()).not.toThrow()
   })
 
-  it('uses a window-independent timer, clamps direct pan inputs, and coalesces W1 ricochet audio', () => {
+  it('schedules scene-specific music and keeps mixer buses independent while coalescing W1 audio', () => {
     vi.useFakeTimers()
     vi.stubGlobal('AudioContext', MockAudioContext)
     mockAudioContexts.length = 0
     audio.setMuted(false)
+    audio.setVolume(.8)
+    audio.setMusicVolume(.48)
     audio.setEffectsVolume(1)
+    audio.unlock()
+
+    const context = mockAudioContexts[0]!
+    const [master, music, effects] = context.gains
+    expect(master!.gain.value).toBe(1)
+    expect(music!.gain.value).toBeCloseTo(.384)
+    expect(effects!.gain.value).toBeCloseTo(.8)
+
+    audio.setMusicVolume(.25)
+    expect(music!.gain.value).toBeCloseTo(.2)
+    expect(effects!.gain.value).toBeCloseTo(.8)
+    audio.setEffectsVolume(.5)
+    expect(music!.gain.value).toBeCloseTo(.2)
+    expect(effects!.gain.value).toBeCloseTo(.4)
+    audio.setVolume(.6)
+    expect(music!.gain.value).toBeCloseTo(.15)
+    expect(effects!.gain.value).toBeCloseTo(.3)
+    audio.setMuted(true)
+    expect(master!.gain.value).toBe(0)
+    expect(music!.gain.value).toBeCloseTo(.15)
+    expect(effects!.gain.value).toBeCloseTo(.3)
+    audio.setMuted(false)
+    expect(master!.gain.value).toBe(1)
+
+    const notesAt = (time: number) => context.oscillators
+      .filter(oscillator => Math.abs((oscillator.startTimes[0] ?? Number.NEGATIVE_INFINITY) - time) < .000001)
+      .map(oscillator => oscillator.frequency.events[0]!.value)
+      .sort((left, right) => left - right)
+    const expectFrequenciesAt = (time: number, frequencies: number[]) => {
+      const actual = notesAt(time)
+      for (const frequency of frequencies) {
+        expect(actual.some(note => Math.abs(note - frequency) < .0001), `${time}s note ${frequency}Hz in ${actual}`)
+          .toBe(true)
+      }
+    }
+
+    // Hangar's eighth-note melody is two sixteenth-note scheduler steps apart.
+    vi.advanceTimersByTime(25)
+    expectFrequenciesAt(1.04, [49, 98, 98 * 2 ** (3 / 12), 98 * 2 ** (7 / 12), 196])
+    context.currentTime = 1.30
+    vi.advanceTimersByTime(25)
+    const hangarMelodyAt = notesAt(1.04 + 2 * 60 / 82 / 4)
+    expect(hangarMelodyAt).toContain(49 * 4 * 2 ** (24 / 12))
+
+    context.currentTime = 2
+    audio.setScene('combat')
+    vi.advanceTimersByTime(25)
+    expectFrequenciesAt(2.03, [49, 98, 98 * 2 ** (3 / 12), 98 * 2 ** (7 / 12), 196, 115])
+    context.currentTime = 2.10
+    vi.advanceTimersByTime(25)
+    const combatSixteenth = 60 / 112 / 4
+    expect(notesAt(2.03 + combatSixteenth)).toHaveLength(1)
+    expect(notesAt(2.03 + combatSixteenth)[0]).toBeCloseTo(49 * 4 * 2 ** (12 / 12))
+
+    context.currentTime = 3
+    audio.consumeGameplayFrame({ active: true, bossPhase: 2 }, [])
+    vi.advanceTimersByTime(25)
+    const bossRoot = 46.25 * 2 ** (1 / 12)
+    expectFrequenciesAt(3.03, [bossRoot, bossRoot * 2, bossRoot * 2 ** (1 + 3 / 12), bossRoot * 2 ** (1 + 6 / 12), 115])
+    context.currentTime = 3.07
+    vi.advanceTimersByTime(25)
+    const bossSixteenth = 60 / (142 + 8) / 4
+    expect(notesAt(3.03 + bossSixteenth)).toHaveLength(1)
+
+    context.currentTime = 4
+    audio.dispatchGameplayEvent({ type: 'outcome', outcome: 'victory', x: 225 })
+    vi.advanceTimersByTime(25)
+    expectFrequenciesAt(4.03, [55, 110, 110 * 2 ** (4 / 12), 110 * 2 ** (7 / 12), 220, 115])
+    context.currentTime = 4.08
+    vi.advanceTimersByTime(25)
+    const victorySixteenth = 60 / 96 / 4
+    expect(notesAt(4.03 + victorySixteenth)).toHaveLength(1)
 
     audio.play('shoot', Number.NaN)
     audio.play('shoot', Number.NEGATIVE_INFINITY)
     audio.play('shoot', 4)
 
     expect(mockAudioContexts).toHaveLength(1)
-    expect(mockAudioContexts[0]!.panners.map(panner => panner.pan.value)).toEqual([0, 0, 1])
+    expect(context.panners.map(panner => panner.pan.value).slice(-3)).toEqual([0, 0, 1])
 
     audio.play('w1')
-    const context = mockAudioContexts[0]!
     const afterFirstW1 = context.panners.length
     audio.play('w1')
     context.currentTime += .05
@@ -360,5 +457,7 @@ describe('procedural audio runtime', () => {
 
     audio.setEffectsVolume(.7)
     audio.setMuted(false)
+    audio.setMusicVolume(.48)
+    audio.setVolume(.8)
   })
 })

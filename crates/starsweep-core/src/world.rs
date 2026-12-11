@@ -1664,7 +1664,7 @@ impl SimWorld {
     }
 
     #[cfg(feature = "bench-profile")]
-    pub fn bench_projectile_profile() -> [u64; 6] {
+    pub fn bench_projectile_profile() -> [u64; 9] {
         std::array::from_fn(|index| {
             BENCH_PROJECTILE_PROFILE[index].load(std::sync::atomic::Ordering::Relaxed)
         })
