@@ -222,6 +222,7 @@ fn main() {
         "econ-audit" => econ_audit(),
         "ai-bench" => ai_bench(),
         "perf-bench" => perf_bench(),
+        "campaign-scan" => campaign_scan(),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -1733,6 +1734,25 @@ fn standard_economy_build(through_level: u16) -> [u16; 4] {
     }
 
     levels
+}
+
+fn campaign_scan() -> Result<(), String> {
+    let cases = CAMPAIGN_SAMPLES
+        .into_iter()
+        .filter(|level| *level <= CAMPAIGN_LEVELS)
+        .flat_map(|level| CAMPAIGN_SEEDS.into_iter().map(move |seed| (level, seed)));
+    let outcomes = cases
+        .map(|(level, seed)| simulate_campaign(level, seed, CAMPAIGN_SAMPLE_TICKS).map(|outcome| (level, seed, outcome)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let clears = outcomes.iter().filter(|(_, _, outcome)| outcome.clear_tick.is_some()).count();
+    let wins = outcomes.iter().filter(|(_, _, outcome)| outcome.clear_tick.is_some() && !outcome.player_defeated && !outcome.squad_defeated).count();
+    let survivors = outcomes.iter().filter(|(_, _, outcome)| !outcome.player_defeated).count();
+    let boss_p50 = median(outcomes.iter().filter(|(_, _, outcome)| outcome.boss_encountered).filter_map(|(_, _, outcome)| outcome.clear_tick.map(|tick| tick as f64 / 60.0)).collect());
+    println!("clears={clears}/{} wins={wins}/{} survivors={survivors}/{} boss_p50={boss_p50:?}", outcomes.len(), outcomes.len(), outcomes.len());
+    for (level, seed, outcome) in outcomes {
+        println!("L{level}/seed={seed:08x} clear={:?} alive={} hp={:.1} rem={} elim={} boss={} state={:?}", outcome.clear_tick.map(|tick| tick as f64 / 60.0), !outcome.player_defeated, outcome.ship_health, outcome.remaining_viruses, outcome.eliminations, outcome.boss_encountered, outcome.director_state);
+    }
+    Ok(())
 }
 
 fn balance_gate() -> Result<(), String> {

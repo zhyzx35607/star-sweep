@@ -533,7 +533,6 @@ const CONTACT_STAMP_SLOTS: usize = MAX_VIRUSES * (MAX_BOSS_PARTS + 1);
 
 struct ProjectileContactCollector<'a> {
     candidates: &'a mut [Option<ProjectileContactCandidate>; MAX_CONTACT_CANDIDATES],
-    candidate_slots: &'a mut [u16; CONTACT_STAMP_SLOTS],
     candidate_stamps: &'a mut [u32; CONTACT_STAMP_SLOTS],
     current_stamp: u32,
     count: usize,
@@ -542,35 +541,29 @@ struct ProjectileContactCollector<'a> {
 impl<'a> ProjectileContactCollector<'a> {
     fn new(
         candidates: &'a mut [Option<ProjectileContactCandidate>; MAX_CONTACT_CANDIDATES],
-        candidate_slots: &'a mut [u16; CONTACT_STAMP_SLOTS],
         candidate_stamps: &'a mut [u32; CONTACT_STAMP_SLOTS],
         current_stamp: u32,
     ) -> Self {
         Self {
             candidates,
-            candidate_slots,
             candidate_stamps,
             current_stamp,
             count: 0,
         }
     }
 
-    fn record(&mut self, target: ProjectileTarget, part_slot: usize, time: f32) {
+    /// Insert a target that the caller has already confirmed is unseen.
+    ///
+    /// Contact collection checks `contains` before doing the narrow phase, so
+    /// every successful path to this method is unique for this projectile.
+    /// Keeping the duplicate handling out of this hot insertion path avoids a
+    /// second stamp-table read per contact without changing ordering.
+    fn record_unseen(&mut self, target: ProjectileTarget, part_slot: usize, time: f32) {
         let stamp_index = target.stamp_index(part_slot);
-        if self.candidate_stamps[stamp_index] == self.current_stamp {
-            let candidate_index = usize::from(self.candidate_slots[stamp_index]);
-            let candidate = self.candidates[candidate_index]
-                .as_mut()
-                .expect("candidate stamp refers to a populated slot");
-            if time < candidate.time {
-                candidate.time = time;
-            }
-            return;
-        }
+        debug_assert_ne!(self.candidate_stamps[stamp_index], self.current_stamp);
 
         let candidate_index = self.count;
         self.candidate_stamps[stamp_index] = self.current_stamp;
-        self.candidate_slots[stamp_index] = candidate_index as u16;
         self.candidates[candidate_index] = Some(ProjectileContactCandidate {
             time,
             order: candidate_index as u16,
@@ -759,7 +752,6 @@ pub struct SimWorld {
     time_field_target_damage: Box<[TimeFieldTargetDamage]>,
     projectile_contact_candidates:
         Box<[Option<ProjectileContactCandidate>; MAX_CONTACT_CANDIDATES]>,
-    projectile_contact_slots: Box<[u16; CONTACT_STAMP_SLOTS]>,
     projectile_contact_stamps: Box<[u32; CONTACT_STAMP_SLOTS]>,
     projectile_contact_stamp: u32,
     boost_gate_generation: Box<[u16; MAX_PROJECTILES]>,
@@ -828,7 +820,6 @@ impl SimWorld {
             ]
             .into_boxed_slice(),
             projectile_contact_candidates: Box::new([None; MAX_CONTACT_CANDIDATES]),
-            projectile_contact_slots: Box::new([0; CONTACT_STAMP_SLOTS]),
             projectile_contact_stamps: Box::new([0; CONTACT_STAMP_SLOTS]),
             projectile_contact_stamp: 0,
             boost_gate_generation: Box::new([u16::MAX; MAX_PROJECTILES]),
@@ -6812,7 +6803,6 @@ impl SimWorld {
         let projectile_virus_grid = &mut self.projectile_virus_grid;
         let mut collector = ProjectileContactCollector::new(
             &mut self.projectile_contact_candidates,
-            &mut self.projectile_contact_slots,
             &mut self.projectile_contact_stamps,
             current_stamp,
         );
@@ -6861,7 +6851,7 @@ impl SimWorld {
                             return;
                         };
                         let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
-                        collector.record(ProjectileTarget::Body(id), 0, global_time);
+                        collector.record_unseen(ProjectileTarget::Body(id), 0, global_time);
                     });
                 }
             }
@@ -6925,7 +6915,7 @@ impl SimWorld {
                             continue;
                         };
                         let global_time = leg.time_start + (leg.time_end - leg.time_start) * time;
-                        collector.record(target, part_slot, global_time);
+                        collector.record_unseen(target, part_slot, global_time);
                     }
                 }
             }

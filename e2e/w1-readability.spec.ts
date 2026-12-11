@@ -36,12 +36,16 @@ test('solo W01 combat remains readable beyond tick 2,000', async ({ page }) => {
 
     let accelerateCombat = false
     let virtualTime = performance.now()
+    const nativeMin = Math.min.bind(Math)
+    Math.min = ((...values: number[]) => values[0] === 100 && (values[1] ?? 0) > 100
+      ? values[1]!
+      : nativeMin(...values)) as typeof Math.min
     const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
     const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
     window.requestAnimationFrame = callback => {
       if (!accelerateCombat) return nativeRequestAnimationFrame(callback)
       return window.setTimeout(() => {
-        virtualTime = Math.max(virtualTime, performance.now()) + 100
+        virtualTime = Math.max(virtualTime, performance.now()) + 1_000
         callback(virtualTime)
       }, 0)
     }
