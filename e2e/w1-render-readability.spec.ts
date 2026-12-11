@@ -1,5 +1,3 @@
-import { mkdir, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
 import { expect, test } from './fixtures'
 import { chooseFutureDrafts } from './fixtures'
 
@@ -279,12 +277,13 @@ async function captureRenderedArena(page: import('@playwright/test').Page) {
 }
 
 async function saveEvidence(sample: CombatSample) {
-  const path = test.info().outputPath(`w01-arena-tick-${sample.tick}.png`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, sample.screenshot)
-  await test.info().attach(`w01-arena-tick-${sample.tick}.png`, { path, contentType: 'image/png' })
+  await test.info().attach(`w01-arena-tick-${sample.tick}.png`, {
+    body: sample.screenshot,
+    contentType: 'image/png',
+  })
   const { screenshot: _screenshot, ...metrics } = sample
-  const metricsPath = test.info().outputPath(`w01-arena-tick-${sample.tick}.json`)
-  await writeFile(metricsPath, JSON.stringify(metrics, null, 2))
-  await test.info().attach(`w01-arena-tick-${sample.tick}.json`, { path: metricsPath, contentType: 'application/json' })
+  await test.info().attach(`w01-arena-tick-${sample.tick}.json`, {
+    body: JSON.stringify(metrics, null, 2),
+    contentType: 'application/json',
+  })
 }

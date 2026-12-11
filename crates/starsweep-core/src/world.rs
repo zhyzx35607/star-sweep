@@ -6909,6 +6909,16 @@ impl SimWorld {
                         let relative_start = leg.start - start;
                         let relative_end = leg.end - end;
                         let hit_radius = radius + (viruses.radius[owner_slot] * 0.12).max(6.0);
+                        // The exact sweep is a circle test in relative space.
+                        // Reject paths outside its bounding square before the
+                        // square root and discriminant work in the CCD solve.
+                        if relative_start.x.min(relative_end.x) > hit_radius
+                            || relative_start.x.max(relative_end.x) < -hit_radius
+                            || relative_start.y.min(relative_end.y) > hit_radius
+                            || relative_start.y.max(relative_end.y) < -hit_radius
+                        {
+                            continue;
+                        }
                         let Some(time) =
                             circle_contact_time(relative_start, relative_end, hit_radius)
                         else {
@@ -8210,6 +8220,35 @@ mod tests {
             .fx_events()
             .iter()
             .any(|event| event.kind == crate::FxKind::BossPartBroken));
+    }
+
+    #[test]
+    fn fast_projectile_trace_collects_a_boss_part_contact() {
+        let (mut world, boss) = authored_boss_world(BossId::Apex01);
+        enter_authored_phase_one(&mut world);
+        let part = world.boss_hud(boss).unwrap().parts[0].unwrap();
+        let shot = world
+            .spawn_projectile(ProjectileSpec {
+                position: part.position - Vec2::new(48.0, 0.0),
+                velocity: Vec2::new(6_000.0, 0.0),
+                radius: 2.0,
+                damage: 10.0,
+                hit_limit: None,
+                lifespan: Some(5),
+                ..ProjectileSpec::default()
+            })
+            .unwrap();
+        world.projectiles.step();
+        world.rebuild_virus_grid();
+
+        let candidate_count = world.collect_projectile_contacts(shot.index(), true, true);
+        assert!(world.projectile_contact_candidates[..candidate_count]
+            .iter()
+            .flatten()
+            .any(|candidate| matches!(
+                candidate.target,
+                ProjectileTarget::BossPart { boss: target, part: 0 } if target == boss
+            )));
     }
 
     #[test]
