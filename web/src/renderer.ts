@@ -34,7 +34,7 @@ const FX_RENDER_START = CLOUD_RENDER_START + CLOUD_FLOATS * MAX_CLOUDS
 const INSTANCE_FLOATS = 12
 const MAX_PARTICLES = 2_048
 // Covers projectile trails as well as the full bridge, effect, and danger-zone counts.
-const MAX_INSTANCES = 14_336
+const MAX_INSTANCES = 15_360
 
 const SHIP = 0
 const VIRUS = 1
@@ -548,7 +548,7 @@ class InstancedArenaRenderer implements ArenaRenderer {
   constructor(gl: WebGL2RenderingContext, private readonly canvas: HTMLCanvasElement) {
     this.gl = gl
     this.sceneProgram = createProgram(gl, sceneVertexShader, sceneFragmentShader)
-    this.sceneUniforms = uniforms(gl, this.sceneProgram, ['uTick'])
+    this.sceneUniforms = uniforms(gl, this.sceneProgram, ['uTick', 'uForeground'])
     this.backgroundProgram = createProgram(gl, fullscreenVertexShader, backgroundFragmentShader)
     this.blurProgram = createProgram(gl, fullscreenVertexShader, blurFragmentShader)
     this.compositeProgram = createProgram(gl, fullscreenVertexShader, compositeFragmentShader)
@@ -690,6 +690,10 @@ class InstancedArenaRenderer implements ArenaRenderer {
       if (shield > 0) add(data[8], data[9], radius * 1.42, radius * 1.62, [0.35, 0.67, 1], RING, 0, Math.min(0.72, 0.22 + shield / 180))
       if (overdrive > 0.65) add(data[8], data[9], radius * (1.66 + 0.08 * Math.sin(tick * 0.12)), radius * (1.92 + 0.08 * Math.sin(tick * 0.12)), [0.45, 0.48, 1], RING, 0, (overdrive - 0.55) * 0.52, 1.25)
     }
+    const playerRadius = Math.max(8, data[12] * 1.45)
+    const playerBank = shipBank(data[10])
+    const playerActive = data[2] > 0
+    const foregroundVirusEffects: VirusVisualEffects[] = []
 
     for (let i = 0, offset = VIRUS_RENDER_START; i < frame.viruses; i++, offset += VIRUS_FLOATS) {
       const rank = data[offset + 7]
@@ -697,6 +701,7 @@ class InstancedArenaRenderer implements ArenaRenderer {
       const angle = Math.atan2(data[offset + 3], data[offset + 2])
       const boss = rank >= 3
       const effects = inspectVirusVisualEffects(data[offset + 5]!, data[offset + 6]!, data[offset]!, data[offset + 1]!, radius, tick, this.hitFlashes)
+      foregroundVirusEffects.push(effects)
       add(data[offset], data[offset + 1], radius * (boss ? 1.22 : 1), radius * (boss ? 1.22 : 1), boss ? [1, 0.18, 0.39] : virusColor(Math.floor(data[offset + 8])), boss ? BOSS : VIRUS, angle, boss ? 0.98 : 0.82, boss ? 1.5 : 1, effects.damage, effects.hitFlash)
       const hp = data[offset + 5] / Math.max(1, data[offset + 6])
       if (rank > 0 && hp < 0.8) add(data[offset], data[offset + 1], radius * 1.18, radius * 1.18, [1, 0.36, 0.27], RING, 0, 0.24)
@@ -768,6 +773,34 @@ class InstancedArenaRenderer implements ArenaRenderer {
       add(particle.x, particle.y, particle.radius * alpha, particle.radius * alpha, particle.color, PARTICLE, 0, alpha, 1.5)
     }
     this.addBossHud(data, frame.bosses, add)
+    const sceneInstanceCount = count
+    // Repaint only the combat-critical bodies after projectiles, telegraphs,
+    // clouds, and particles. This keeps stacked w1 visuals behind the player
+    // and viruses while preserving their full bounce/stack gameplay behavior.
+    if (playerActive) add(data[8], data[9], playerRadius, playerRadius * 1.28, [0.24, 0.98, 0.86], SHIP, playerBank, 1, 1.25)
+    for (let i = 0, offset = VIRUS_RENDER_START; i < frame.viruses; i++, offset += VIRUS_FLOATS) {
+      const radius = Math.max(5, data[offset + 4])
+      const boss = data[offset + 7] >= 3
+      const effects = foregroundVirusEffects[i] ?? { damage: 0, hitFlash: 0 }
+      add(
+        data[offset],
+        data[offset + 1],
+        radius * (boss ? 1.22 : 1),
+        radius * (boss ? 1.22 : 1),
+        boss ? [1, 0.18, 0.39] : virusColor(Math.floor(data[offset + 8])),
+        boss ? BOSS : VIRUS,
+        Math.atan2(data[offset + 3], data[offset + 2]),
+        boss ? 0.98 : 0.82,
+        boss ? 1.5 : 1,
+        effects.damage,
+        effects.hitFlash,
+      )
+    }
+    for (let i = 0, offset = AI_SHIP_RENDER_START; i < Math.min(MAX_AI_SHIPS, frame.ships - 1); i++, offset += AI_SHIP_FLOATS) {
+      const radius = Math.max(7, data[offset + 4] * 1.35)
+      add(data[offset], data[offset + 1], radius, radius * 1.25, [0.30, 0.62, 1], ALLY, shipBank(data[offset + 2]))
+    }
+    const foregroundInstanceCount = count - sceneInstanceCount
 
     const gl = this.gl
     const { sector, primary, secondary } = inspectSectorPalette(data[META_START + 1])
@@ -788,10 +821,16 @@ class InstancedArenaRenderer implements ArenaRenderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
     gl.useProgram(this.sceneProgram)
     gl.uniform1f(this.sceneUniforms.uTick!, presentation.visualTick)
+    gl.uniform1f(this.sceneUniforms.uForeground!, 0)
     gl.bindVertexArray(this.sceneVao)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instanceData, 0, count * INSTANCE_FLOATS)
-    gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, count)
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instanceData, 0, sceneInstanceCount * INSTANCE_FLOATS)
+    gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, sceneInstanceCount)
+    if (foregroundInstanceCount > 0) {
+      gl.uniform1f(this.sceneUniforms.uForeground!, 1)
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instanceData, sceneInstanceCount * INSTANCE_FLOATS, foregroundInstanceCount * INSTANCE_FLOATS)
+      gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, foregroundInstanceCount)
+    }
     gl.disable(gl.BLEND)
     this.runBloom()
     this.runComposite(presentation)
@@ -1657,6 +1696,7 @@ const sceneVertexShader = `#version 300 es
 const sceneFragmentShader = `#version 300 es
   precision highp float;
   uniform float uTick;
+  uniform float uForeground;
   in vec2 local;
   in vec3 color;
   flat in int kind;
@@ -1745,8 +1785,6 @@ const sceneFragmentShader = `#version 300 es
     }
     if (coverage * alpha < 0.018) discard;
     vec3 glow = color * (0.75 + halo * 1.35 + core * 1.8) + detail;
-    float peak = max(max(glow.r, glow.g), glow.b);
-    glow *= min(1.0, 0.82 / max(peak, 0.0001));
     // Bright projectile cores were the main source of bloom when bounces
     // stacked in place. Reduce both their contribution and opacity so dense
     // w1 stacks keep their color instead of building a white patch.
@@ -1754,6 +1792,18 @@ const sceneFragmentShader = `#version 300 es
       glow *= 0.54;
       coverage *= 0.62;
     }
+    if (uForeground > 0.5 && (kind == 0 || kind == 1 || kind == 2 || kind == 3)) {
+      float crispRim = 1.0 - smoothstep(edge * 0.7, edge * 2.8, abs(d));
+      float outerOutline = smoothstep(0.0, edge, d) * (1.0 - smoothstep(edge, edge * 2.4, d));
+      vec3 rimColor = kind == 0 || kind == 3 ? vec3(0.48, 1.0, 0.92) : vec3(1.0, 0.86, 0.68);
+      glow = color * 0.62 + detail * 0.34 + rimColor * crispRim * 0.34;
+      glow = mix(glow, vec3(0.018, 0.035, 0.068), outerOutline * 0.78);
+      coverage = max(body, outerOutline * 0.82);
+    }
+    // Apply the same scene peak limit after foreground outlining so neither
+    // the silhouette pass nor stacked hit effects can exceed the HDR budget.
+    float peak = max(max(glow.r, glow.g), glow.b);
+    glow *= min(1.0, 0.82 / max(peak, 0.0001));
     outColor = vec4(glow, coverage * alpha);
   }`
 

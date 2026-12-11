@@ -98,7 +98,7 @@ describe('Hangar runtime bridge', () => {
     expect(() => validateHangarConfig({
       mode: 'campaign', level: 1, seed: 1, squadSize: 1,
       ships: [{ primaryWeapon: 0, supportWeapon: 1, fusionId: 0 }],
-    })).toThrow(/融合技与当前主武器、协战武器不匹配/)
+    })).toThrow('战机 1的融合技与当前主武器、协战武器不匹配：「电弧弹球场」需要同时装备「能量炮」和「连锁闪电」。')
   })
 
   it('routes the Hangar apply event into the WASM configuration calls and reports acceptance', async () => {

@@ -27,9 +27,15 @@ function makeWebGlContext(): {
   context: WebGL2RenderingContext
   shaderSources: string[]
   blendFunctions: Array<[number, number]>
+  foregroundUniforms: number[]
+  instanceUploads: Float32Array[]
+  instanceDraws: number[]
 } {
   const shaderSources: string[] = []
   const blendFunctions: Array<[number, number]> = []
+  const foregroundUniforms: number[] = []
+  const instanceUploads: Float32Array[] = []
+  const instanceDraws: number[] = []
   const constants = {
     FRAMEBUFFER_COMPLETE: 0x8cd5,
     SRC_ALPHA: 0x0302,
@@ -40,7 +46,7 @@ function makeWebGlContext(): {
     get(target, property) {
       if (property in target) return target[property as keyof typeof target]
       if (property === 'getShaderParameter' || property === 'getProgramParameter') return () => true
-      if (property === 'getUniformLocation') return () => ({})
+      if (property === 'getUniformLocation') return (_program: WebGLProgram, name: string) => ({ name })
       if (property === 'checkFramebufferStatus') return () => constants.FRAMEBUFFER_COMPLETE
       if (property === 'createShader' || property === 'createProgram' || property === 'createTexture'
         || property === 'createFramebuffer' || property === 'createVertexArray' || property === 'createBuffer') {
@@ -48,10 +54,22 @@ function makeWebGlContext(): {
       }
       if (property === 'shaderSource') return (_shader: WebGLShader, source: string) => shaderSources.push(source)
       if (property === 'blendFunc') return (source: number, destination: number) => blendFunctions.push([source, destination])
+      if (property === 'uniform1f') return (location: { name?: string }, value: number) => {
+        if (location?.name === 'uForeground') foregroundUniforms.push(value)
+      }
+      if (property === 'bufferSubData') return (...args: unknown[]) => {
+        const source = args[2]
+        if (source instanceof Float32Array) {
+          const sourceOffset = Number(args[3] ?? 0)
+          const length = Number(args[4] ?? source.length - sourceOffset)
+          instanceUploads.push(source.slice(sourceOffset, sourceOffset + length))
+        }
+      }
+      if (property === 'drawElementsInstanced') return (...args: unknown[]) => instanceDraws.push(Number(args[4]))
       return () => undefined
     },
   }) as unknown as WebGL2RenderingContext
-  return { context, shaderSources, blendFunctions }
+  return { context, shaderSources, blendFunctions, foregroundUniforms, instanceUploads, instanceDraws }
 }
 
 function makeCanvasContext(): CanvasRenderingContext2D {
@@ -128,6 +146,8 @@ describe('WebGL bloom brightness bounds', () => {
     expect(sceneShader).toContain('0.82 / max(peak, 0.0001)')
     expect(sceneShader).toContain('glow *= 0.54;')
     expect(sceneShader).toContain('coverage *= 0.62;')
+    expect(sceneShader).toContain('float outerOutline = smoothstep(0.0, edge, d)')
+    expect(sceneShader!.indexOf('if (uForeground > 0.5')).toBeLessThan(sceneShader!.indexOf('float peak = max(max(glow.r, glow.g), glow.b)'))
     expect(bloomShader).toContain('min(max(center - vec3(0.48), vec3(0.0)), vec3(0.54))')
     expect(bloomShader).toContain('texture(uHigh, uv).rgb * 0.20')
     expect(bloomShader).toContain('color = min(color, vec3(0.62))')
@@ -145,6 +165,66 @@ describe('WebGL bloom brightness bounds', () => {
 
     expect(webgl.blendFunctions).toContainEqual([webgl.context.SRC_ALPHA, webgl.context.ONE_MINUS_SRC_ALPHA])
     expect(webgl.blendFunctions).not.toContainEqual([webgl.context.SRC_ALPHA, webgl.context.ONE])
+  })
+
+  it('keeps ship and virus bodies in the bounded foreground pass over 500 projectiles', () => {
+    const parent: FakeCanvasParent = { style: {}, append: () => undefined }
+    const webgl = makeWebGlContext()
+    const canvasContext = makeCanvasContext()
+    vi.stubGlobal('document', {
+      createElement: () => makeCanvas(parent, () => canvasContext),
+      querySelector: () => null,
+    })
+    const canvas = makeCanvas(parent, kind => kind === 'webgl2' ? webgl.context : null)
+    const renderer = createArenaRenderer(canvas)
+
+    // Bridge layout: player header, 512 virus slots, metadata, then projectiles.
+    const data = new Float32Array(46_852)
+    const tick = 100
+    const virusStart = 16
+    const projectileStart = 5_260
+    const fxStart = 45_572
+    data[0] = tick
+    data[2] = 1
+    data[3] = 1
+    data[7] = 500
+    data[8] = 225
+    data[9] = 400
+    data[12] = 10
+    data[virusStart] = 225
+    data[virusStart + 1] = 400
+    data[virusStart + 4] = 20
+    data[virusStart + 5] = 50
+    data[virusStart + 6] = 100
+    data[virusStart + 7] = 0
+    data[virusStart + 8] = 0
+    for (let index = 0; index < 500; index++) {
+      const offset = projectileStart + index * 8
+      data[offset] = 225
+      data[offset + 1] = 400
+      data[offset + 4] = 3
+      data[offset + 6] = 0
+      data[offset + 7] = -1
+    }
+    // A same-tick impact proves that the foreground re-draw retains the
+    // original virus damage state and localized hit flash.
+    data[5_250] = 1
+    data[fxStart] = 1
+    data[fxStart + 1] = 225
+    data[fxStart + 2] = 400
+
+    renderer.draw(data)
+
+    expect(webgl.instanceDraws).toHaveLength(2)
+    expect(webgl.instanceDraws[1]).toBe(2)
+    expect(webgl.foregroundUniforms.slice(-2)).toEqual([0, 1])
+    expect(webgl.instanceUploads).toHaveLength(2)
+    const foreground = webgl.instanceUploads[1]!
+    expect(foreground).toHaveLength(2 * 12)
+    expect(foreground[8]).toBe(0) // player ship shape
+    expect(foreground[20]).toBe(1) // virus shape
+    expect(foreground[22]).toBeCloseTo(0.5) // authoritative damage fraction
+    expect(foreground[23]).toBeCloseTo(1) // localized impact flash
   })
 
   it('keeps a worst-case pixel below white after 500 overlapping w1 trails and bodies', () => {

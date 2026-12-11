@@ -455,10 +455,10 @@ function validateShip(value: unknown, slot: number): HangarShipConfig {
     ? null
     : finiteInteger(record.fusionId, 0, HANGAR_FUSIONS.length - 1, `ship ${slot + 1} fusion`)
   if (fusionId !== null) {
-    const [, first, second] = HANGAR_FUSIONS[fusionId]
+    const [fusionName, first, second] = HANGAR_FUSIONS[fusionId]
     if (supportWeapon === null || !((primaryWeapon === first && supportWeapon === second)
       || (primaryWeapon === second && supportWeapon === first))) {
-      throw new Error(`${slotName(slot)}的融合技与当前主武器、协战武器不匹配。`)
+      throw new Error(`${slotName(slot)}的融合技与当前主武器、协战武器不匹配：「${fusionName}」需要同时装备「${HANGAR_WEAPONS[first]}」和「${HANGAR_WEAPONS[second]}」。`)
     }
   }
   const fallbackPersonality: HangarPersonality = slot === 0
@@ -1226,15 +1226,23 @@ function populateFusions(select: HTMLSelectElement): void {
 }
 
 function refreshFusionChoices(select: HTMLSelectElement, primary: number, support: number | null): void {
-  const allowed = HANGAR_FUSIONS
-    .map(([, first, second], index) => ({ first, second, index }))
-    .filter(({ first, second }) => support !== null && ((first === primary && second === support) || (second === primary && first === support)))
   for (const option of Array.from(select.options)) {
     if (option.value === '') {
       option.disabled = false
       continue
     }
-    option.disabled = !allowed.some(({ index }) => String(index) === option.value)
+    const fusionIndex = Number(option.value)
+    const fusion = HANGAR_FUSIONS[fusionIndex]
+    if (!fusion) continue
+    const [name, first, second] = fusion
+    const allowed = support !== null && ((first === primary && second === support) || (second === primary && first === support))
+    option.disabled = !allowed
+    option.textContent = allowed
+      ? name
+      : `🔒 ${name}（需装备「${HANGAR_WEAPONS[first]}」＋「${HANGAR_WEAPONS[second]}」）`
+    option.title = allowed
+      ? name
+      : `需要同时装备「${HANGAR_WEAPONS[first]}」和「${HANGAR_WEAPONS[second]}」`
   }
   if (select.selectedOptions[0]?.disabled) select.value = ''
 }
