@@ -37,6 +37,7 @@ test('the arcade cockpit stays simple, readable, and usable at desktop and mobil
   expect(initialLayout.canvasHeight).toBeGreaterThan(0)
   expect(initialLayout.canvasCenterOffset).toBeLessThanOrEqual(3)
   expect(initialLayout.primaryActionHeight).toBeGreaterThanOrEqual(initialLayout.isMobile ? 40 : 32)
+  expect(initialLayout.advancedPanelHeight).toBeLessThanOrEqual(52)
 
   const audioControls = page.locator('.audio-controls')
   await audioControls.locator(':scope > summary').click()
@@ -124,6 +125,7 @@ async function inspectLayout(page: import('@playwright/test').Page) {
     const viewportBox = viewport.getBoundingClientRect()
     const canvasBox = canvas.getBoundingClientRect()
     const startBox = document.querySelector<HTMLElement>('#start')!.getBoundingClientRect()
+    const advancedPanelBox = document.querySelector<HTMLElement>('.squad-console')!.getBoundingClientRect()
     return {
       innerWidth: window.innerWidth,
       documentWidth: document.documentElement.scrollWidth,
@@ -132,6 +134,7 @@ async function inspectLayout(page: import('@playwright/test').Page) {
       canvasHeight: canvasBox.height,
       canvasCenterOffset: Math.abs((canvasBox.left + canvasBox.right) / 2 - (viewportBox.left + viewportBox.right) / 2),
       primaryActionHeight: startBox.height,
+      advancedPanelHeight: advancedPanelBox.height,
     }
   })
 }

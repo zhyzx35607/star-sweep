@@ -203,7 +203,7 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
   expect(completedSnapshot.wasm?.modeCode).toBe(0)
   expect(completedSnapshot.wasm?.replayActive).toBe(false)
   expect(completedSnapshot.tick).toBeGreaterThan(previousBoundary.tick)
-  expect(completedSnapshot.score).toBeGreaterThanOrEqual(previousBoundary.score)
+  expect(completedSnapshot.score).toBeGreaterThan(previousBoundary.score)
 
   const journey = [opening!, ...waveTransitions.slice(1), completedSnapshot]
   expect(journey.every(snapshot => snapshot.runMode === 'campaign')).toBe(true)

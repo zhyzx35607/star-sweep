@@ -98,6 +98,8 @@ fn level_one_campaign_keeps_spawning_through_all_six_waves_after_each_clear() {
         .expect("campaign player ship fits in the ship pool");
     let mut observed_waves = [false; CAMPAIGN_WAVE_COUNT];
     let mut last_wave = 0;
+    let mut wave_entry_score = world.score();
+    let mut previous_score = world.score();
     let mut observed_enemies_by_wave = [false; CAMPAIGN_WAVE_COUNT];
 
     for _ in 0..MAX_SIMULATION_TICKS {
@@ -106,9 +108,29 @@ fn level_one_campaign_keeps_spawning_through_all_six_waves_after_each_clear() {
             .director_state()
             .expect("campaign world retains its director");
         let wave = usize::from(state.current_budget_wave);
+        let score = world.score();
 
         assert!(wave >= last_wave, "campaign wave moved backwards");
+        assert!(score >= previous_score, "campaign score moved backwards");
+        if wave > last_wave {
+            assert_eq!(
+                wave,
+                last_wave + 1,
+                "campaign skipped a wave boundary from {} to {}",
+                last_wave + 1,
+                wave + 1
+            );
+            if last_wave > 0 {
+                assert!(
+                    score > wave_entry_score,
+                    "campaign score did not advance while clearing wave {}",
+                    last_wave
+                );
+            }
+            wave_entry_score = score;
+        }
         last_wave = wave;
+        previous_score = score;
         if wave < CAMPAIGN_WAVE_COUNT && active_enemy_count(&world) > 0 {
             observed_enemies_by_wave[wave] = true;
         }

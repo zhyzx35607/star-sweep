@@ -2945,6 +2945,11 @@ body {
     margin: 0;
   }
 
+  .squad-console:not([open]) {
+    gap: 0;
+    padding: 2px 9px;
+  }
+
   .squad-console[open] {
     max-height: min(38vh, 290px);
     overflow: auto;

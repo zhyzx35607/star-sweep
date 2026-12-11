@@ -150,3 +150,49 @@ test('duplicate support weapons are disabled and automatically cleared', async (
   await expect(page.locator('#hangarNotice')).toContainText('出击配置已载入')
   await expect(page.locator('#hangarNotice')).not.toContainText(/配置失败|不能相同/)
 })
+
+test('forced locked support and wingman selections are corrected with their unlock reasons', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.squad-console > summary').click()
+  await page.locator('#squadSize').selectOption('2')
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
+
+  await page.locator('#pilotSupport').evaluate(select => {
+    const input = select as HTMLSelectElement
+    input.value = '1'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await expect(page.locator('#pilotSupport')).toHaveValue('')
+  await expect(page.locator('#hangarNotice')).toContainText('主舰的协战武器「日冕火焰」尚未解锁：第 30 关开放协战位')
+
+  const wingmanPrimary = page.locator('#crewSlots [data-crew-slot="1"] #crew-1-primary')
+  await wingmanPrimary.evaluate(select => {
+    const input = select as HTMLSelectElement
+    input.value = '2'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await expect(wingmanPrimary).toHaveValue('0')
+  await expect(page.locator('#hangarNotice')).toContainText('战机 02的主武器「轨道激光」尚未解锁：需达到第 10 关')
+
+  await page.locator('#applyHangar').click()
+  await expect(page.locator('#hangarNotice')).toContainText('出击配置已载入')
+  await expect(page.locator('#hangarNotice')).not.toContainText(/配置失败|尚未解锁/)
+})
+
+test('lowering the sortie level immediately removes newly locked selections', async ({ page }) => {
+  await page.goto('/')
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
+
+  await page.locator('#campaignLevel').fill('160')
+  await page.locator('#campaignLevel').dispatchEvent('change')
+  const primary = page.locator('#pilotPrimary')
+  await primary.selectOption('15')
+  await expect(primary).toHaveValue('15')
+  await expect(primary.locator('option[value="15"]')).toBeEnabled()
+
+  await page.locator('#campaignLevel').fill('1')
+  await expect(primary).toHaveValue('0')
+  await expect(primary.locator('option[value="15"]')).toBeDisabled()
+  await expect(primary.locator('option[value="15"]')).toContainText('需达到第 160 关解锁')
+  await expect(page.locator('#hangarNotice')).toContainText('主舰的主武器「连锁闪电」尚未解锁：需达到第 160 关')
+})
