@@ -48,6 +48,25 @@ test('locked weapon selections are corrected before they can be applied', async 
   await expect(page.locator('#hangarNotice')).not.toContainText(/配置失败|尚未解锁/)
 })
 
+test('apply corrects a stale locked weapon and keeps the exact reason visible', async ({ page }) => {
+  await page.goto('/')
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
+
+  const primaryWeapon = page.locator('#pilotPrimary')
+  await primaryWeapon.evaluate(select => {
+    const input = select as HTMLSelectElement
+    input.value = '2'
+  })
+
+  await page.locator('#applyHangar').click()
+
+  await expect(primaryWeapon).toHaveValue('0')
+  await expect(page.locator('#hangarNotice')).toContainText('主舰的主武器「轨道激光」尚未解锁：需达到第 10 关')
+  await expect(page.locator('#hangarNotice')).toContainText('已自动调整为「能量炮」')
+  await expect(page.locator('#hangarNotice')).toContainText('出击配置已载入')
+  await expect(page.locator('#hangarNotice')).not.toContainText('配置失败')
+})
+
 test('early campaign presets replace locked weapons before saving or applying', async ({ page }) => {
   await page.goto('/')
   await selectCockpitTab(page, '#tab-hangar', '机库升级')

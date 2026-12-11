@@ -767,19 +767,28 @@ export function mountHangar(root: ParentNode = document): void {
       notice.textContent = error instanceof Error ? error.message : '配置保存失败。'
     }
   })
+  let pendingApplyCorrections: string[] = []
   applyButton.addEventListener('click', () => {
     try {
+      const corrections = refreshWeaponLocks()
+      refreshFusionChoices(pilotFusion, Number(pilotPrimary.value), pilotSupport.value === '' ? null : Number(pilotSupport.value))
+      refreshCrewFusionChoices(crewSlots)
       const detail = saveConfig()
+      pendingApplyCorrections = corrections
       window.dispatchEvent(new CustomEvent<HangarConfig>('starsweep:configure-run', { detail }))
-      notice.textContent = '出击配置已发送至仿真引擎。'
+      notice.textContent = `${corrections.join(' ')}出击配置已发送至仿真引擎。`
     } catch (error) {
+      pendingApplyCorrections = []
       notice.textContent = error instanceof Error ? error.message : '出击配置应用失败。'
     }
   })
   window.addEventListener('starsweep:configuration-applied', event => {
     const detail = (event as CustomEvent<{ accepted: boolean; message?: string }>).detail
     if (!detail) return
-    notice.textContent = detail.message ?? (detail.accepted ? '仿真引擎已接受本次出击配置。' : '仿真引擎拒绝了本次出击配置。')
+    const corrections = pendingApplyCorrections.join(' ')
+    pendingApplyCorrections = []
+    const message = detail.message ?? (detail.accepted ? '仿真引擎已接受本次出击配置。' : '仿真引擎拒绝了本次出击配置。')
+    notice.textContent = `${corrections}${message}`
   })
 
   refreshModeFields()

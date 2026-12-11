@@ -1367,6 +1367,17 @@ document.addEventListener('keydown', event => {
     return
   }
   if (tutorialDialog.open) return
+  if (event.code === 'Tab') {
+    event.preventDefault()
+    if (!event.repeat) {
+      const tacticalOverlay = document.querySelector<HTMLInputElement>('#tacticalOverlay')
+      if (tacticalOverlay) {
+        tacticalOverlay.checked = !tacticalOverlay.checked
+        tacticalOverlay.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+    }
+    return
+  }
   if (event.code === 'Space') {
     event.preventDefault()
     keyboardOverdrive = true
