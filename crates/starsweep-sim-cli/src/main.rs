@@ -1550,6 +1550,11 @@ fn simulate_campaign(level: u16, seed: u32, ticks: usize) -> Result<CampaignOutc
         roles: roles.to_vec(),
         ..SquadCoordinator::default()
     };
+    let pilot_coordinator = SquadCoordinator {
+        roles: vec![TacticalRole::Breaker],
+        ..SquadCoordinator::default()
+    };
+    let pilot_personalities = [AIPersonality::VANGUARD];
     let mut simulated_ticks = 0;
     let mut remaining_viruses = 0;
     let mut max_effective_boss_count = 0;
@@ -1566,15 +1571,37 @@ fn simulate_campaign(level: u16, seed: u32, ticks: usize) -> Result<CampaignOutc
     let mut clear_tick = None;
     let mut perception = BattlefieldPerception::default();
     let mut decisions = Vec::with_capacity(CAMPAIGN_SQUAD_SHIPS.saturating_sub(1));
+    let mut pilot_decisions = Vec::with_capacity(1);
     for _ in 0..ticks {
         perception.capture_into(&world);
         coordinator.plan_into(&perception, &personalities, &mut decisions);
+        let pilot_observation_id = u32::try_from(ship_ids[0].index())
+            .map_err(|_| "campaign pilot has an invalid entity slot".to_owned())?;
+        let pilot_observation_index = perception
+            .ships
+            .iter()
+            .position(|ship| ship.id == pilot_observation_id);
+        let wingman_observation_index = perception
+            .ships
+            .iter()
+            .position(|ship| ship.id != pilot_observation_id && !ship.pilot);
+        if let Some(pilot_index) = pilot_observation_index {
+            perception.ships[pilot_index].pilot = false;
+            if let Some(wingman_index) = wingman_observation_index {
+                perception.ships[wingman_index].pilot = true;
+            }
+        }
+        pilot_coordinator.plan_into(&perception, &pilot_personalities, &mut pilot_decisions);
+        if let Some(wingman_index) = wingman_observation_index {
+            perception.ships[wingman_index].pilot = false;
+        }
+        if let Some(pilot_index) = pilot_observation_index {
+            perception.ships[pilot_index].pilot = true;
+        }
         let mut input = FrameInput::default();
-        let pilot_direction = if (world.tick() / 90) % 2 == 0 {
-            Vec2::new(-1.0, 0.0)
-        } else {
-            Vec2::new(1.0, 0.0)
-        };
+        let pilot_direction = pilot_decisions
+            .first()
+            .map_or(Vec2::ZERO, |decision| decision.movement);
         input.pilots[0] = PilotInput {
             movement: MoveIntent::Axis(pilot_direction),
             fire: true,

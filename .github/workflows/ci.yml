@@ -51,7 +51,30 @@ jobs:
         shell: bash
         run: |
           test -f dist/index.html
-          grep -q 'rel="stylesheet"' dist/index.html
+          node <<'NODE'
+          const fs = require('node:fs')
+          const path = require('node:path')
+
+          const html = fs.readFileSync('dist/index.html', 'utf8')
+          const stylesheetHrefs = [...html.matchAll(/<link\b[^>]*>/g)]
+            .map(([tag]) => {
+              const rel = tag.match(/\brel="([^"]+)"/i)?.[1].split(/\s+/) ?? []
+              const href = tag.match(/\bhref="([^"]+)"/i)?.[1]
+              return rel.includes('stylesheet') ? href : undefined
+            })
+            .filter((href) => href && !/^(?:https?:)?\/\//i.test(href))
+
+          if (stylesheetHrefs.length === 0) {
+            throw new Error('Production HTML does not link a local stylesheet')
+          }
+
+          for (const href of stylesheetHrefs) {
+            const relativePath = decodeURIComponent(href.split(/[?#]/, 1)[0]).replace(/^\.\//, '')
+            if (!fs.existsSync(path.join('dist', relativePath))) {
+              throw new Error(`Linked stylesheet is missing from dist: ${href}`)
+            }
+          }
+          NODE
           test -f dist/wasm-pkg/starsweep_wasm_bg.wasm
       - name: Full Playwright browser suite
         run: |
