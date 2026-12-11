@@ -2858,3 +2858,121 @@ body {
     inset: 250px 0 0;
   }
 }
+
+/* Keep mobile controls in a compact header above the live battlefield. */
+@media (max-width: 760px) {
+  .sortie-view {
+    display: flex !important;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .sortie-console {
+    position: relative;
+    inset: auto;
+    display: flex;
+    flex: 0 0 auto;
+    width: auto;
+    max-height: none;
+    flex-direction: column;
+    gap: 6px;
+    overflow: visible;
+    padding: 0 4px 6px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    pointer-events: auto;
+  }
+
+  .actions {
+    position: relative;
+    inset: auto;
+    display: flex;
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 0;
+    pointer-events: auto;
+  }
+
+  .actions #start {
+    flex: 1 1 auto;
+  }
+
+  .actions .audio-controls[open] {
+    order: 1;
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  .actions .audio-controls[open] summary {
+    width: 100%;
+  }
+
+  .audio-controls[open] .audio-mixer {
+    position: static;
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 8px;
+    border-color: rgba(134, 166, 214, 0.25);
+    background: rgba(5, 11, 25, 0.96);
+    box-shadow: none;
+  }
+
+  .audio-controls[open] .volume {
+    grid-template-columns: max-content minmax(28px, 1fr);
+    gap: 4px;
+    min-width: 0;
+    font-size: 12px;
+    letter-spacing: 0;
+  }
+
+  .audio-controls[open] .volume input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .squad-console {
+    position: relative;
+    inset: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    flex: 0 0 auto;
+    margin: 0;
+  }
+
+  .squad-console[open] {
+    max-height: min(38vh, 290px);
+    overflow: auto;
+  }
+
+  .viewport {
+    position: relative !important;
+    inset: auto;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .sortie-view:has(.audio-controls[open]) > .viewport {
+    inset: auto;
+  }
+
+  .viewport #gameCanvas {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+  }
+
+  .viewport canvas.arena-hud-overlay {
+    inset: auto;
+  }
+}

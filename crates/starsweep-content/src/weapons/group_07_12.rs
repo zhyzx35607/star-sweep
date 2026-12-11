@@ -78,7 +78,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             damage_permille: 1_350,
             radius_permille: 1_400,
             bonus_targets: 4,
-            description: "Pools merge under bounded radii; armor and shield damage are amplified and healing is suppressed.",
+            description: "Corrosive pools merge and grow within bounded radii; wounds deal 2.5x shield damage, reduce healing by 70% and increase damage from all sources. Defeated targets release infectious acid clouds.",
         },
     },
     WeaponSpec {
@@ -201,5 +201,15 @@ mod tests {
         assert!(SPECS[3].evolution.description.contains("150-tick"));
         assert_eq!(SPECS[4].base_damage, 39.0);
         assert_eq!(SPECS[5].base_damage, 296.0);
+    }
+
+    #[test]
+    fn w9_description_preserves_corrosion_debuff_and_pool_evolution_details() {
+        let description = SPECS[2].evolution.description;
+        assert!(description.contains("pools merge"));
+        assert!(description.contains("2.5x shield damage"));
+        assert!(description.contains("reduce healing by 70%"));
+        assert!(description.contains("damage from all sources"));
+        assert!(description.contains("infectious acid clouds"));
     }
 }

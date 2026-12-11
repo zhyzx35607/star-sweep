@@ -79,7 +79,7 @@ pub const SPECS: [WeaponSpec; 6] = [
             damage_permille: 1_400,
             radius_permille: 2_000,
             bonus_targets: 2,
-            description: "Triples beam width with two linked side beams; the penetrating beam clears prism shields.",
+            description: "Doubles laser width and adds two linked side beams; kills extend beam duration, and the penetrating beam clears prism shields.",
         },
     },
     WeaponSpec {
@@ -182,6 +182,14 @@ mod tests {
         assert_eq!(ricochet.evolution.bonus_targets, 1);
         assert!(ricochet.evolution.description.contains("uncapped"));
         assert!(ricochet.evolution.description.contains("Eternal"));
+    }
+
+    #[test]
+    fn w3_evolution_description_matches_its_beam_upgrade() {
+        let description = SPECS[2].evolution.description;
+        assert!(description.contains("Doubles laser width"));
+        assert!(description.contains("two linked side beams"));
+        assert!(description.contains("kills extend beam duration"));
     }
 
     #[test]
