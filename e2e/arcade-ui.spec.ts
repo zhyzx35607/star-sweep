@@ -49,30 +49,6 @@ test('the arcade cockpit stays simple, readable, and usable at desktop and mobil
   expect(mixerLayout.documentWidth).toBeLessThanOrEqual(mixerLayout.innerWidth)
 
   await audioControls.locator(':scope > summary').click()
-  await page.locator('#start').click()
-  await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
-  await expect(page.locator('#score')).toContainText('帧')
-
-  for (const selector of [
-    '[data-stat="level"]',
-    '[data-stat="wave"]',
-    '[data-stat="remaining"]',
-    '[data-stat="hp"]',
-    '[data-stat="shield"]',
-    '[data-stat="credits"]',
-    '[data-stat="weapons"]',
-    '[data-stat="combo"]',
-    '[data-stat="score"]',
-    '.overdrive-hud',
-  ]) {
-    await expect(page.locator(selector)).toBeVisible()
-  }
-  await expect(page.locator('#hudWave')).not.toBeEmpty()
-  await expect(page.locator('#hudHp')).toContainText('%')
-  await expect(page.locator('#hudShield')).toContainText('%')
-  await expect(page.locator('#hudCredits')).not.toBeEmpty()
-  await expect(page.locator('#hudWeapons')).not.toBeEmpty()
-  await expect(page.locator('#hudOverdriveValue')).toContainText('%')
   const combatInfoFontSizes = await page.locator('.telemetry-row, .overdrive-hud')
     .evaluateAll(elements => elements.map(element => Number.parseFloat(getComputedStyle(element).fontSize)))
   expect(combatInfoFontSizes.length).toBeGreaterThan(0)
@@ -101,9 +77,8 @@ test('the arcade cockpit stays simple, readable, and usable at desktop and mobil
     boxShadow: 'none',
   })
 
-  // Capture the rendered viewport after gameplay. A full-page mobile capture
-  // scales the live WebGL canvas to the whole vertically stacked cockpit and
-  // can stall Chromium's screenshot path without adding useful layout evidence.
+  // Capture the cockpit before starting the live WebGL loop. Taking screenshots
+  // while the renderer is animating can stall Chromium on mobile GPUs.
   const screenshot = await page.screenshot({
     fullPage: false,
     scale: initialLayout.isMobile ? 'css' : 'device',
@@ -115,6 +90,31 @@ test('the arcade cockpit stays simple, readable, and usable at desktop and mobil
     path: screenshotPath,
     contentType: 'image/png',
   })
+
+  await page.locator('#start').click()
+  await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
+  await expect(page.locator('#score')).toContainText('帧')
+
+  for (const selector of [
+    '[data-stat="level"]',
+    '[data-stat="wave"]',
+    '[data-stat="remaining"]',
+    '[data-stat="hp"]',
+    '[data-stat="shield"]',
+    '[data-stat="credits"]',
+    '[data-stat="weapons"]',
+    '[data-stat="combo"]',
+    '[data-stat="score"]',
+    '.overdrive-hud',
+  ]) {
+    await expect(page.locator(selector)).toBeVisible()
+  }
+  await expect(page.locator('#hudWave')).not.toBeEmpty()
+  await expect(page.locator('#hudHp')).toContainText('%')
+  await expect(page.locator('#hudShield')).toContainText('%')
+  await expect(page.locator('#hudCredits')).not.toBeEmpty()
+  await expect(page.locator('#hudWeapons')).not.toBeEmpty()
+  await expect(page.locator('#hudOverdriveValue')).toContainText('%')
 })
 
 async function inspectLayout(page: import('@playwright/test').Page) {
