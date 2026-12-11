@@ -820,6 +820,24 @@ function bindRuntime(candidate: RustGame, module: WasmModule): void {
   } else {
     delete debugWindow.__campaignSoakSnapshot
   }
+  const w01DebugWindow = window as Window & { __w01ProjectileCount?: () => number }
+  if (new URLSearchParams(window.location.search).get('w01-render-debug') === '1') {
+    // This test-only readout inspects the packed render snapshot, so the E2E
+    // check proves W01 projectiles are present when it samples the pixels.
+    // Keep the offsets aligned with the renderer's packed snapshot ABI.
+    w01DebugWindow.__w01ProjectileCount = () => {
+      if (!data) return 0
+      const projectileCount = Math.min(4_096, Math.max(0, Math.floor(data[7] ?? 0)))
+      const projectileRenderStart = 8 + 8 + 512 * 10 + 9 * 12 + 16
+      let count = 0
+      for (let index = 0; index < projectileCount; index++) {
+        if (Math.floor(data[projectileRenderStart + index * 8 + 6] ?? -1) === 0) count++
+      }
+      return count
+    }
+  } else {
+    delete w01DebugWindow.__w01ProjectileCount
+  }
   audioOutcomeAnnounced = false
   linearMemory = module.linear_memory()
   renderBufferPointer = candidate.render_data_ptr()

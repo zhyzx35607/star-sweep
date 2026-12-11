@@ -7583,6 +7583,13 @@ impl SimWorld {
                 if !ship_bounds[ship_index].overlaps(orb_bounds) {
                     continue;
                 }
+                // A prior orb in this tick may have removed the ship. The
+                // spatial snapshot remains useful for broadphase filtering,
+                // but its slot is no longer guaranteed to contain a live
+                // entity after a lethal hit.
+                let Some(ship_id) = self.ships.slots.id_at(ship_index) else {
+                    continue;
+                };
                 if self.enemy_orbs.protect_lane(
                     orb_index,
                     self.ships.previous[ship_index],
@@ -7593,7 +7600,6 @@ impl SimWorld {
                 }
                 let ship_previous = self.ships.previous[ship_index];
                 let ship_current = self.ships.current[ship_index];
-                let ship_id = self.ships.slots.id_at(ship_index).expect("live ship slot");
                 let contact = GrazeRing::new(self.ships.radius[ship_index]).classify_sweep(
                     ship_previous,
                     ship_current,
@@ -11104,6 +11110,36 @@ mod tests {
         collision_world.resolve_orb_interactions(&idle_frame());
         assert_eq!(collision_world.ship(ship).unwrap().hit_points, 75.0);
         assert_eq!(collision_world.grazes(ship), Some(0));
+    }
+
+    #[test]
+    fn later_orbs_skip_a_ship_removed_by_an_earlier_lethal_orb() {
+        let mut world = SimWorld::new(1);
+        let ship = world
+            .spawn_ship(ShipSpec {
+                position: Vec2::new(225.0, 600.0),
+                lives: 1,
+                hit_points: 10.0,
+                ..ShipSpec::default()
+            })
+            .unwrap();
+        let position = world.ship(ship).unwrap().position;
+        for _ in 0..2 {
+            world
+                .spawn_enemy_orb(EnemyOrbSpec {
+                    position,
+                    velocity: Vec2::ZERO,
+                    radius: 2.0,
+                    lifespan: None,
+                    damage: 25.0,
+                })
+                .unwrap();
+        }
+
+        world.resolve_orb_interactions(&idle_frame());
+
+        assert!(world.ship(ship).is_none());
+        assert_eq!(world.enemy_orbs.slots.len(), 1);
     }
 
     #[test]

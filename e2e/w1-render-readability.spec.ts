@@ -6,6 +6,7 @@ type CombatSample = {
   wave: number
   enemies: number
   plannedEnemies: number
+  w01ProjectileCount: number
   weapon: string
   renderer: string
   nearWhiteRatio: number
@@ -154,7 +155,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     }, true)
   })
 
-  await page.goto('/')
+  await page.goto('/?w01-render-debug=1')
   // Exercise the maximum bloom chain because it is the highest-risk path for
   // stacked W01 projectile brightness.
   await page.locator('#graphicsQuality').selectOption('high')
@@ -178,6 +179,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
       wave: sample.wave,
       enemies: sample.enemies,
       plannedEnemies: sample.plannedEnemies,
+      w01ProjectileCount: sample.w01ProjectileCount,
       weapon: sample.weapon,
       renderer: sample.renderer,
       nearWhiteRatio: sample.nearWhiteRatio,
@@ -189,11 +191,13 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     await saveEvidence(sample)
     expect(sample.tick, `active W01 combat tick for target ${targetTick}`).toBeGreaterThanOrEqual(targetTick)
     expect(sample.enemies, `active enemy count at tick ${sample.tick}`).toBeGreaterThan(0)
+    expect(sample.w01ProjectileCount, `active W01 projectiles at tick ${sample.tick}`).toBeGreaterThan(0)
     expect(sample.nearWhiteRatio, `near-white arena pixels at tick ${sample.tick}`).toBeLessThan(0.20)
     expect(sample.meanLuminance, `mean arena luminance at tick ${sample.tick}`).toBeLessThan(0.70)
     expect(sample.nonBlackRatio, `visible arena detail at tick ${sample.tick}`).toBeGreaterThan(0.03)
     expect(sample.luminanceDeviation, `arena contrast at tick ${sample.tick}`).toBeGreaterThan(0.015)
   }
+  expect(samples.at(-1)?.w01ProjectileCount, 'W01 projectile stack at the late-combat checkpoint').toBeGreaterThan(100)
   const runtimeErrors = await page.evaluate(() =>
     (window as Window & { __w01Diagnostics?: { errors: string[] } }).__w01Diagnostics?.errors ?? [],
   )
@@ -201,7 +205,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
 })
 
 async function readUntilActiveAt(page: import('@playwright/test').Page, targetTick: number) {
-  let latest = { tick: 0, wave: 1, enemies: 0, plannedEnemies: 0, weapon: '', status: '', readout: '', diagnostics: {} }
+  let latest = { tick: 0, wave: 1, enemies: 0, plannedEnemies: 0, w01ProjectileCount: 0, weapon: '', status: '', readout: '', diagnostics: {} }
   try {
     await expect.poll(async () => {
     latest = await page.evaluate(() => ({
@@ -209,6 +213,7 @@ async function readUntilActiveAt(page: import('@playwright/test').Page, targetTi
       wave: Number((document.querySelector('#hudWave')?.textContent ?? '0').replace(/\D/g, '')) || 0,
       enemies: Number((document.querySelector('#hudRemaining')?.textContent ?? '0').replace(/\D/g, '')) || 0,
       plannedEnemies: Number((document.querySelector('#hudPlannedRemaining')?.textContent ?? '0').replace(/\D/g, '')) || 0,
+      w01ProjectileCount: (window as Window & { __w01ProjectileCount?: () => number }).__w01ProjectileCount?.() ?? 0,
       weapon: document.querySelector('#hudWeapons')?.textContent?.trim() ?? '',
       status: document.querySelector('#status')?.textContent?.trim() ?? '',
       readout: document.querySelector('#score')?.textContent?.trim() ?? '',

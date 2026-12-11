@@ -116,8 +116,9 @@ test('recorded sorties can be replayed, inspected, resumed, and exported', async
   const download = await downloadPromise
   expect(download.suggestedFilename()).toMatch(/^starsweep-replay-741923-1\.ssrp\.txt$/)
 
-  await page.reload({ waitUntil: 'networkidle' })
+  await page.reload({ waitUntil: 'domcontentloaded' })
   await selectCockpitTab(page, '#tab-replay', '回放剧场')
+  await expect(page.locator('#replayList .replay-entry')).toHaveCount(1)
   await expect(page.locator('#replayCount')).toHaveText('1 / 15')
   await page.locator('#replayList .replay-entry').click()
   const reloadedShareCode = await page.locator('#replayShareCode').inputValue()
