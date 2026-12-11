@@ -1,5 +1,7 @@
 # StarSweep · 深空清道夫
 
+[简体中文](README.zh-CN.md) · [English](#english)
+
 [![CI](https://github.com/zhyzx35607/star-sweep/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhyzx35607/star-sweep/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Play online](https://img.shields.io/badge/Play-GitHub%20Pages-36cfc9)](https://zhyzx35607.github.io/star-sweep/)
 
 StarSweep 是一款确定性深空动作游戏，使用 12 个 Rust Crate 构建模拟核心，并通过 WebAssembly 在浏览器运行。
@@ -143,3 +145,25 @@ cargo run --release -p starsweep-sim-cli -- perf-bench
 浏览器优先使用 WebGL2，环境不支持时自动回退到 Canvas2D。程序化 Web Audio 提供独立主音量、音乐和音效控制、一键静音、四种音乐场景及 56 种音效配置。旧版浏览器存档会复制到 v3 本地存储空间，并保留原始数据。
 
 本项目使用 MIT License，详见 [LICENSE](LICENSE)。
+
+## English
+
+StarSweep is a deterministic deep-space arcade game built around a Rust simulation and WebAssembly, with WebGL2 rendering and a Canvas2D fallback. The Chinese interface is the primary player experience; this section provides an English project and setup guide.
+
+**Play online:** [zhyzx35607.github.io/star-sweep](https://zhyzx35607.github.io/star-sweep/)
+
+Choose **开始玩** (Play) for the solo arcade mode. Drag or use the arrow keys / WASD to steer; the main cannon targets automatically. The combat display shows the wave, remaining enemies, health, shield, credits, weapon levels, overdrive, combo, and score. Waves advance automatically, with an upgrade choice between cleared waves.
+
+### Build and test locally
+
+Requirements: stable Rust, the `wasm32-unknown-unknown` target, `wasm-pack`, and Node.js 20 or newer.
+
+```sh
+npm ci
+wasm-pack build crates/starsweep-wasm --target web --release --out-dir ../../web/public/wasm-pkg
+npm run dev
+```
+
+Useful checks include `npm run typecheck`, `npm test`, `npm run build`, `cargo test --workspace`, and `cargo clippy --workspace --all-targets -- -D warnings`. Native simulation gates are available through `cargo run --release -p starsweep-sim-cli -- balance-gate` and `perf-bench`.
+
+The workspace contains 12 runtime Rust crates plus the native `starsweep-sim-cli`. It includes 21 virus species, 20 multi-phase bosses, 18 support weapons and evolutions, 12 weapon fusions, six elemental types, deterministic replays, squad AI, and browser-based reference and balance tools. See [README.zh-CN.md](README.zh-CN.md) for the complete Chinese weapon, boss, and architecture catalogs. Licensed under MIT; see [LICENSE](LICENSE).
