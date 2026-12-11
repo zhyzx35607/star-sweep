@@ -2121,16 +2121,16 @@ fn movement_non_threat_score(
         .enumerate()
         .filter(|(_, ally)| ally.id != ship.id && Some(ally.id) != rescue_target_id)
     {
+        let ally_future = if ally_index < MAX_SQUAD_SHIPS {
+            squad_future_positions[ally_index]
+        } else {
+            [
+                ally.position + ally.velocity * 0.35,
+                ally.position + ally.velocity * 0.60,
+            ]
+        };
         for (horizon_index, candidate_horizon_index) in [(0, 2), (1, 3)] {
             let candidate_position = candidate_positions[candidate_horizon_index];
-            let ally_future = if ally_index < MAX_SQUAD_SHIPS {
-                squad_future_positions[ally_index]
-            } else {
-                [
-                    ally.position + ally.velocity * 0.35,
-                    ally.position + ally.velocity * 0.60,
-                ]
-            };
             let ally_position = ally_future[horizon_index];
             let distance_squared = (candidate_position - ally_position).length_squared();
             // Most candidate/ally pairs are outside the spacing radius. Avoid

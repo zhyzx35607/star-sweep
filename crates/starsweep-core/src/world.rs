@@ -54,7 +54,10 @@ static BENCH_PROFILE_NS: [std::sync::atomic::AtomicU64; 8] = [
 ];
 
 #[cfg(feature = "bench-profile")]
-static BENCH_PROJECTILE_PROFILE: [std::sync::atomic::AtomicU64; 6] = [
+static BENCH_PROJECTILE_PROFILE: [std::sync::atomic::AtomicU64; 9] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
@@ -6399,6 +6402,8 @@ impl SimWorld {
     }
 
     fn resolve_projectile_hits(&mut self) {
+        #[cfg(feature = "bench-profile")]
+        let resolver_start = std::time::Instant::now();
         if self.active_spore_clouds > 0 {
             self.rebuild_spore_cloud_grid();
         }
@@ -6418,10 +6423,20 @@ impl SimWorld {
         let mut hit_limited_contact_ns = 0_u64;
         #[cfg(feature = "bench-profile")]
         let mut hit_limited_contact_calls = 0_u64;
+        #[cfg(feature = "bench-profile")]
+        let mut projectile_preflight_ns = 0_u64;
+        #[cfg(feature = "bench-profile")]
+        let mut contact_processing_ns = 0_u64;
         let mut ordinal = 0;
         while ordinal < self.projectiles.slots.len() {
+            #[cfg(feature = "bench-profile")]
+            let preflight_start = std::time::Instant::now();
             let bullet_index = usize::from(self.projectiles.slots.indices()[ordinal]);
             if self.projectiles.expired(bullet_index, self.tick) {
+                #[cfg(feature = "bench-profile")]
+                {
+                    projectile_preflight_ns += preflight_start.elapsed().as_nanos() as u64;
+                }
                 self.projectiles.remove(
                     self.projectiles
                         .slots
@@ -6446,6 +6461,10 @@ impl SimWorld {
             // virus. When there are no boss parts or spore clouds to consider,
             // reject those traces here before entering per-shot contact logic.
             if !has_active_bosses && self.active_spore_clouds == 0 && !trace_overlaps_virus_bounds {
+                #[cfg(feature = "bench-profile")]
+                {
+                    projectile_preflight_ns += preflight_start.elapsed().as_nanos() as u64;
+                }
                 ordinal += 1;
                 continue;
             }
@@ -6484,11 +6503,21 @@ impl SimWorld {
                 // clouds to burn, the per-projectile hit loop cannot produce
                 // any effects. Skip its repeated contact dispatch entirely.
                 if candidate_count == 0 && self.active_spore_clouds == 0 {
+                    #[cfg(feature = "bench-profile")]
+                    {
+                        projectile_preflight_ns += preflight_start.elapsed().as_nanos() as u64;
+                    }
                     ordinal += 1;
                     continue;
                 }
             }
 
+            #[cfg(feature = "bench-profile")]
+            {
+                projectile_preflight_ns += preflight_start.elapsed().as_nanos() as u64;
+            }
+            #[cfg(feature = "bench-profile")]
+            let contact_processing_start = std::time::Instant::now();
             let mut contact_count = 0_u8;
             while contact_count < 8 {
                 let bullet_id = self
@@ -6658,6 +6687,10 @@ impl SimWorld {
                     break;
                 }
             }
+            #[cfg(feature = "bench-profile")]
+            {
+                contact_processing_ns += contact_processing_start.elapsed().as_nanos() as u64;
+            }
             if self.projectiles.slots.id_at(bullet_index).is_some() {
                 ordinal += 1;
             }
@@ -6671,6 +6704,9 @@ impl SimWorld {
                 contact_collectors,
                 hit_limited_contact_ns,
                 hit_limited_contact_calls,
+                projectile_preflight_ns,
+                contact_processing_ns,
+                resolver_start.elapsed().as_nanos() as u64,
             ]) {
                 metric.fetch_add(value, std::sync::atomic::Ordering::Relaxed);
             }
