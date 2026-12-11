@@ -136,14 +136,23 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
   await start.click()
   await chooseFutureDrafts(page)
   await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
-  await expect(page.locator('#hudWave')).toHaveText('01')
 
-  const opening = await readCampaignSnapshot(page)
-  expect(opening.runMode).toBe('campaign')
-  expect(opening.wave).toBe(1)
-  expect(opening.wasm, 'the Rust campaign diagnostic snapshot must be available').not.toBeNull()
-  expect(opening.wasm?.modeCode, 'the engine must start a campaign run').toBe(0)
-  expect(opening.wasm?.replayActive, 'campaign start must not enter replay playback').toBe(false)
+  // With strong test upgrades, the real simulation can advance from wave 1
+  // through several short authored waves before Playwright gets its next
+  // browser round trip. The per-tick recorder is the source of truth for the
+  // opening wave; asserting the current DOM is still wave 1 here was racy and
+  // made a successfully progressing campaign look like a startup failure.
+  const opening = (await readCampaignWaveTransitions(page))[0]
+  expect(opening, 'the recorder must observe the first campaign wave').toBeDefined()
+  expect(opening?.wave).toBe(1)
+  expect(opening?.runMode).toBe('campaign')
+  expect(opening?.modeCode, 'the engine must start a campaign run').toBe(0)
+  expect(opening?.replayActive, 'campaign start must not enter replay playback').toBe(false)
+  const current = await readCampaignSnapshot(page)
+  expect(current.runMode).toBe('campaign')
+  expect(current.wasm, 'the Rust campaign diagnostic snapshot must be available').not.toBeNull()
+  expect(current.wasm?.modeCode).toBe(0)
+  expect(current.wasm?.replayActive).toBe(false)
   const completedSnapshot = await waitForCampaignCompletion(page, 90_000)
   const waveTransitions = await readCampaignWaveTransitions(page)
   expect(
@@ -151,7 +160,7 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
     'page-side mutation recording must capture every authored wave boundary, even between Playwright polls',
   ).toEqual([1, 2, 3, 4, 5, 6])
 
-  let previousBoundary = opening
+  let previousBoundary = opening!
   for (const boundary of waveTransitions.slice(1)) {
     expect(boundary.tick, `tick at wave ${boundary.wave}`).toBeGreaterThan(previousBoundary.tick)
     expect(boundary.score, `score must advance while clearing wave ${boundary.wave - 1}`).toBeGreaterThan(previousBoundary.score)
@@ -177,7 +186,7 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
   expect(completedSnapshot.tick).toBeGreaterThan(previousBoundary.tick)
   expect(completedSnapshot.score).toBeGreaterThanOrEqual(previousBoundary.score)
 
-  const journey = [opening, ...waveTransitions.slice(1), completedSnapshot]
+  const journey = [opening!, ...waveTransitions.slice(1), completedSnapshot]
   expect(journey.every(snapshot => snapshot.runMode === 'campaign')).toBe(true)
   expect(journey.every((snapshot, index) => index === 0 || snapshot.wave >= journey[index - 1]!.wave)).toBe(true)
   const journeyPath = test.info().outputPath('campaign-journey.json')
@@ -237,10 +246,14 @@ async function installCampaignWaveRecorder(page: import('@playwright/test').Page
       }
     }
 
-    const history = [readBoundary()]
+    const history: Boundary[] = []
     const captureBoundary = () => {
       const latest = readBoundary()
-      if (latest.wave !== history[history.length - 1]!.wave) history.push(latest)
+      const previous = history[history.length - 1]
+      // Begin with the first live fixed-step sample, not the title screen's
+      // placeholder wave number. That also proves the run mode is campaign
+      // before a fast test loadout can reach a later wave.
+      if (!previous || latest.wave !== previous.wave || latest.modeCode !== previous.modeCode) history.push(latest)
     }
     // main.ts calls this from the fixed-step loop, after HUD telemetry has
     // been refreshed for that tick. A MutationObserver can run only after a

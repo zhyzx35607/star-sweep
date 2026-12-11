@@ -75,13 +75,16 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
       ships: [{ primaryWeapon: 0, supportWeapon: null, evolved: [false, false], fusionId: null, personality: 'vanguard' }],
     }))
 
-    // Keep the real WASM simulation and renderer active while advancing six
-    // game ticks per browser frame. The frame clock is accelerated only after
-    // the real Start control is clicked. This test-only clock shim removes the
-    // app's normal 100ms catch-up cap so each expensive WebGL frame can cover
-    // up to one second of real simulation without changing WASM/game rules.
+    // Keep the real WASM simulation and renderer active while advancing up to
+    // one second of simulation per browser frame. Park the next RAF after each
+    // checkpoint so screenshots can be read without racing active rendering.
     let accelerateCombat = false
     let virtualTime = performance.now()
+    let firstCombatFrame = true
+    let targetTick = 2_000
+    let heldFrame: FrameRequestCallback | null = null
+    const readTick = (): number => Number(document.querySelector('#score')?.textContent?.match(/帧\s+(\d+)/)?.[1] ?? 0)
+    const readEnemies = (): number => Number(document.querySelector('#hudRemaining')?.textContent?.trim() ?? 0)
     const nativeMin = Math.min.bind(Math)
     Math.min = ((...values: number[]) => values[0] === 100 && (values[1] ?? 0) > 100
       ? values[1]!
@@ -100,13 +103,26 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
         callback(time)
       })
       return window.setTimeout(() => {
+        const currentTick = readTick()
+        // Keep taking short real simulation steps through a quiet wave boundary;
+        // hold rendering only when the requested checkpoint has active combat.
+        if (targetTick > 0 && currentTick >= targetTick && readEnemies() > 0) {
+          heldFrame = callback
+          return
+        }
         diagnostics.fired++
         diagnostics.pending--
         diagnostics.lastFireAt = performance.now()
         // launch() awaits WASM setup before beginLoop() records its baseline.
-        // Rebase before stepping virtual time so the accelerated clock cannot
-        // start behind that baseline and leave the simulation at tick zero.
-        virtualTime = Math.max(virtualTime, performance.now()) + 1_000
+        // Rebase only once; folding later CPU/render stalls into virtual time
+        // makes the accelerated simulation overshoot checkpoints indefinitely.
+        if (firstCombatFrame) {
+          virtualTime = Math.max(virtualTime, performance.now())
+          firstCombatFrame = false
+        }
+        const remainingTicks = Math.max(1, targetTick - currentTick)
+        const frameAdvance = targetTick > 0 ? nativeMin(1_000, remainingTicks * (1_000 / 60)) : 1_000
+        virtualTime += frameAdvance
         diagnostics.lastFrameTime = virtualTime
         callback(virtualTime)
       }, 0)
@@ -115,9 +131,27 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
       window.clearTimeout(handle)
       nativeCancelAnimationFrame(handle)
     }
+    Object.assign(window, {
+      __w01SetTargetTick: (next: number) => {
+        targetTick = Math.max(0, Math.floor(next))
+        if (!heldFrame) return
+        const pending = heldFrame
+        heldFrame = null
+        // Resume the parked RAF with one tick so the next loop can approach
+        // the new checkpoint in bounded batches.
+        window.setTimeout(() => {
+          diagnostics.fired++
+          diagnostics.pending--
+          virtualTime += (1_000 / 60)
+          diagnostics.lastFrameTime = virtualTime
+          pending(virtualTime)
+        }, 0)
+      },
+    })
     document.addEventListener('click', event => {
       if (!(event.target as HTMLElement | null)?.closest('#start')) return
       virtualTime = performance.now()
+      firstCombatFrame = true
       accelerateCombat = true
     }, true)
   })
@@ -134,6 +168,9 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
 
   const samples: CombatSample[] = []
   for (const targetTick of [2_000, 4_000, 6_000, 7_774]) {
+    await page.evaluate(target => {
+      (window as Window & { __w01SetTargetTick?: (next: number) => void }).__w01SetTargetTick?.(target)
+    }, targetTick)
     const state = await readUntilActiveAt(page, targetTick)
     const rendered = await captureRenderedArena(page)
     const sample = { ...state, ...rendered }
