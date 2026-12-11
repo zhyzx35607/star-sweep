@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use starsweep_ai::{
-    AIPersonality, BattlefieldPerception, SquadCommand, SquadCoordinator, TacticalRole,
+    AIPersonality, BattlefieldPerception, PilotDecision, SquadCommand, SquadCoordinator,
+    TacticalRole,
 };
 use starsweep_combat::{fusion_for, power_multiplier, FusionSpec, WEAPON_FUSIONS};
 use starsweep_content::{
@@ -1413,6 +1414,45 @@ fn update_live_breeder_boss_high_water(
     }
 }
 
+fn apply_campaign_ai_decisions<F>(
+    perception: &BattlefieldPerception,
+    decisions: &[PilotDecision],
+    mut apply: F,
+) -> Result<(), String>
+where
+    F: FnMut(usize, &PilotDecision) -> Result<(), String>,
+{
+    let ai_ships = perception
+        .ships
+        .iter()
+        .filter(|ship| !ship.pilot)
+        .collect::<Vec<_>>();
+    let ai_ship_count = ai_ships.len();
+    if decisions.len() != ai_ship_count {
+        return Err(format!(
+            "campaign AI planner returned {} decisions for {ai_ship_count} wingmen",
+            decisions.len()
+        ));
+    }
+
+    let mut applied_slots = Vec::with_capacity(ai_ship_count);
+    for (ship, decision) in ai_ships.iter().zip(decisions) {
+        if !decision.movement.is_finite() {
+            return Err("campaign AI returned a non-finite movement decision".to_owned());
+        }
+        let slot = usize::try_from(ship.id)
+            .map_err(|_| "campaign AI returned an invalid ship slot".to_owned())?;
+        if applied_slots.contains(&slot) {
+            return Err(format!("campaign AI returned duplicate ship slot {slot}"));
+        }
+        applied_slots.push(slot);
+    }
+    for (slot, decision) in applied_slots.into_iter().zip(decisions) {
+        apply(slot, decision)?;
+    }
+    Ok(())
+}
+
 fn simulate_campaign(level: u16, seed: u32, ticks: usize) -> Result<CampaignOutcome, String> {
     let endless_tier = u32::from(level.saturating_sub(301)).div_ceil(25) + 1;
     let mode = if level <= CAMPAIGN_LEVELS {
@@ -1454,7 +1494,6 @@ fn simulate_campaign(level: u16, seed: u32, ticks: usize) -> Result<CampaignOutc
         ));
     }
     let mut ship_ids = Vec::with_capacity(CAMPAIGN_SQUAD_SHIPS);
-    let mut ai_ship_slots = Vec::with_capacity(CAMPAIGN_SQUAD_SHIPS - 1);
     for slot in 0..CAMPAIGN_SQUAD_SHIPS {
         let ship = world
             .spawn_ship(ShipSpec {
@@ -1473,9 +1512,6 @@ fn simulate_campaign(level: u16, seed: u32, ticks: usize) -> Result<CampaignOutc
                 ..ShipSpec::default()
             })
             .map_err(|error| format!("ship spawn failed: {error:?}"))?;
-        if slot > 0 {
-            ai_ship_slots.push(ship.index());
-        }
         // A standard progression loadout should grow with the arsenal the
         // player has unlocked. Cycling from W1 forever left the campaign
         // balance simulation testing only the launch-era kit at L250–L300,
@@ -1529,17 +1565,10 @@ fn simulate_campaign(level: u16, seed: u32, ticks: usize) -> Result<CampaignOutc
     let mut squad_defeated = false;
     let mut clear_tick = None;
     let mut perception = BattlefieldPerception::default();
-    let mut decisions = Vec::with_capacity(ai_ship_slots.len());
+    let mut decisions = Vec::with_capacity(CAMPAIGN_SQUAD_SHIPS.saturating_sub(1));
     for _ in 0..ticks {
         perception.capture_into(&world);
         coordinator.plan_into(&perception, &personalities, &mut decisions);
-        if decisions.len() != ai_ship_slots.len() {
-            return Err(format!(
-                "AI planner returned {} decisions for {} campaign wingmen",
-                decisions.len(),
-                ai_ship_slots.len()
-            ));
-        }
         let mut input = FrameInput::default();
         let pilot_direction = if (world.tick() / 90) % 2 == 0 {
             Vec2::new(-1.0, 0.0)
@@ -1553,23 +1582,24 @@ fn simulate_campaign(level: u16, seed: u32, ticks: usize) -> Result<CampaignOutc
                 .overdrive_charge(ship_ids[0])
                 .is_some_and(|charge| charge >= 1.0),
         };
-        for (slot, decision) in ai_ship_slots.iter().zip(&decisions) {
-            if !decision.movement.is_finite() {
-                return Err("campaign AI returned a non-finite movement decision".to_owned());
-            }
+        apply_campaign_ai_decisions(&perception, &decisions, |slot, decision| {
             let ship = ship_ids
                 .iter()
-                .find(|ship| ship.index() == *slot)
+                .find(|ship| ship.index() == slot)
                 .copied()
                 .ok_or_else(|| "campaign AI ship slot lost its entity id".to_owned())?;
-            input.pilots[*slot] = PilotInput {
+            let pilot = input.pilots.get_mut(slot).ok_or_else(|| {
+                "campaign AI ship slot is outside the pilot input buffer".to_owned()
+            })?;
+            *pilot = PilotInput {
                 movement: MoveIntent::Axis(decision.movement),
                 fire: true,
                 overdrive: world
                     .overdrive_charge(ship)
                     .is_some_and(|charge| charge >= 1.0),
             };
-        }
+            Ok(())
+        })?;
         let result = world.step(input);
         simulated_ticks += usize::from(result.simulated);
         remaining_viruses = result.living_viruses;
@@ -3444,16 +3474,17 @@ fn validate_perf_population(result: starsweep_core::TickResult) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::{
-        boss_encounter_loadout, boss_evolution_preserves_or_improves_outcome,
-        breeder_boss_pack_limit, breeder_boss_pack_violations, campaign_level_summary,
-        count_live_breeder_bosses, first_rate_regression, is_campaign_finale_level,
-        level_is_cleared, marginal_team_objective, matrix_boss_for_level, matrix_encounter_level,
-        median, record_breeder_boss_spawn, update_live_breeder_boss_high_water,
-        weapon_contribution_spread, BossEncounterMeasurement, BossId, BreederBossPackKey,
-        CampaignOutcome, ContributionSpread, RateRegression, VirusRole, WeaponContribution,
-        CAMPAIGN_SAMPLES, CAMPAIGN_SQUAD_SHIPS, CAMPAIGN_WALL_LEVELS,
+        apply_campaign_ai_decisions, boss_encounter_loadout,
+        boss_evolution_preserves_or_improves_outcome, breeder_boss_pack_limit,
+        breeder_boss_pack_violations, campaign_level_summary, count_live_breeder_bosses,
+        first_rate_regression, is_campaign_finale_level, level_is_cleared, marginal_team_objective,
+        matrix_boss_for_level, matrix_encounter_level, median, record_breeder_boss_spawn,
+        update_live_breeder_boss_high_water, weapon_contribution_spread, BossEncounterMeasurement,
+        BossId, BreederBossPackKey, CampaignOutcome, ContributionSpread, RateRegression, VirusRole,
+        WeaponContribution, CAMPAIGN_SAMPLES, CAMPAIGN_SQUAD_SHIPS, CAMPAIGN_WALL_LEVELS,
         MAX_WEAPON_CONTRIBUTION_RATIO, WEAPON_BOSS_MEASUREMENT_TICKS,
     };
+    use starsweep_ai::{BattlefieldPerception, Formation, PilotDecision, ShipObservation};
     use starsweep_content::{virus_spec, WeaponId, BOSS_SPECS};
     use starsweep_core::{FrameInput, RunMode, ShipSpec, SimWorld, Vec2, VirusSpec};
     use std::collections::BTreeMap;
@@ -3464,6 +3495,117 @@ mod tests {
             CAMPAIGN_SQUAD_SHIPS,
             usize::from(starsweep_economy::MetaProgression::default().squad_limit())
         );
+    }
+
+    fn campaign_ship_observation(id: u32, pilot: bool) -> ShipObservation {
+        ShipObservation {
+            id,
+            position: Vec2::new(100.0 + id as f32, 700.0),
+            velocity: Vec2::ZERO,
+            radius: 10.0,
+            lives: 3,
+            hit_points: 100.0,
+            max_hit_points: 100.0,
+            shield: 0.0,
+            max_shield: 0.0,
+            overdrive_charge: 0.0,
+            invincible_ticks: 0,
+            slow_ticks: 0,
+            frozen_ticks: 0,
+            weapon_cooldowns: [0; 2],
+            pilot,
+            weapons: [None; 2],
+        }
+    }
+
+    fn campaign_decision(movement: Vec2) -> PilotDecision {
+        PilotDecision {
+            movement,
+            target_id: None,
+            formation: Formation::Broadside,
+            danger: 0.0,
+            rescue_target: None,
+        }
+    }
+
+    #[test]
+    fn campaign_ai_decisions_map_to_each_non_pilot_ship_in_order() {
+        let perception = BattlefieldPerception {
+            ships: vec![
+                campaign_ship_observation(0, true),
+                campaign_ship_observation(4, false),
+                campaign_ship_observation(7, false),
+            ],
+            ..BattlefieldPerception::default()
+        };
+        let decisions = [
+            campaign_decision(Vec2::new(1.0, 0.0)),
+            campaign_decision(Vec2::new(-1.0, 0.5)),
+        ];
+        let mut applied = Vec::new();
+
+        apply_campaign_ai_decisions(&perception, &decisions, |slot, decision| {
+            applied.push((slot, decision.movement));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            applied,
+            vec![(4, Vec2::new(1.0, 0.0)), (7, Vec2::new(-1.0, 0.5)),]
+        );
+    }
+
+    #[test]
+    fn campaign_ai_decisions_reject_mismatches_and_non_finite_movement() {
+        let perception = BattlefieldPerception {
+            ships: vec![
+                campaign_ship_observation(0, true),
+                campaign_ship_observation(3, false),
+            ],
+            ..BattlefieldPerception::default()
+        };
+        let mut applied = 0;
+        let mismatch = apply_campaign_ai_decisions(&perception, &[], |_, _| {
+            applied += 1;
+            Ok(())
+        });
+        assert!(mismatch.unwrap_err().contains("0 decisions for 1 wingmen"));
+        assert_eq!(applied, 0);
+
+        let non_finite = [campaign_decision(Vec2::new(f32::NAN, 0.0))];
+        assert!(
+            apply_campaign_ai_decisions(&perception, &non_finite, |_, _| {
+                applied += 1;
+                Ok(())
+            })
+            .unwrap_err()
+            .contains("non-finite movement")
+        );
+        assert_eq!(applied, 0);
+    }
+
+    #[test]
+    fn campaign_ai_decisions_reject_duplicate_ship_slots() {
+        let perception = BattlefieldPerception {
+            ships: vec![
+                campaign_ship_observation(0, true),
+                campaign_ship_observation(3, false),
+                campaign_ship_observation(3, false),
+            ],
+            ..BattlefieldPerception::default()
+        };
+        let decisions = [campaign_decision(Vec2::ZERO); 2];
+        let mut applied = 0;
+
+        let error = apply_campaign_ai_decisions(&perception, &decisions, |_, _| {
+            applied += 1;
+            Ok(())
+        })
+        .unwrap_err();
+
+        assert!(error.contains("duplicate ship slot 3"));
+        assert_eq!(applied, 0);
     }
 
     fn contributions(damages: [f64; WeaponId::ALL.len()]) -> Vec<WeaponContribution> {
