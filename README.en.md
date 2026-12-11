@@ -1,10 +1,18 @@
 # StarSweep
 
+[简体中文](README.md) · English
+
 [![CI](https://github.com/zhyzx35607/star-sweep/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhyzx35607/star-sweep/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Play online](https://img.shields.io/badge/Play-GitHub%20Pages-36cfc9)](https://zhyzx35607.github.io/star-sweep/)
 
 StarSweep is a deterministic deep-space action game built on a 12-crate Rust simulation and a WebAssembly browser client.
 
 **Play:** https://zhyzx35607.github.io/star-sweep/
+
+## Quick start
+
+Choose **开始玩** (Play) for the solo arcade mode. Drag or use the arrow keys / WASD to steer; the main cannon targets automatically. The combat display shows the wave, remaining enemies, health, shield, credits, weapon levels, overdrive, combo, and score. Waves advance automatically, with an upgrade choice between cleared waves.
+
+Open **机库升级** (Hangar upgrades) to inspect weapons and their unlock requirements. Locked equipment shows the required level or credit cost before it can be equipped. The main screen supports playing without opening the advanced tools.
 
 ## Architecture
 

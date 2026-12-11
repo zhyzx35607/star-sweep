@@ -1,5 +1,7 @@
 # StarSweep · 深空清道夫
 
+[简体中文](README.md) · [English](README.en.md)
+
 [![CI](https://github.com/zhyzx35607/star-sweep/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhyzx35607/star-sweep/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Play online](https://img.shields.io/badge/Play-GitHub%20Pages-36cfc9)](https://zhyzx35607.github.io/star-sweep/)
 
 StarSweep 是一款确定性深空动作游戏，使用 12 个 Rust Crate 构建模拟核心，并通过 WebAssembly 在浏览器运行。
