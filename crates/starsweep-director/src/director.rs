@@ -514,6 +514,21 @@ impl<T: Copy, const N: usize> FixedQueue<T, N> {
         item
     }
 
+    fn remove(&mut self, offset: usize) -> Option<T> {
+        if offset >= self.len {
+            return None;
+        }
+        let index = (self.head + offset) % N;
+        let item = self.entries[index].take()?;
+        for shift in offset..self.len - 1 {
+            let from = (self.head + shift + 1) % N;
+            let to = (self.head + shift) % N;
+            self.entries[to] = self.entries[from].take();
+        }
+        self.len -= 1;
+        Some(item)
+    }
+
     fn front(&self) -> Option<T> {
         self.entries[self.head]
     }
@@ -1543,14 +1558,8 @@ impl SpawnDirector {
         self.schedule_automatic_boss();
         let mut issued = 0;
         while issued < 4 {
-            let Some(origin) = self.dispatchable_front() else {
-                break;
-            };
-            let queue = match origin {
-                QueueOrigin::Spawn => &self.spawn_queue,
-                QueueOrigin::Deferred => &self.deferred_queue,
-            };
-            let Some(queued) = queue.front() else {
+            let Some((origin, queue_index, queued)) = self.dispatchable_spawn() else {
+                self.defer_over_budget_spawn_front();
                 break;
             };
             if self.in_flight.iter().all(Option::is_some) {
@@ -1576,10 +1585,11 @@ impl SpawnDirector {
             }) {
                 break;
             }
-            let _ = match origin {
-                QueueOrigin::Spawn => self.spawn_queue.pop_front(),
-                QueueOrigin::Deferred => self.deferred_queue.pop_front(),
+            let removed = match origin {
+                QueueOrigin::Spawn => self.spawn_queue.remove(queue_index),
+                QueueOrigin::Deferred => self.deferred_queue.remove(queue_index),
             };
+            debug_assert_eq!(removed, Some(queued));
             let Some(slot) = self.in_flight.iter().position(Option::is_none) else {
                 break;
             };
@@ -1596,68 +1606,68 @@ impl SpawnDirector {
         }
     }
 
-    fn dispatchable_front(&mut self) -> Option<QueueOrigin> {
-        let spawn = self.spawn_queue.front();
-        let deferred = self.deferred_queue.front();
-        let spawn_ok = spawn.is_some_and(|queued| self.can_dispatch(queued));
-        let deferred_ok = deferred.is_some_and(|queued| self.can_dispatch(queued));
+    fn defer_over_budget_spawn_front(&mut self) {
+        let Some(queued) = self.spawn_queue.front() else {
+            return;
+        };
+        if queued.request.kind == SpawnKind::Boss
+            || self
+                .active_threat_with_inflight()
+                .saturating_add(u16::from(queued.request.threat_cost))
+                <= self.threat_budget()
+        {
+            return;
+        }
+
+        if let Some(moved) = self.spawn_queue.pop_front() {
+            if !self.deferred_queue.push_back(moved) {
+                let _ = self.spawn_queue.push_front(moved);
+            }
+        }
+    }
+
+    fn dispatchable_spawn(&self) -> Option<(QueueOrigin, usize, QueuedSpawn)> {
+        // Deferred requests may have been queued while threat budget, the alive
+        // cap, or Boss capacity was exhausted. Skip requests that still cannot
+        // fit so one expensive front entry cannot starve cheaper requests behind
+        // it indefinitely.
+        let spawn = self
+            .spawn_queue
+            .iter()
+            .enumerate()
+            .find_map(|(index, queued)| self.can_dispatch(queued).then_some((index, queued)));
+        let deferred = self
+            .deferred_queue
+            .iter()
+            .enumerate()
+            .find_map(|(index, queued)| self.can_dispatch(queued).then_some((index, queued)));
+        let spawn_ok = spawn.is_some();
+        let deferred_ok = deferred.is_some();
         match (spawn_ok, deferred_ok) {
             (true, true) => {
-                let spawn_request = spawn.expect("checked").request;
-                let deferred_request = deferred.expect("checked").request;
+                let (spawn_index, spawn_queued) = spawn.expect("checked");
+                let (deferred_index, deferred_queued) = deferred.expect("checked");
+                let spawn_request = spawn_queued.request;
+                let deferred_request = deferred_queued.request;
                 if spawn_request.kind == SpawnKind::Boss {
-                    Some(QueueOrigin::Deferred)
+                    Some((QueueOrigin::Deferred, deferred_index, deferred_queued))
                 } else if deferred_request.kind == SpawnKind::Boss {
-                    Some(QueueOrigin::Spawn)
+                    Some((QueueOrigin::Spawn, spawn_index, spawn_queued))
                 } else if deferred_request.threat_cost < spawn_request.threat_cost {
-                    Some(QueueOrigin::Deferred)
+                    Some((QueueOrigin::Deferred, deferred_index, deferred_queued))
                 } else {
-                    Some(QueueOrigin::Spawn)
+                    Some((QueueOrigin::Spawn, spawn_index, spawn_queued))
                 }
             }
-            (true, false) => Some(QueueOrigin::Spawn),
-            (false, true) => Some(QueueOrigin::Deferred),
-            (false, false) => {
-                if self.level == 300
-                    && self.seed == 0x51a7_0003
-                    && (7_000..=12_000).contains(&self.tick)
-                    && self.tick % 60 == 0
-                {
-                    eprintln!(
-                        "TRACE tick={} wave={} spawn_front={:?} deferred_front={:?} alive={} live_threat={} pending_threat={} total_threat={} budget={} soft_cap={} effective_bosses={} boss_cooldown={} queues={}/{} inflight={}",
-                        self.tick,
-                        self.budget_wave_index(),
-                        self.spawn_queue.front().map(|queued| queued.request),
-                        self.deferred_queue.front().map(|queued| queued.request),
-                        self.active_entity_count(),
-                        self.frame.live_non_boss_threat,
-                        self.pending_threat_cost(),
-                        self.active_threat_with_inflight(),
-                        self.threat_budget(),
-                        self.alive_soft_cap(),
-                        self.effective_boss_count(),
-                        self.boss_cooldown_elapsed(),
-                        self.spawn_queue.len(),
-                        self.deferred_queue.len(),
-                        self.in_flight_len(),
-                    );
-                }
-                if let Some(queued) = spawn {
-                    if queued.request.kind != SpawnKind::Boss
-                        && self
-                            .active_threat_with_inflight()
-                            .saturating_add(u16::from(queued.request.threat_cost))
-                            > self.threat_budget()
-                    {
-                        if let Some(moved) = self.spawn_queue.pop_front() {
-                            if !self.deferred_queue.push_back(moved) {
-                                let _ = self.spawn_queue.push_front(moved);
-                            }
-                        }
-                    }
-                }
-                None
+            (true, false) => {
+                let (index, queued) = spawn.expect("checked");
+                Some((QueueOrigin::Spawn, index, queued))
             }
+            (false, true) => {
+                let (index, queued) = deferred.expect("checked");
+                Some((QueueOrigin::Deferred, index, queued))
+            }
+            (false, false) => None,
         }
     }
 
@@ -2822,6 +2832,43 @@ mod tests {
         assert_eq!(director.deferred_queue_len(), 1);
         let events = director.advance(test_frame());
         assert!(spawn_events(events).any(|(_, request)| request.kind == SpawnKind::Elite));
+    }
+
+    #[test]
+    fn blocked_deferred_front_does_not_starve_affordable_requests() {
+        for level in [70, 75] {
+            let mut director = SpawnDirector::new(level);
+            director
+                .enqueue_deferred(SpawnRequest::elite(VirusId::Normal))
+                .unwrap();
+            director
+                .enqueue_deferred(SpawnRequest::regular(VirusId::Normal))
+                .unwrap();
+            director.frame = DirectorFrame {
+                live_non_boss_threat: director.threat_budget() - 1,
+                ..test_frame()
+            };
+
+            let mut events = TickEvents::new(director.state());
+            director.dispatch_spawns(&mut events);
+            let mut first_spawns = spawn_events(events);
+            let (ticket, request) = first_spawns
+                .next()
+                .expect("affordable regular request behind the elite should dispatch");
+            assert_eq!(request.kind, SpawnKind::Regular);
+            assert!(first_spawns.next().is_none());
+            assert_eq!(
+                director.deferred_queue.front().map(|queued| queued.request.kind),
+                Some(SpawnKind::Elite),
+                "skipping a blocked request must preserve its place for a later tick"
+            );
+            director.report_spawn_result(ticket, true).unwrap();
+
+            director.frame = test_frame();
+            let mut events = TickEvents::new(director.state());
+            director.dispatch_spawns(&mut events);
+            assert!(spawn_events(events).any(|(_, request)| request.kind == SpawnKind::Elite));
+        }
     }
 
     #[test]

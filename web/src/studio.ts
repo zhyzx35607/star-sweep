@@ -586,9 +586,9 @@ export function mountBalanceStudio(root: HTMLElement): void {
   })
 }
 
-function setFieldVisibility(field: HTMLElement, hidden: boolean): void {
-  field.hidden = hidden
-  field.style.display = hidden ? 'none' : ''
+function setFieldVisibility(field: HTMLElement, visible: boolean): void {
+  field.hidden = !visible
+  field.style.display = visible ? '' : 'none'
 }
 
 function defaultPersonalities(squadSize: number): number[] {
