@@ -196,3 +196,54 @@ test('lowering the sortie level immediately removes newly locked selections', as
   await expect(primary.locator('option[value="15"]')).toContainText('需达到第 160 关解锁')
   await expect(page.locator('#hangarNotice')).toContainText('主舰的主武器「连锁闪电」尚未解锁：需达到第 160 关')
 })
+
+test('weapon build map shows independent slot locks and remains read-only', async ({ page }) => {
+  await page.goto('/')
+  await selectCockpitTab(page, '#tab-hangar', '机库升级')
+
+  const weaponCards = page.locator('#weaponEvolutionMap .weapon-map-card')
+  await expect(weaponCards).toHaveCount(18)
+
+  const energyCannon = page.locator('#weaponEvolutionMap [data-weapon-index="0"]')
+  await expect(energyCannon).toBeVisible()
+  await expect(energyCannon).toHaveAttribute('data-locked', 'false')
+  await expect(energyCannon).toHaveAttribute('data-primary-locked', 'false')
+  await expect(energyCannon).toHaveAttribute('data-support-locked', 'true')
+  await expect(energyCannon).toContainText('主武器已解锁')
+  await expect(energyCannon).toContainText('🔒 协战：第 30 关开放协战位')
+
+  const orbitalLaser = page.locator('#weaponEvolutionMap [data-weapon-index="2"]')
+  await expect(orbitalLaser).toBeVisible()
+  await expect(orbitalLaser).toHaveAttribute('data-locked', 'true')
+  await expect(orbitalLaser).toHaveAttribute('data-primary-locked', 'true')
+  await expect(orbitalLaser).toHaveAttribute('data-support-locked', 'true')
+  await expect(orbitalLaser).toContainText('🔒 主武器：需达到第 10 关解锁')
+  await expect(orbitalLaser).toContainText('🔒 协战：第 30 关开放协战位；第 10 关解锁「轨道激光」')
+
+  const beforeClicks = await page.evaluate(() => ({
+    primary: (document.querySelector<HTMLSelectElement>('#pilotPrimary'))?.value ?? null,
+    support: (document.querySelector<HTMLSelectElement>('#pilotSupport'))?.value ?? null,
+    hangar: localStorage.getItem('starsweep.hangar.v1'),
+    progression: localStorage.getItem('starsweep.v3.slot.1'),
+  }))
+
+  await energyCannon.click()
+  await orbitalLaser.click()
+
+  const afterClicks = await page.evaluate(() => ({
+    primary: (document.querySelector<HTMLSelectElement>('#pilotPrimary'))?.value ?? null,
+    support: (document.querySelector<HTMLSelectElement>('#pilotSupport'))?.value ?? null,
+    hangar: localStorage.getItem('starsweep.hangar.v1'),
+    progression: localStorage.getItem('starsweep.v3.slot.1'),
+  }))
+  expect(afterClicks).toEqual(beforeClicks)
+
+  await page.locator('#campaignLevel').fill('30')
+  await page.locator('#campaignLevel').dispatchEvent('change')
+
+  await expect(energyCannon).toHaveAttribute('data-locked', 'false')
+  await expect(energyCannon).toHaveAttribute('data-primary-locked', 'false')
+  await expect(energyCannon).toHaveAttribute('data-support-locked', 'false')
+  await expect(energyCannon).toContainText('主武器已解锁')
+  await expect(energyCannon).toContainText('协战已解锁')
+})

@@ -1,5 +1,6 @@
 import { expect, test } from './fixtures'
 import { chooseFutureDrafts } from './fixtures'
+import type { Page } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
@@ -61,74 +62,7 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
     if (message.type() === 'error') browserErrors.push(message.text())
   })
 
-  await page.addInitScript(() => {
-    localStorage.setItem('starsweep.controls-tutorial.v1', 'complete')
-    localStorage.setItem('starsweep.beginner-coach.v1', 'done')
-    localStorage.setItem('starsweep.v3.slot.1', JSON.stringify({
-      schema: 3,
-      slot: 1,
-      level: 1,
-      credits: 0,
-      creditsExact: '0',
-      progression: { mainPower: 120, mainRate: 120, wingPower: 120, wingRate: 36 },
-      techMask: 0,
-      prestige: 0,
-      starCoreShards: '0',
-      campaignCompleted: false,
-      achievements: '0',
-      encyclopedia: '0',
-      legacy: {},
-    }))
-    localStorage.setItem('starsweep.hangar.v1', JSON.stringify({
-      mode: 'campaign',
-      level: 1,
-      seed: 741_923,
-      squadSize: 1,
-      ships: [{ primaryWeapon: 0, supportWeapon: null, evolved: [false, false], fusionId: null, personality: 'vanguard' }],
-    }))
-
-    // Keep the real Rust/WASM simulation running at roughly one game tick per
-    // rendered frame. This leaves each short authored wave visible to the HUD.
-    let accelerateCombat = false
-    let virtualTime = performance.now()
-    const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
-    const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
-    window.requestAnimationFrame = callback => {
-      if (!accelerateCombat) return nativeRequestAnimationFrame(callback)
-      return window.setTimeout(() => {
-        // WASM startup is asynchronous after the Start click, so its first
-        // beginLoop() timestamp can be later than the capture-phase click.
-        // Rebase each virtual RAF timestamp to the browser clock before
-        // advancing it; otherwise the first elapsed values are negative and
-        // the fixed-step simulation never gets a tick.
-        virtualTime = Math.max(virtualTime, performance.now()) + 16.667
-        callback(virtualTime)
-      }, 16)
-    }
-    window.cancelAnimationFrame = handle => {
-      window.clearTimeout(handle)
-      nativeCancelAnimationFrame(handle)
-    }
-    document.addEventListener('click', event => {
-      if (!(event.target as HTMLElement | null)?.closest('#start')) return
-      // The first accelerated RAF rebases against beginLoop() after WASM setup.
-      virtualTime = performance.now()
-      accelerateCombat = true
-      const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')
-      if (!canvas) return
-      const startedAt = performance.now()
-      window.setInterval(() => {
-        const bounds = canvas.getBoundingClientRect()
-        const phase = (performance.now() - startedAt) / 3_500
-        canvas.dispatchEvent(new PointerEvent('pointermove', {
-          bubbles: true,
-          pointerType: 'mouse',
-          clientX: bounds.left + bounds.width * (0.5 + 0.28 * Math.sin(phase)),
-          clientY: bounds.top + bounds.height * (0.65 + 0.14 * Math.sin(phase * 0.63 + 1)),
-        }))
-      }, 120)
-    }, true)
-  })
+  await installCampaignAutoplay(page, { mainPower: 120, mainRate: 120, wingPower: 120, wingRate: 36 })
 
   await page.goto('/?campaign-soak-debug=1')
   await installCampaignWaveRecorder(page)
@@ -219,6 +153,114 @@ test('a solo campaign records every wave, keeps spawning, and completes without 
   expect(browserErrors, 'browser console and page errors').toEqual([])
 })
 
+test('a new solo campaign account advances through waves with continuous combat activity', async ({ page }) => {
+  test.skip(test.info().project.name === 'mobile-chromium', 'The campaign soak runs in desktop Chromium.')
+  test.setTimeout(90_000)
+  const browserErrors: string[] = []
+  page.on('pageerror', error => browserErrors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error') browserErrors.push(message.text())
+  })
+
+  await installCampaignAutoplay(page, { mainPower: 1, mainRate: 8, wingPower: 1, wingRate: 1 })
+  await page.goto('/?campaign-soak-debug=1')
+  await installCampaignWaveRecorder(page)
+  const start = page.getByRole('button', { name: /开始出击|开始玩/ })
+  await expect(start).toBeVisible()
+  await start.click()
+  await chooseFutureDrafts(page)
+  await expect(page.locator('#status')).toHaveText('引擎运行中 · 60 Hz', { timeout: 30_000 })
+
+  const waveTransitions = await waitForCampaignWaveCount(page, 3, 75_000)
+  expect(waveTransitions.slice(0, 3).map(boundary => boundary.wave)).toEqual([1, 2, 3])
+  expect(waveTransitions.slice(0, 3).every(boundary => boundary.runMode === 'campaign')).toBe(true)
+  expect(waveTransitions.slice(0, 3).every(boundary => boundary.modeCode === 0 && !boundary.replayActive)).toBe(true)
+  expect(waveTransitions[1]!.tick).toBeGreaterThan(waveTransitions[0]!.tick)
+  expect(waveTransitions[2]!.tick).toBeGreaterThan(waveTransitions[1]!.tick)
+  expect(waveTransitions[1]!.score).toBeGreaterThan(waveTransitions[0]!.score)
+  expect(waveTransitions[2]!.score).toBeGreaterThan(waveTransitions[1]!.score)
+  for (const boundary of waveTransitions.slice(0, 3)) {
+    expect(
+      boundary.activeEnemies + boundary.plannedRemaining + boundary.liveViruses + boundary.spawnQueue
+        + boundary.deferredQueue + boundary.inFlight + boundary.remainingPlannedEnemies,
+      `new-account wave ${boundary.wave} must contain active enemies or scheduled spawns`,
+    ).toBeGreaterThan(0)
+  }
+
+  const screenshot = await page.locator('.viewport').screenshot()
+  const screenshotPath = test.info().outputPath('new-account-campaign-wave-3.png')
+  await writeFile(screenshotPath, screenshot)
+  await test.info().attach('new-account-campaign-wave-3.png', { path: screenshotPath, contentType: 'image/png' })
+  expect(browserErrors, 'browser console and page errors').toEqual([])
+})
+
+async function installCampaignAutoplay(
+  page: Page,
+  progression: { mainPower: number; mainRate: number; wingPower: number; wingRate: number },
+): Promise<void> {
+  await page.addInitScript(profile => {
+    localStorage.setItem('starsweep.controls-tutorial.v1', 'complete')
+    localStorage.setItem('starsweep.beginner-coach.v1', 'done')
+    localStorage.setItem('starsweep.v3.slot.1', JSON.stringify({
+      schema: 3,
+      slot: 1,
+      level: 1,
+      credits: 0,
+      creditsExact: '0',
+      progression: profile,
+      techMask: 0,
+      prestige: 0,
+      starCoreShards: '0',
+      campaignCompleted: false,
+      achievements: '0',
+      encyclopedia: '0',
+      legacy: {},
+    }))
+    localStorage.setItem('starsweep.hangar.v1', JSON.stringify({
+      mode: 'campaign',
+      level: 1,
+      seed: 741_923,
+      squadSize: 1,
+      ships: [{ primaryWeapon: 0, supportWeapon: null, evolved: [false, false], fusionId: null, personality: 'vanguard' }],
+    }))
+
+    // Drive the actual fixed-step Rust/WASM game at roughly one tick per frame.
+    let accelerateCombat = false
+    let virtualTime = performance.now()
+    const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
+    const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
+    window.requestAnimationFrame = callback => {
+      if (!accelerateCombat) return nativeRequestAnimationFrame(callback)
+      return window.setTimeout(() => {
+        virtualTime = Math.max(virtualTime, performance.now()) + 16.667
+        callback(virtualTime)
+      }, 16)
+    }
+    window.cancelAnimationFrame = handle => {
+      window.clearTimeout(handle)
+      nativeCancelAnimationFrame(handle)
+    }
+    document.addEventListener('click', event => {
+      if (!(event.target as HTMLElement | null)?.closest('#start')) return
+      virtualTime = performance.now()
+      accelerateCombat = true
+      const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')
+      if (!canvas) return
+      const startedAt = performance.now()
+      window.setInterval(() => {
+        const bounds = canvas.getBoundingClientRect()
+        const phase = (performance.now() - startedAt) / 3_500
+        canvas.dispatchEvent(new PointerEvent('pointermove', {
+          bubbles: true,
+          pointerType: 'mouse',
+          clientX: bounds.left + bounds.width * (0.5 + 0.28 * Math.sin(phase)),
+          clientY: bounds.top + bounds.height * (0.65 + 0.14 * Math.sin(phase * 0.63 + 1)),
+        }))
+      }, 120)
+    }, true)
+  }, progression)
+}
+
 async function installCampaignWaveRecorder(page: import('@playwright/test').Page): Promise<void> {
   await page.evaluate(() => {
     type Boundary = {
@@ -289,6 +331,59 @@ async function readCampaignWaveTransitions(page: import('@playwright/test').Page
   return page.evaluate(() => {
     return (window as typeof window & { __campaignWaveTransitions?: CampaignWaveTransition[] }).__campaignWaveTransitions ?? []
   })
+}
+
+async function waitForCampaignWaveCount(
+  page: Page,
+  targetWave: number,
+  timeout: number,
+): Promise<CampaignWaveTransition[]> {
+  let latestSnapshot = await readCampaignSnapshot(page)
+  let previousTick = latestSnapshot.tick
+  let previousScore = latestSnapshot.score
+  let lastTickAdvanceAt = Date.now()
+  let lastCombatEvidenceTick = latestSnapshot.tick
+  const deadline = Date.now() + timeout
+
+  while (Date.now() < deadline) {
+    const transitions = await readCampaignWaveTransitions(page)
+    if (transitions.some(boundary => boundary.wave >= targetWave)) return transitions
+
+    await page.waitForTimeout(100)
+    latestSnapshot = await readCampaignSnapshot(page)
+    expect(latestSnapshot.score, 'new-account campaign score must never decrease').toBeGreaterThanOrEqual(previousScore)
+    expect(latestSnapshot.wave, 'new-account campaign wave must never go backwards').toBeGreaterThanOrEqual(
+      transitions.at(-1)?.wave ?? 1,
+    )
+    if (latestSnapshot.tick > previousTick) lastTickAdvanceAt = Date.now()
+    if (latestSnapshot.wave > (transitions.at(-1)?.wave ?? 1) || latestSnapshot.score > previousScore) {
+      lastCombatEvidenceTick = latestSnapshot.tick
+    }
+
+    expect(
+      Date.now() - lastTickAdvanceAt,
+      `new-account campaign stopped ticking: ${JSON.stringify(latestSnapshot)}`,
+    ).toBeLessThanOrEqual(3_000)
+    expect(
+      latestSnapshot.tick - lastCombatEvidenceTick,
+      `new-account campaign showed no combat or spawn progress for 360 ticks: ${JSON.stringify(latestSnapshot)}`,
+    ).toBeLessThanOrEqual(360)
+
+    const wasm = latestSnapshot.wasm
+    const activeWork = latestSnapshot.activeEnemies + latestSnapshot.plannedRemaining
+      + (wasm?.liveViruses ?? 0) + (wasm?.spawnQueue ?? 0) + (wasm?.deferredQueue ?? 0)
+      + (wasm?.inFlight ?? 0) + (wasm?.remainingPlannedEnemies ?? 0)
+    if (activeWork > 0) lastCombatEvidenceTick = latestSnapshot.tick
+    expect(latestSnapshot.engineStatus, 'the new-account pilot must remain in the campaign').not.toContain('出击结束')
+
+    previousTick = latestSnapshot.tick
+    previousScore = latestSnapshot.score
+  }
+
+  throw new Error(
+    `New-account campaign did not reach wave ${targetWave} within ${timeout}ms. `
+      + `Latest state: ${JSON.stringify({ latestSnapshot, transitions: await readCampaignWaveTransitions(page) })}`,
+  )
 }
 
 async function waitForCampaignCompletion(

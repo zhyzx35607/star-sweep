@@ -9,7 +9,9 @@ type CombatSample = {
   enemies: number
   plannedEnemies: number
   w01ProjectileCount: number
+  pilotHealth: string
   weapon: string
+  status: string
   renderer: string
   nearWhiteRatio: number
   nonBlackRatio: number
@@ -81,6 +83,8 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     // checkpoint so screenshots can be read without racing active rendering.
     let accelerateCombat = false
     let virtualTime = performance.now()
+    let pointerCanvas: HTMLCanvasElement | null = null
+    let pointerStartedAt = 0
     let firstCombatFrame = true
     let targetTick = 2_000
     let heldFrame: FrameRequestCallback | null = null
@@ -90,6 +94,17 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     Math.min = ((...values: number[]) => values[0] === 100 && (values[1] ?? 0) > 100
       ? values[1]!
       : nativeMin(...values)) as typeof Math.min
+    const movePilot = (): void => {
+      if (!pointerCanvas) return
+      const bounds = pointerCanvas.getBoundingClientRect()
+      const phase = (performance.now() - pointerStartedAt) / 3_500
+      pointerCanvas.dispatchEvent(new PointerEvent('pointermove', {
+        bubbles: true,
+        pointerType: 'mouse',
+        clientX: bounds.left + bounds.width * (0.5 + 0.28 * Math.sin(phase)),
+        clientY: bounds.top + bounds.height * (0.65 + 0.14 * Math.sin(phase * 0.63 + 1)),
+      }))
+    }
     const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
     const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
     window.requestAnimationFrame = callback => {
@@ -121,6 +136,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
           virtualTime = Math.max(virtualTime, performance.now())
           firstCombatFrame = false
         }
+        movePilot()
         const remainingTicks = Math.max(1, targetTick - currentTick)
         const frameAdvance = targetTick > 0 ? nativeMin(1_000, remainingTicks * (1_000 / 60)) : 1_000
         virtualTime += frameAdvance
@@ -143,6 +159,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
         window.setTimeout(() => {
           diagnostics.fired++
           diagnostics.pending--
+          movePilot()
           virtualTime += (1_000 / 60)
           diagnostics.lastFrameTime = virtualTime
           pending(virtualTime)
@@ -154,6 +171,8 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
       virtualTime = performance.now()
       firstCombatFrame = true
       accelerateCombat = true
+      pointerCanvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')
+      pointerStartedAt = performance.now()
     }, true)
   })
 
@@ -182,7 +201,9 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
       enemies: sample.enemies,
       plannedEnemies: sample.plannedEnemies,
       w01ProjectileCount: sample.w01ProjectileCount,
+      pilotHealth: sample.pilotHealth,
       weapon: sample.weapon,
+      status: sample.status,
       renderer: sample.renderer,
       nearWhiteRatio: sample.nearWhiteRatio,
       nonBlackRatio: sample.nonBlackRatio,
@@ -193,13 +214,14 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
     await saveEvidence(sample)
     expect(sample.tick, `active W01 combat tick for target ${targetTick}`).toBeGreaterThanOrEqual(targetTick)
     expect(sample.enemies, `active enemy count at tick ${sample.tick}`).toBeGreaterThan(0)
+    expect(Number.parseInt(sample.pilotHealth, 10), `pilot health at tick ${sample.tick}`).toBeGreaterThan(0)
     expect(sample.w01ProjectileCount, `active W01 projectiles at tick ${sample.tick}`).toBeGreaterThan(0)
     expect(sample.nearWhiteRatio, `near-white arena pixels at tick ${sample.tick}`).toBeLessThan(0.20)
     expect(sample.meanLuminance, `mean arena luminance at tick ${sample.tick}`).toBeLessThan(0.70)
     expect(sample.nonBlackRatio, `visible arena detail at tick ${sample.tick}`).toBeGreaterThan(0.03)
     expect(sample.luminanceDeviation, `arena contrast at tick ${sample.tick}`).toBeGreaterThan(0.015)
   }
-  expect(samples.at(-1)?.w01ProjectileCount, 'W01 projectile stack at the late-combat checkpoint').toBeGreaterThan(100)
+  expect(samples.at(-1)?.w01ProjectileCount, 'W01 projectile stack at the late-combat checkpoint').toBeGreaterThanOrEqual(500)
   const runtimeErrors = await page.evaluate(() =>
     (window as Window & { __w01Diagnostics?: { errors: string[] } }).__w01Diagnostics?.errors ?? [],
   )
@@ -207,7 +229,7 @@ test('W01 stacked combat never washes the rendered arena out to white', async ({
 })
 
 async function readUntilActiveAt(page: import('@playwright/test').Page, targetTick: number) {
-  let latest = { tick: 0, wave: 1, enemies: 0, plannedEnemies: 0, w01ProjectileCount: 0, weapon: '', status: '', readout: '', diagnostics: {} }
+  let latest = { tick: 0, wave: 1, enemies: 0, plannedEnemies: 0, w01ProjectileCount: 0, pilotHealth: '0%', weapon: '', status: '', readout: '', diagnostics: {} }
   try {
     await expect.poll(async () => {
     latest = await page.evaluate(() => ({
@@ -216,6 +238,7 @@ async function readUntilActiveAt(page: import('@playwright/test').Page, targetTi
       enemies: Number((document.querySelector('#hudRemaining')?.textContent ?? '0').replace(/\D/g, '')) || 0,
       plannedEnemies: Number((document.querySelector('#hudPlannedRemaining')?.textContent ?? '0').replace(/\D/g, '')) || 0,
       w01ProjectileCount: (window as Window & { __w01ProjectileCount?: () => number }).__w01ProjectileCount?.() ?? 0,
+      pilotHealth: document.querySelector('#hudHp')?.textContent?.trim() ?? '0%',
       weapon: document.querySelector('#hudWeapons')?.textContent?.trim() ?? '',
       status: document.querySelector('#status')?.textContent?.trim() ?? '',
       readout: document.querySelector('#score')?.textContent?.trim() ?? '',

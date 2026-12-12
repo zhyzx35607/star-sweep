@@ -2858,7 +2858,10 @@ mod tests {
             assert_eq!(request.kind, SpawnKind::Regular);
             assert!(first_spawns.next().is_none());
             assert_eq!(
-                director.deferred_queue.front().map(|queued| queued.request.kind),
+                director
+                    .deferred_queue
+                    .front()
+                    .map(|queued| queued.request.kind),
                 Some(SpawnKind::Elite),
                 "skipping a blocked request must preserve its place for a later tick"
             );

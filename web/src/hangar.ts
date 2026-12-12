@@ -839,6 +839,8 @@ function renderWeaponBuildMap(
     card.dataset.support = String(weapon.support)
     card.dataset.evolved = String(weapon.primaryEvolved || weapon.supportEvolved)
     card.dataset.locked = String(!weapon.primaryUnlocked)
+    card.dataset.primaryLocked = String(!weapon.primaryUnlocked)
+    card.dataset.supportLocked = String(!weapon.supportUnlocked)
 
     const code = document.createElement('span')
     code.className = 'weapon-map-code'
@@ -854,9 +856,16 @@ function renderWeaponBuildMap(
     if (weapon.support) tags.append(mapTag('副武器', 'tag-support'))
     if (weapon.primaryEvolved) tags.append(mapTag('主武器进化', 'tag-evolved'))
     if (weapon.supportEvolved) tags.append(mapTag('副武器进化', 'tag-evolved'))
-    if (weapon.primaryUnlockRequirement) tags.append(mapTag(`🔒 主武器：${weapon.primaryUnlockRequirement}`, 'tag-locked'))
-    if (weapon.supportUnlockRequirement) tags.append(mapTag(`🔒 协战：${weapon.supportUnlockRequirement}`, 'tag-locked'))
-    if (weapon.primaryUnlocked && weapon.supportUnlocked) tags.append(mapTag('已解锁', 'tag-unlocked'))
+    if (weapon.primaryUnlockRequirement) {
+      tags.append(mapTag(`🔒 主武器：${weapon.primaryUnlockRequirement}`, 'tag-locked'))
+    } else {
+      tags.append(mapTag('主武器已解锁', 'tag-unlocked'))
+    }
+    if (weapon.supportUnlockRequirement) {
+      tags.append(mapTag(`🔒 协战：${weapon.supportUnlockRequirement}`, 'tag-locked'))
+    } else {
+      tags.append(mapTag('协战已解锁', 'tag-unlocked'))
+    }
     card.append(code, title, evolution, tags)
     evolutionRoot.append(card)
   }
