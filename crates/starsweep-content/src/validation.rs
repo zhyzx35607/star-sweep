@@ -2,6 +2,7 @@ use crate::specs::{
     BossSpec, FormationSpec, SectorSpec, VirusSpec, BOSS_SPECS, FORMATION_SPECS, SECTOR_SPECS,
     VIRUS_UNLOCK_SPEC,
 };
+use crate::{validate_weapon_catalog, WeaponCatalogError};
 use crate::{BossId, FormationFamily, FormationId, SectorId, VirusId};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -14,6 +15,7 @@ pub enum Catalog {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
+    InvalidWeaponCatalog(WeaponCatalogError),
     WrongCount {
         catalog: Catalog,
         expected: usize,
@@ -83,7 +85,8 @@ pub fn validate_static_content() -> Result<(), ValidationError> {
         &BOSS_SPECS,
         &SECTOR_SPECS,
         &FORMATION_SPECS,
-    )
+    )?;
+    validate_weapon_catalog().map_err(ValidationError::InvalidWeaponCatalog)
 }
 
 /// Validates catalog data, including canonical P2-C order and complete family coverage.

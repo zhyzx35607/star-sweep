@@ -34,6 +34,8 @@ pub struct ShipSpec {
     pub max_stagger: f64,
     pub main_power: u16,
     pub main_rate: u16,
+    pub wing_power: u16,
+    pub wing_rate: u8,
     pub pilot: bool,
 }
 
@@ -50,6 +52,8 @@ impl Default for ShipSpec {
             max_stagger: 0.0,
             main_power: 1,
             main_rate: 8,
+            wing_power: 1,
+            wing_rate: 1,
             pilot: true,
         }
     }
@@ -70,6 +74,8 @@ pub struct Ship {
     pub stagger: f64,
     pub max_stagger: f64,
     pub break_ticks: u16,
+    pub wing_power: u16,
+    pub wing_rate: u8,
     pub statuses: ElementalStates,
     pub pilot: bool,
 }
@@ -174,8 +180,13 @@ pub(crate) struct ShipPool {
     pub(crate) statuses: Box<[ElementalStates]>,
     pilot: Box<[bool]>,
     pub(crate) main_stats: Box<[MainWeaponStats]>,
+    pub(crate) wing_power_level: Box<[u16]>,
+    pub(crate) wing_rate_level: Box<[u8]>,
     fire_clocks: Box<[MainWeaponClock]>,
     pub(crate) fire_damage: Box<[f64]>,
+    pub(crate) weapon_power_buff_permille: Box<[u16]>,
+    pub(crate) weapon_rate_buff_permille: Box<[u16]>,
+    pub(crate) weapon_buff_until: Box<[u64]>,
     pub(crate) invincible_ticks: Box<[u16]>,
     pub(crate) slow_ticks: Box<[u16]>,
     pub(crate) frozen_ticks: Box<[u16]>,
@@ -202,8 +213,13 @@ impl ShipPool {
             statuses: vec![ElementalStates::default(); MAX_SHIPS].into_boxed_slice(),
             pilot: vec![false; MAX_SHIPS].into_boxed_slice(),
             main_stats: vec![MainWeaponStats::new(1, 1); MAX_SHIPS].into_boxed_slice(),
+            wing_power_level: vec![1; MAX_SHIPS].into_boxed_slice(),
+            wing_rate_level: vec![1; MAX_SHIPS].into_boxed_slice(),
             fire_clocks: vec![MainWeaponClock::default(); MAX_SHIPS].into_boxed_slice(),
             fire_damage: vec![0.0; MAX_SHIPS].into_boxed_slice(),
+            weapon_power_buff_permille: vec![1_000; MAX_SHIPS].into_boxed_slice(),
+            weapon_rate_buff_permille: vec![1_000; MAX_SHIPS].into_boxed_slice(),
+            weapon_buff_until: vec![0; MAX_SHIPS].into_boxed_slice(),
             invincible_ticks: vec![0; MAX_SHIPS].into_boxed_slice(),
             slow_ticks: vec![0; MAX_SHIPS].into_boxed_slice(),
             frozen_ticks: vec![0; MAX_SHIPS].into_boxed_slice(),
@@ -233,8 +249,13 @@ impl ShipPool {
         self.statuses[index] = ElementalStates::default();
         self.pilot[index] = spec.pilot;
         self.main_stats[index] = MainWeaponStats::new(spec.main_power, spec.main_rate);
+        self.wing_power_level[index] = spec.wing_power.clamp(1, 2_700);
+        self.wing_rate_level[index] = spec.wing_rate.clamp(1, 36);
         self.fire_clocks[index].reset();
         self.fire_damage[index] = self.main_stats[index].damage_multiplier;
+        self.weapon_power_buff_permille[index] = 1_000;
+        self.weapon_rate_buff_permille[index] = 1_000;
+        self.weapon_buff_until[index] = 0;
         self.invincible_ticks[index] = 0;
         self.slow_ticks[index] = 0;
         self.frozen_ticks[index] = 0;
@@ -306,6 +327,8 @@ impl ShipPool {
             stagger: self.stagger[index],
             max_stagger: self.max_stagger[index],
             break_ticks: self.break_ticks[index],
+            wing_power: self.wing_power_level[index],
+            wing_rate: self.wing_rate_level[index],
             statuses: self.statuses[index].clone(),
             pilot: self.pilot[index],
         })
@@ -331,8 +354,13 @@ impl ShipPool {
             hash.bytes(&self.break_ticks[index].to_le_bytes());
             self.statuses[index].hash_into(|word| hash.word(word));
             self.main_stats[index].hash_into(|word| hash.word(word));
+            hash.bytes(&self.wing_power_level[index].to_le_bytes());
+            hash.bytes(&[self.wing_rate_level[index]]);
             self.fire_clocks[index].hash_into(|word| hash.word(word));
             hash.real(self.fire_damage[index]);
+            hash.bytes(&self.weapon_power_buff_permille[index].to_le_bytes());
+            hash.bytes(&self.weapon_rate_buff_permille[index].to_le_bytes());
+            hash.word(self.weapon_buff_until[index]);
             hash.bytes(&self.invincible_ticks[index].to_le_bytes());
             hash.bytes(&self.slow_ticks[index].to_le_bytes());
             hash.bytes(&self.frozen_ticks[index].to_le_bytes());
@@ -741,6 +769,8 @@ fn valid_ship(spec: ShipSpec) -> bool {
         && (0.0..=1_000_000.0).contains(&spec.max_stagger)
         && (1..=2_700).contains(&spec.main_power)
         && (1..=120).contains(&spec.main_rate)
+        && (1..=2_700).contains(&spec.wing_power)
+        && (1..=36).contains(&spec.wing_rate)
 }
 
 fn valid_virus(spec: VirusSpec) -> bool {

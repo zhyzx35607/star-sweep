@@ -1,0 +1,180 @@
+use super::{
+    EvolutionKind as E, EvolutionSpec, WeaponAction as A, WeaponId as I, WeaponRole as R,
+    WeaponSpec, ELEMENT_RADIANT as RA, ELEMENT_THERMAL as TH, ELEMENT_VOLT as VO,
+};
+
+pub const SPECS: [WeaponSpec; 6] = [
+    WeaponSpec {
+        id: I::W01Ricochet,
+        name_en: "Ricochet Cannon",
+        name_zh: "能量弹珠炮",
+        unlock_level: 1,
+        element_mask: RA,
+        role: R::Ricochet,
+        action: A::Ricochet,
+        base_damage: 12.0,
+        cooldown_ticks: 42,
+        range: 920.0,
+        radius: 5.0,
+        projectile_speed: 680.0,
+        targets: 8,
+        evolution: EvolutionSpec {
+            kind: E::QuantumMarbleMatrix,
+            name_en: "Quantum Marble Matrix",
+            name_zh: "量子弹珠矩阵",
+            damage_permille: 1_000,
+            radius_permille: 1_150,
+            bonus_targets: 1,
+            description: "Eternal four-wall ricochets remain uncapped; each sixth wall bounce emits a low-damage child orb.",
+        },
+    },
+    WeaponSpec {
+        id: I::W02Flame,
+        name_en: "Corona Flame",
+        name_zh: "日冕喷焰器",
+        unlock_level: 1,
+        element_mask: TH,
+        role: R::Area,
+        action: A::FlameCone,
+        base_damage: 18.0,
+        cooldown_ticks: 36,
+        range: 170.0,
+        radius: 84.0,
+        projectile_speed: 0.0,
+        targets: 8,
+        evolution: EvolutionSpec {
+            kind: E::CoronaMeltflow,
+            name_en: "Corona Meltflow",
+            name_zh: "日冕熔流",
+            damage_permille: 1_350,
+            radius_permille: 1_300,
+            bonus_targets: 4,
+            description: "Five burn stacks trigger a secondary area detonation; thermal hits also ablate spore clouds.",
+        },
+    },
+    WeaponSpec {
+        id: I::W03Laser,
+        name_en: "Orbital Laser",
+        name_zh: "轨道激光炮",
+        unlock_level: 10,
+        element_mask: RA,
+        role: R::Precision,
+        action: A::Beam,
+        base_damage: 82.0,
+        cooldown_ticks: 72,
+        range: 800.0,
+        radius: 6.0,
+        projectile_speed: 0.0,
+        targets: 8,
+        evolution: EvolutionSpec {
+            kind: E::OrbitalAnnihilator,
+            name_en: "Orbital Annihilator",
+            name_zh: "轨道歼星炮",
+            damage_permille: 1_400,
+            radius_permille: 2_000,
+            bonus_targets: 2,
+            description: "Triples beam width with two linked side beams; the penetrating beam clears prism shields.",
+        },
+    },
+    WeaponSpec {
+        id: I::W04HomingMissile,
+        name_en: "Homing Missile",
+        name_zh: "追踪导弹",
+        unlock_level: 20,
+        element_mask: TH,
+        role: R::Precision,
+        action: A::HomingMissile,
+        base_damage: 66.0,
+        cooldown_ticks: 96,
+        range: 700.0,
+        radius: 26.0,
+        projectile_speed: 310.0,
+        targets: 3,
+        evolution: EvolutionSpec {
+            kind: E::CruiseCluster,
+            name_en: "Cruise Cluster",
+            name_zh: "巡航集束弹",
+            damage_permille: 1_300,
+            radius_permille: 1_250,
+            bonus_targets: 4,
+            description: "A parent hit splits into four bounded homing sub-missiles; broken Bosses take a precision bonus.",
+        },
+    },
+    WeaponSpec {
+        id: I::W05Drones,
+        name_en: "Orbit Drones",
+        name_zh: "星环浮游炮",
+        unlock_level: 30,
+        element_mask: RA,
+        role: R::Escort,
+        action: A::OrbitDrones,
+        base_damage: 20.0,
+        cooldown_ticks: 30,
+        range: 130.0,
+        radius: 34.0,
+        projectile_speed: 450.0,
+        targets: 4,
+        evolution: EvolutionSpec {
+            kind: E::StarHaloArray,
+            name_en: "Star Halo Array",
+            name_zh: "星环浮游阵列",
+            damage_permille: 1_300,
+            radius_permille: 1_350,
+            bonus_targets: 4,
+            description: "Drones double to eight, form crossing beams and intercept nearby hostile orbs.",
+        },
+    },
+    WeaponSpec {
+        id: I::W06Vanguard,
+        name_en: "Vanguard Skirmisher",
+        name_zh: "先锋狙击机",
+        unlock_level: 40,
+        element_mask: VO,
+        role: R::Support,
+        action: A::VanguardStrike,
+        base_damage: 105.0,
+        cooldown_ticks: 108,
+        range: 760.0,
+        radius: 16.0,
+        projectile_speed: 720.0,
+        targets: 1,
+        evolution: EvolutionSpec {
+            kind: E::PhantomDecapitation,
+            name_en: "Phantom Decapitation Wing",
+            name_zh: "幽灵斩首中队",
+            damage_permille: 1_500,
+            radius_permille: 1_100,
+            bonus_targets: 1,
+            description: "Glides to support a high-threat target; a confirmed kill refreshes the strike and calls a lightning column.",
+        },
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::SPECS;
+    use crate::{WeaponAction, WeaponId, WeaponRole};
+
+    #[test]
+    fn group_profiles_cover_six_different_combat_roles_and_evolutions() {
+        let actions = SPECS.map(|spec| spec.action);
+        let evolutions = SPECS.map(|spec| spec.evolution.kind);
+        for index in 0..6 {
+            assert_eq!(SPECS[index].id, WeaponId::ALL[index]);
+            assert!(SPECS[index].is_valid());
+            assert!(!actions[index + 1..].contains(&actions[index]));
+            assert!(!evolutions[index + 1..].contains(&evolutions[index]));
+        }
+        assert_eq!(SPECS[0].action, WeaponAction::Ricochet);
+        assert_eq!(SPECS[0].role, WeaponRole::Ricochet);
+    }
+
+    #[test]
+    fn w1_evolution_explicitly_preserves_eternal_unlimited_ricochets() {
+        let ricochet = SPECS[0];
+        assert_eq!(ricochet.projectile_speed, 680.0);
+        assert_eq!(ricochet.evolution.bonus_targets, 1);
+        assert!(ricochet.evolution.description.contains("uncapped"));
+        assert!(ricochet.evolution.description.contains("Eternal"));
+    }
+}

@@ -77,6 +77,27 @@ define_stable_ids!(BossId {
     Nexus20 => "nexus_20",
 });
 
+define_stable_ids!(WeaponId {
+    W01Ricochet => "w1",
+    W02Flame => "w2",
+    W03Laser => "w3",
+    W04HomingMissile => "w4",
+    W05Drones => "w5",
+    W06Vanguard => "w6",
+    W07BoostLine => "w7",
+    W08Saw => "w8",
+    W09Acid => "w9",
+    W10TimeField => "w10",
+    W11Inferno => "w11",
+    W12Bubble => "w12",
+    W13Swarm => "w13",
+    W14BlackHole => "w14",
+    W15HolyWard => "w15",
+    W16ChainLightning => "w16",
+    W17Blade => "w17",
+    W18Nuke => "w18",
+});
+
 define_stable_ids!(SectorId {
     OrbitalBastion => "orbital_bastion",
     AmberNebula => "amber_nebula",

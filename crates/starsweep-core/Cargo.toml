@@ -10,6 +10,7 @@ starsweep-boss = { path = "../starsweep-boss" }
 starsweep-combat.workspace = true
 starsweep-content.workspace = true
 starsweep-director = { path = "../starsweep-director" }
+starsweep-roguelike = { path = "../starsweep-roguelike" }
 starsweep-grid.workspace = true
 starsweep-math.workspace = true
 

@@ -19,6 +19,7 @@ dependencies = [
 name = "starsweep-combat"
 version = "3.0.0"
 dependencies = [
+ "starsweep-content",
  "starsweep-math",
 ]
 
@@ -36,6 +37,7 @@ dependencies = [
  "starsweep-director",
  "starsweep-grid",
  "starsweep-math",
+ "starsweep-roguelike",
 ]
 
 [[package]]
